@@ -10,9 +10,9 @@ mod shelf;
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use egpui::{IconName, StickyNoteTone};
+use egpui::{IconName, StickyNote, StickyNoteTone};
 use fuminel_plugin::{Access, Contributions, Manifest, Plugin, RailItem, Tier, WorkId};
-use gpui::{App, AppContext, Pixels, Point, SharedString, Window};
+use gpui::{AnyElement, App, Pixels, Point, SharedString, Window, div, prelude::*, px};
 
 use bin::Bin;
 use board::Board;
@@ -22,10 +22,33 @@ use shelf::Shelf;
 static MANIFEST: Manifest = Manifest {
     id: "sticky-notes",
     name: "付箋",
-    description: "右下か、帯から開く一覧にある束から付箋を引き出して、覚え書きを書きます。左右の端に寄せると、しまえます。ゴミ箱に入れても、戻せます。いまは、再読み込みすると消えます。",
+    description: "画面の好きな所に貼る覚え書きです。いまは、再読み込みすると消えます。",
     icon: IconName::StickyNote,
+    cover,
     tier: Tier::Free,
 };
+
+/// 重なった3枚の付箋。
+fn cover() -> AnyElement {
+    let notes = [
+        (StickyNoteTone::Blue, 9., 14.),
+        (StickyNoteTone::Pink, 23., 7.),
+        (StickyNoteTone::Yellow, 37., 14.),
+    ];
+    div()
+        .relative()
+        .size_full()
+        .children(notes.map(|(tone, left, top)| {
+            StickyNote::new(("cover", tone as usize), tone)
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .size(px(24.))
+                .rounded(px(4.))
+                .shadow_sm()
+        }))
+        .into_any_element()
+}
 
 /// 付箋1枚の中身。
 struct Note {

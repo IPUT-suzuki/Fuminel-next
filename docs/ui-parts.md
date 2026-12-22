@@ -30,13 +30,14 @@
 | 隣の面の見出しと分類の行 | `settings_side` | 対応済み | `PanelHeading`・`ListRow` |
 | 隣の面が閉じているときの、分類の切り替え | `settings_page` | 対応済み | `chart::SegmentedControl` |
 | 設定の面のスクロールバー | `settings_page` | 対応済み | `Scrollbar` |
-| プラグインの一覧とスイッチ | `plugins`・`plugin_row` | 対応済み | `SettingGroup`・`SettingRow`・`StretchSwitch` |
-| アカウントの項目とボタン、仮の画面であることの文 | `account` | 対応済み | `SettingGroup`・`SettingRow`・`Button`・`PanelNote`。画面の中身は仮 |
+| プラグインの一覧とスイッチ | `plugins`・`plugin_card` | 対応済み | `PluginCard`・`StretchSwitch`・`Badge` |
+| プラグインの絞り込みと検索欄、当たりが無いときの文 | `plugins` | 対応済み | `chart::SegmentedControl`・`SearchField`・`PanelNote` |
+| アカウントの項目とボタン | `account` | 対応済み | `SettingGroup`・`SettingRow`・`Button`。画面の中身は仮 |
 | 明るさ・書体・はじめの向きの項目 | `display_page`・`choice` | 対応済み | `SettingGroup`・`SettingRow`・`chart::SegmentedControl`。書体は `form::Select` |
 | 文字の大きさ・行間・最大字数の項目と、「詳細」で開くスライダーと数字の欄 | `Fields` | 対応済み | `SettingRow`・`chart::SegmentedControl`・`Button`・`WaveSlider`・`NumberField` |
 | 本文の見え方の見本 | `display_page` | 対象外 | 本文と同じ字の大きさ・書体・行間で文を出すだけの枠 |
-| ショートカットの一覧、キーを変えるボタン、説明の文 | `shortcuts_page`・`shortcut_row` | 対応済み | `SettingGroup`・`SettingRow`・`Button`・`PanelNote` |
-| 分類の見出しと配置 | `settings_page` | 対象外 | このアプリだけの配置 |
+| ショートカットの一覧とキーを変えるボタン | `shortcuts_page`・`shortcut_row` | 対応済み | `SettingGroup`・`SettingRow`・`Button` |
+| 分類の題と説明、配置 | `settings_page` | 対象外 | このアプリだけの配置 |
 
 ## 本棚（`crates/app/src/library.rs`）
 
@@ -95,6 +96,7 @@
 | 付箋の文を書く欄、ゴミ箱に入れるボタン | `board.rs` `add_field`・`note` | 対応済み | `TextInput`・`IconButton` |
 | 付箋の紙と5色 | `board.rs` `note`・`pulled`・`lay` | 対応済み | `StickyNote`・`StickyNoteTone` |
 | 画面の端にしまった付箋 | `board.rs` `ear` | 対応済み | `StickyNoteTab` |
+| 設定の一覧に出す小さな絵 | `lib.rs` `cover` | 対応済み | `StickyNote` |
 | 右下の束 | `board.rs` `pile` | 対応済み | `StickyNotePile` |
 | 文字を付箋に収める計算 | `fit.rs` `fit` | 対応済み | `fit_text` |
 | 付箋を貼る・動かす・しまう動き | `board.rs`、`place.rs` | 対象外 | 付箋の置き場所の決まりで、部品ではない |

@@ -123,7 +123,10 @@ pub(crate) struct Shell {
     pub settings_scroll: ScrollHandle,
     pub settings_search: Entity<TextInput>,
     pub fields: Fields,
-    _settings_search: Subscription,
+    /// プラグインの一覧の絞り込み。`None` なら全部、`Some` ならオンかオフのもの。
+    pub plugin_filter: Option<bool>,
+    pub plugin_search: Entity<TextInput>,
+    _searches: [Subscription; 2],
     focus: FocusHandle,
     _appearance: [Subscription; 2],
     _online: Subscription,
@@ -153,18 +156,22 @@ impl Shell {
         let opened = cx.subscribe_in(&library, window, |shell, _, work: &OpenWork, window, cx| {
             shell.open_work(work.id, work.write, window, cx);
         });
-        let settings_search = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .placeholder("検索")
-                .text_size(px(13.))
+        let [settings_search, plugin_search] = ["検索", "プラグインを検索"].map(|placeholder| {
+            cx.new(|cx| {
+                TextInput::new(window, cx)
+                    .placeholder(placeholder)
+                    .text_size(px(13.))
+            })
         });
-        let searched = cx.subscribe(&settings_search, |_, search, event, cx| match event {
-            TextInputEvent::Change => cx.notify(),
-            TextInputEvent::Escape => {
-                search.update(cx, |search, cx| search.clear(cx));
-                cx.notify();
-            }
-            _ => {}
+        let searches = [&settings_search, &plugin_search].map(|search| {
+            cx.subscribe(search, |_, search, event, cx| match event {
+                TextInputEvent::Change => cx.notify(),
+                TextInputEvent::Escape => {
+                    search.update(cx, |search, cx| search.clear(cx));
+                    cx.notify();
+                }
+                _ => {}
+            })
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -194,7 +201,9 @@ impl Shell {
             settings_scroll: ScrollHandle::new(),
             settings_search,
             fields: Fields::new(window, cx),
-            _settings_search: searched,
+            plugin_filter: None,
+            plugin_search,
+            _searches: searches,
             focus,
             _appearance: appearance,
             _online: cx.observe_global::<Online>(|_, cx| cx.notify()),
@@ -296,8 +305,10 @@ impl Shell {
         if self.settings.take().is_none() {
             self.settings = Some(Section::Account);
             self.settings_scroll = ScrollHandle::new();
-            self.settings_search
-                .update(cx, |search, cx| search.clear(cx));
+            self.plugin_filter = None;
+            for search in [&self.settings_search, &self.plugin_search] {
+                search.update(cx, |search, cx| search.clear(cx));
+            }
         }
         self.panel = None;
         if is_compact(window) {
@@ -867,11 +878,11 @@ impl Render for Shell {
             .filter_map(|(_, contributions)| contributions.overlay.clone())
             .map(|overlay| div().absolute().inset_0().child(overlay))
             .collect();
+        let width = f32::from(window.viewport_size().width - left_width);
         let page = match (self.settings, self.writing()) {
-            (Some(section), _) => self.settings_page(section, open, compact, window, cx),
+            (Some(section), _) => self.settings_page(section, open, compact, width, window, cx),
             (None, Some(writing)) => writing.desk.clone().into_any_element(),
             (None, None) => {
-                let width = f32::from(window.viewport_size().width - left_width);
                 self.library.update(cx, |library, _| library.width = width);
                 self.library.clone().into_any_element()
             }

@@ -6,7 +6,7 @@
 use std::ops::Range;
 
 use egpui::IconName;
-use gpui::{AnyView, App, Global, Pixels, SharedString, Window, actions};
+use gpui::{AnyElement, AnyView, App, Global, Pixels, SharedString, Window, actions};
 
 /// プラグインを使うのに要る料金プラン。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +55,8 @@ pub struct Manifest {
     pub name: &'static str,
     pub description: &'static str,
     pub icon: IconName,
+    /// 設定の一覧に出す小さな絵。72×48 の枠に入る。
+    pub cover: fn() -> AnyElement,
     pub tier: Tier,
 }
 

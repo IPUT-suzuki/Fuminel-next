@@ -1,8 +1,9 @@
 //! 設定のページ。左の面で分類を選び、右の面に中身を出す。
 
 use egpui::{
-    ActiveTheme, Button, ButtonSize, ButtonVariant, Icon, IconName, ListRow, NumberField,
-    PanelHeading, PanelNote, SearchField, SettingGroup, SettingRow, StretchSwitch, WaveSlider,
+    ActiveTheme, Badge, Button, ButtonSize, ButtonVariant, Icon, IconName, ListRow, NumberField,
+    PanelHeading, PanelNote, PluginCard, SearchField, SettingGroup, SettingRow, StretchSwitch,
+    WaveSlider,
     chart::SegmentedControl,
     form::{Select, SelectOption},
     number_field::NumberChanged,
@@ -21,8 +22,10 @@ use crate::{
     shortcuts::{self, Command, Keys, Shortcuts},
 };
 
-/// 中身の幅の上限。
-const WIDTH: f32 = 640.;
+/// 中身の幅の上限。どの分類でも揃える。広すぎると、項目の名前と右端のボタンが離れて見にくい。
+const WIDTH: f32 = 760.;
+/// これより広ければ、プラグインのカードとショートカットを2列に並べる。
+const TWO_COLUMNS: f32 = 720.;
 
 /// アカウントの項目のうち、検索で当てる言葉。
 const ACCOUNT_ITEMS: [&str; 7] = [
@@ -68,6 +71,19 @@ impl Section {
             Self::Display => "表示",
             Self::Shortcuts => "ショートカット",
             Self::Plugins => "プラグイン",
+        }
+    }
+
+    /// 題の下に出す説明。
+    fn note(self) -> Option<&'static str> {
+        match self {
+            Self::Account => Some("仮の画面です。中身は見本で、ボタンはまだ動きません。"),
+            Self::Display => None,
+            Self::Shortcuts if cfg!(target_family = "wasm") => Some(
+                "キーを押すと変えられます。Ctrl + W・T・N など、ブラウザが先に使うキーは選べません。",
+            ),
+            Self::Shortcuts => Some("キーを押すと変えられます。"),
+            Self::Plugins => Some("使う機能を選んで、足します。オンとオフは、端末ごとに覚えます。"),
         }
     }
 
@@ -164,14 +180,16 @@ impl Shell {
         section: Section,
         side_open: bool,
         compact: bool,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let two_columns = width >= TWO_COLUMNS;
         let content = match section {
             Section::Account => account(),
             Section::Display => display_page(&self.fields, compact, cx),
-            Section::Shortcuts => self.shortcuts_page(cx),
-            Section::Plugins => self.plugins(cx),
+            Section::Shortcuts => self.shortcuts_page(two_columns, cx),
+            Section::Plugins => self.plugins(compact, two_columns, cx),
         };
         let picker = (!side_open).then(|| {
             let mut picker = SegmentedControl::new("sections", section);
@@ -217,9 +235,21 @@ impl Shell {
                             }))
                             .child(
                                 div()
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(section.name()),
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .text_size(px(18.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(section.name()),
+                                    )
+                                    .children(section.note().map(|note| {
+                                        div()
+                                            .text_size(px(13.))
+                                            .text_color(cx.theme().text_secondary)
+                                            .child(note)
+                                    })),
                             )
                             .child(content),
                     ),
@@ -239,7 +269,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn shortcuts_page(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn shortcuts_page(&self, two_columns: bool, cx: &mut Context<Self>) -> AnyElement {
         let mut group = |name: &'static str, commands: &[Command]| {
             let rows: Vec<_> = commands
                 .iter()
@@ -252,18 +282,18 @@ impl Shell {
             group("画面", &shortcuts::SCREEN),
         );
         let changed = self.shortcuts != Shortcuts::default();
-        let web = cfg!(target_family = "wasm");
         div()
             .flex()
             .flex_col()
             .gap(px(18.))
-            .child(PanelNote::new(if web {
-                "キーを押すと変えられます。Ctrl + W・T・N など、ブラウザが先に使うキーは選べません。"
-            } else {
-                "キーを押すと変えられます。"
-            }))
-            .child(writing)
-            .child(screen)
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(if two_columns { 2 } else { 1 })
+                    .gap(px(18.))
+                    .child(writing)
+                    .child(screen),
+            )
             .child(
                 div().flex().child(
                     Button::new("reset-shortcuts")
@@ -350,30 +380,87 @@ impl Shell {
         self.shortcuts.save(cx);
     }
 
-    fn plugins(&self, cx: &mut Context<Self>) -> AnyElement {
-        let rows: Vec<_> = self
+    /// プラグインの一覧。オンかオフか、名前か説明の言葉で絞れる。
+    fn plugins(&self, compact: bool, two_columns: bool, cx: &mut Context<Self>) -> AnyElement {
+        let on = |entry: &Entry| entry.access != Access::Off;
+        let all = self.entries.len();
+        let used = self.entries.iter().filter(|entry| on(entry)).count();
+        let filter = SegmentedControl::new("plugin-filter", self.plugin_filter)
+            .option(None, format!("すべて {all}"))
+            .option(Some(true), format!("オン {used}"))
+            .option(Some(false), format!("オフ {}", all - used))
+            .on_change(cx.listener(|shell, filter: &Option<bool>, _, cx| {
+                shell.plugin_filter = *filter;
+                cx.notify();
+            }));
+        let word = fold(self.plugin_search.read(cx).value());
+        let cards: Vec<_> = self
             .entries
             .iter()
-            .map(|entry| self.plugin_row(entry, cx))
+            .filter(|entry| self.plugin_filter.is_none_or(|wanted| wanted == on(entry)))
+            .filter(|entry| {
+                let manifest = entry.plugin.manifest();
+                [manifest.name, manifest.description]
+                    .iter()
+                    .any(|text| fold(text).contains(&word))
+            })
+            .map(|entry| self.plugin_card(entry, cx))
             .collect();
-        SettingGroup::new("この端末で使うもの")
-            .rows(rows)
+        let nothing = cards
+            .is_empty()
+            .then(|| PanelNote::new("当てはまるプラグインはありません。"));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .map(|bar| {
+                        if compact {
+                            bar.flex_col().items_start()
+                        } else {
+                            bar.items_center()
+                        }
+                    })
+                    .gap(px(8.))
+                    .child(div().flex_none().child(filter))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .when(!compact, |search| search.flex_1())
+                            .child(
+                                SearchField::new(&self.plugin_search).clear_label("検索をやめる"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(if two_columns { 2 } else { 1 })
+                    .gap(px(8.))
+                    .children(cards),
+            )
+            .children(nothing)
             .into_any_element()
     }
 
-    fn plugin_row(&self, entry: &Entry, cx: &mut Context<Self>) -> SettingRow {
+    fn plugin_card(&self, entry: &Entry, cx: &mut Context<Self>) -> PluginCard {
         let manifest = entry.plugin.manifest();
         let id = manifest.id;
         let enabled = entry.access != Access::Off;
         // 契約していなければオンにできない。契約が切れたあとに、オフにすることはできる。
         let locked = !enabled && !self.plan.covers(manifest.tier);
-        let note = match (manifest.tier, entry.access) {
-            (Tier::Free, _) => None,
-            (Tier::Plus, Access::ReadOnly) => Some("Plus の契約が切れているため、見るだけです。"),
-            (Tier::Plus, _) => Some("Plus で使えます。"),
-        };
-        let row = SettingRow::new(manifest.name)
-            .icon(Icon::new(manifest.icon))
+        PluginCard::new(manifest.name)
+            .cover((manifest.cover)())
+            .description(manifest.description)
+            .when(manifest.tier == Tier::Plus, |card| {
+                card.badge(Badge::new((id, 0usize)).text("Plus"))
+            })
+            .when(entry.access == Access::ReadOnly, |card| {
+                card.description("Plus の契約が切れているため、見るだけです。")
+            })
             .control(
                 StretchSwitch::new(id)
                     .checked(enabled)
@@ -382,11 +469,6 @@ impl Shell {
                         shell.set_enabled(id, *on, window, cx);
                     })),
             )
-            .description(manifest.description);
-        match note {
-            Some(note) => row.description(note),
-            None => row,
-        }
     }
 }
 
@@ -672,9 +754,6 @@ fn account() -> AnyElement {
         .flex()
         .flex_col()
         .gap(px(18.))
-        .child(PanelNote::new(
-            "仮の画面です。中身は見本で、ボタンはまだ動きません。",
-        ))
         .child(
             SettingGroup::new("プロフィール").row(
                 SettingRow::new("見本の名前")
