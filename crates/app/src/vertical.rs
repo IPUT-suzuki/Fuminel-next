@@ -598,7 +598,14 @@ impl VerticalText {
                 let word = self.word_at(at, cx);
                 self.select(word.start, word.end, cx);
             }
-            3.. => self.select(0, self.text.len(), cx),
+            3.. => {
+                // 段落。改行は含めない。
+                let start = self.text[..at].rfind('\n').map_or(0, |found| found + 1);
+                let end = self.text[at..]
+                    .find('\n')
+                    .map_or(self.text.len(), |found| at + found);
+                self.select(start, end, cx);
+            }
             _ => {
                 self.selecting = true;
                 self.move_to(at, end, event.modifiers.shift, cx);
