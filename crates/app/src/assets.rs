@@ -6,6 +6,8 @@ use gpui::{AssetSource, Result, SharedString};
 
 pub(crate) const PENCIL: &str = "fuminel/icons/pencil.svg";
 pub(crate) const PANEL_RIGHT: &str = "fuminel/icons/panel-right.svg";
+pub(crate) const TEXT_HORIZONTAL: &str = "fuminel/icons/text-horizontal.svg";
+pub(crate) const TEXT_VERTICAL: &str = "fuminel/icons/text-vertical.svg";
 
 /// 端末ごとの入口が、gpui の `with_assets` に渡す。
 pub struct Assets;
@@ -18,6 +20,12 @@ impl AssetSource for Assets {
             )))),
             PANEL_RIGHT => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/panel-right.svg"
+            )))),
+            TEXT_HORIZONTAL => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/text-horizontal.svg"
+            )))),
+            TEXT_VERTICAL => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/text-vertical.svg"
             )))),
             _ => egpui::Assets.load(path),
         }

@@ -9,6 +9,8 @@ mod look;
 mod outline;
 mod settings;
 mod shell;
+mod typeset;
+mod vertical;
 
 use std::collections::BTreeSet;
 

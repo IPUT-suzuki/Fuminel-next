@@ -1,17 +1,19 @@
-//! 話の本文を横書きで書く欄。
+//! 話の本文を、横書きか縦書きで書く欄。
 
 use egpui::{
     ActiveTheme, TextInput, TextInputEvent,
     scrollbar::{self, Scrollbar},
 };
 use gpui::{
-    Context, Entity, EntityInputHandler, EventEmitter, Focusable, MouseButton, MouseDownEvent,
-    Pixels, ScrollHandle, Size, Subscription, Window, canvas, div, point, prelude::*, px,
+    AnyElement, App, Context, Entity, EntityInputHandler, EventEmitter, Focusable, MouseButton,
+    MouseDownEvent, Pixels, ScrollHandle, Size, Subscription, Window, canvas, div, point,
+    prelude::*, px,
 };
 
 use crate::{
     outline::{Id, Outline},
     shell::is_compact,
+    vertical::{VerticalEvent, VerticalText},
 };
 
 const TEXT_SIZE: Pixels = px(17.);
@@ -24,11 +26,24 @@ pub(crate) struct Focused;
 
 pub(crate) struct Editor {
     episode: Id,
+    outline: Entity<Outline>,
+    body: Body,
+    _outline: Subscription,
+}
+
+enum Body {
+    Horizontal(Horizontal),
+    Vertical(Entity<VerticalText>, #[expect(dead_code)] Subscription),
+}
+
+struct Horizontal {
     input: Entity<TextInput>,
     scroll: ScrollHandle,
     /// 前に描いたときの、カーソルの場所と欄の大きさ。
     seen: (usize, Size<Pixels>),
-    _subscriptions: [Subscription; 2],
+    /// 書いていなくても、カーソルが見える所まで一度だけ送る。
+    reveal: bool,
+    _subscription: Subscription,
 }
 
 impl EventEmitter<Focused> for Editor {}
@@ -37,57 +52,138 @@ impl Editor {
     pub fn new(
         episode: Id,
         outline: Entity<Outline>,
+        vertical: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let text = outline.read(cx).text(episode);
-        let input = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .multiline(true)
-                .default_value(text)
-                .placeholder("本文を書く")
-                .text_size(TEXT_SIZE)
-                .line_height(LINE_HEIGHT)
+        // 同じ話を左右に開いているときに、もう片方で書いた文を写す。
+        let copy = cx.observe(&outline, |editor, outline, cx| {
+            let text = outline.read(cx).text(editor.episode);
+            if editor.value(cx) == text.as_ref() {
+                return;
+            }
+            match &editor.body {
+                Body::Horizontal(body) => {
+                    body.input.update(cx, |input, cx| input.set_value(text, cx));
+                }
+                Body::Vertical(input, _) => {
+                    input.update(cx, |input, cx| input.set_value(&text, cx));
+                }
+            }
         });
-        let subscriptions = [
-            // 同じ話を左右に開いているときに、もう片方で書いた文を写す。
-            cx.observe(&outline, |editor, outline, cx| {
-                let text = outline.read(cx).text(editor.episode);
-                if editor.input.read(cx).value() != text.as_ref() {
-                    editor
-                        .input
-                        .update(cx, |input, cx| input.set_value(text, cx));
-                }
-            }),
-            cx.subscribe(&input, move |editor, input, event, cx| match event {
-                TextInputEvent::Change => {
-                    let text = input.read(cx).value().to_owned().into();
-                    outline.update(cx, |outline, cx| outline.write(editor.episode, text, cx));
-                }
-                TextInputEvent::Focus => cx.emit(Focused),
-                _ => {}
-            }),
-        ];
         Self {
             episode,
+            outline,
+            body: if vertical {
+                Self::vertical(&text, text.len(), window, cx)
+            } else {
+                Self::horizontal(&text, text.len(), window, cx)
+            },
+            _outline: copy,
+        }
+    }
+
+    /// カーソルを `cursor` に置いた、横書きの欄。
+    fn horizontal(text: &str, cursor: usize, window: &mut Window, cx: &mut Context<Self>) -> Body {
+        let input = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx)
+                .multiline(true)
+                .default_value(&text[cursor..])
+                .placeholder("本文を書く")
+                .text_size(TEXT_SIZE)
+                .line_height(LINE_HEIGHT);
+            // `TextInput` はカーソルの場所を直に決められないので、前の文を差し込んで、その後ろに置く。
+            input.move_to_start(cx);
+            input.insert(&text[..cursor], cx);
+            input
+        });
+        let subscription = cx.subscribe(&input, |editor, input, event, cx| match event {
+            TextInputEvent::Change => {
+                let text = input.read(cx).value().to_owned();
+                editor.write(text, cx);
+            }
+            TextInputEvent::Focus => cx.emit(Focused),
+            _ => {}
+        });
+        Body::Horizontal(Horizontal {
             input,
             scroll: ScrollHandle::new(),
             seen: Default::default(),
-            _subscriptions: subscriptions,
+            reveal: false,
+            _subscription: subscription,
+        })
+    }
+
+    /// カーソルを `cursor` に置いた、縦書きの欄。
+    fn vertical(text: &str, cursor: usize, window: &mut Window, cx: &mut Context<Self>) -> Body {
+        let input = cx.new(|cx| {
+            VerticalText::new(text, cursor, TEXT_SIZE, LINE_HEIGHT, window, cx)
+                .placeholder("本文を書く")
+        });
+        let subscription = cx.subscribe(&input, |editor, input, event, cx| match event {
+            VerticalEvent::Change => {
+                let text = input.read(cx).value().to_owned();
+                editor.write(text, cx);
+            }
+            VerticalEvent::Focus => cx.emit(Focused),
+        });
+        Body::Vertical(input, subscription)
+    }
+
+    fn write(&mut self, text: String, cx: &mut Context<Self>) {
+        let episode = self.episode;
+        self.outline
+            .update(cx, |outline, cx| outline.write(episode, text.into(), cx));
+    }
+
+    fn value<'a>(&self, cx: &'a App) -> &'a str {
+        match &self.body {
+            Body::Horizontal(body) => body.input.read(cx).value(),
+            Body::Vertical(input, _) => input.read(cx).value(),
         }
+    }
+
+    /// 縦書きと横書きを替える。カーソルの場所は引き継ぐ。
+    pub fn set_vertical(&mut self, vertical: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let cursor = match &self.body {
+            Body::Horizontal(body) if vertical => {
+                body.input.update(cx, |input, cx| cursor(input, window, cx))
+            }
+            Body::Vertical(input, _) if !vertical => input.read(cx).cursor(),
+            _ => return,
+        };
+        let text = self.value(cx).to_owned();
+        self.body = if vertical {
+            let cursor = utf8_offset(&text, cursor);
+            Self::vertical(&text, cursor, window, cx)
+        } else {
+            Self::horizontal(&text, cursor, window, cx)
+        };
+        match &mut self.body {
+            Body::Horizontal(body) => body.reveal = true,
+            Body::Vertical(input, _) => input.update(cx, |input, _| input.reveal()),
+        }
+        cx.notify();
+    }
+
+    /// 書き始められるようにする。
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        let focus = match &self.body {
+            Body::Horizontal(body) => body.input.focus_handle(cx),
+            Body::Vertical(input, _) => input.focus_handle(cx),
+        };
+        window.focus(&focus, cx);
     }
 
     pub fn episode(&self) -> Id {
         self.episode
     }
+}
 
+impl Horizontal {
     /// 文の周りの余白を押したときも、書けるようにする。文の下なら、終わりから書く。
-    fn press_margin(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn press_margin(&self, event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
         self.input.update(cx, |input, cx| {
             let end = input.value().encode_utf16().count();
             let last = input.bounds_for_range(end..end, Default::default(), window, cx);
@@ -103,24 +199,16 @@ impl Editor {
     /// 書いている間にカーソルが動くか、欄の大きさが変わったら、カーソルの行が見える所まで送る。
     ///
     /// `TextInput` に任せると、写しただけの側も文の終わりへ動いてしまう。
-    fn follow_cursor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow_cursor(&mut self, window: &mut Window, cx: &mut App) {
         let view = self.scroll.bounds();
         let (cursor, line, focused) = self.input.update(cx, |input, cx| {
-            let cursor = input
-                .selected_text_range(true, window, cx)
-                .map(|selected| {
-                    if selected.reversed {
-                        selected.range.start
-                    } else {
-                        selected.range.end
-                    }
-                })
-                .unwrap_or_default();
+            let cursor = cursor(input, window, cx);
             let line = input.bounds_for_range(cursor..cursor, view, window, cx);
             (cursor, line, input.is_focused(window))
         });
         let seen = (cursor, view.size);
-        if std::mem::replace(&mut self.seen, seen) == seen || !focused {
+        let moved = std::mem::replace(&mut self.seen, seen) != seen;
+        if !(moved && focused || std::mem::take(&mut self.reveal)) {
             return;
         }
         let Some(line) = line else { return };
@@ -136,18 +224,17 @@ impl Editor {
             window.on_next_frame(|window, _| window.refresh());
         }
     }
-}
 
-impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&self, window: &mut Window, cx: &mut Context<Editor>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (side, top) = if is_compact(window) {
-            (px(20.), px(20.))
-        } else {
-            (px(32.), px(40.))
-        };
+        let (side, top) = margins(window);
         let long = Scrollbar::shown(&self.scroll, true);
         let editor = cx.entity();
+        let press = cx.listener(|editor, event, window, cx| {
+            if let Body::Horizontal(body) = &editor.body {
+                body.press_margin(event, window, cx);
+            }
+        });
         div()
             .relative()
             .size_full()
@@ -158,7 +245,7 @@ impl Render for Editor {
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .cursor_text()
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::press_margin))
+                    .on_mouse_down(MouseButton::Left, press)
                     .flex()
                     .flex_col()
                     .items_center()
@@ -190,11 +277,62 @@ impl Render for Editor {
                 canvas(
                     |_, _, _| (),
                     move |_, _, window, cx| {
-                        editor.update(cx, |editor, cx| editor.follow_cursor(window, cx));
+                        editor.update(cx, |editor, cx| {
+                            if let Body::Horizontal(body) = &mut editor.body {
+                                body.follow_cursor(window, cx);
+                            }
+                        });
                     },
                 )
                 .absolute()
                 .size_0(),
             )
+            .into_any_element()
+    }
+}
+
+/// 文の左右と上の余白。縦書きでは、上の余白をはじめの行の前に使う。
+fn margins(window: &Window) -> (Pixels, Pixels) {
+    if is_compact(window) {
+        (px(20.), px(20.))
+    } else {
+        (px(32.), px(40.))
+    }
+}
+
+/// カーソルの場所（UTF-16）。
+fn cursor(input: &mut TextInput, window: &mut Window, cx: &mut Context<TextInput>) -> usize {
+    input
+        .selected_text_range(true, window, cx)
+        .map(|selected| {
+            if selected.reversed {
+                selected.range.start
+            } else {
+                selected.range.end
+            }
+        })
+        .unwrap_or_default()
+}
+
+fn utf8_offset(text: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    text.char_indices()
+        .find(|(_, c)| {
+            units += c.len_utf16();
+            units > utf16
+        })
+        .map_or(text.len(), |(at, _)| at)
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        match &self.body {
+            Body::Horizontal(body) => body.render(window, cx),
+            Body::Vertical(input, _) => {
+                let before = margins(window).1;
+                input.update(cx, |input, _| input.set_margin(before));
+                input.clone().into_any_element()
+            }
+        }
     }
 }

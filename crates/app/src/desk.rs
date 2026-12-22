@@ -15,11 +15,12 @@ use gpui::{
 };
 
 use crate::{
-    assets::PANEL_RIGHT,
+    assets::{PANEL_RIGHT, TEXT_HORIZONTAL, TEXT_VERTICAL},
     editor::{Editor, Focused},
     look::{keyed_focus, row_button, tab_close, tab_strip},
     outline::{Grabbed, Id, Outline, Selected},
     shell::{TOP_HEIGHT, is_compact},
+    typeset,
 };
 
 /// 境目を動かして狭くできる幅。
@@ -32,7 +33,7 @@ const THRESHOLD: f64 = 6.;
 /// 出しているタブの裾が、左右に広がる幅。
 const TAB_FLARE: Pixels = px(10.);
 
-/// 面に開くもの。縦書きや資料は、作るときにここへ足す。
+/// 面に開くもの。資料は、作るときにここへ足す。
 #[derive(Clone)]
 enum Page {
     Episode(Entity<Editor>),
@@ -72,12 +73,15 @@ struct Pane {
     scroll: ScrollHandle,
     /// 次に描いたとき、出しているタブが見える所まで送る。
     reveal: bool,
+    /// 本文を縦書きで出す。
+    vertical: bool,
 }
 
 impl Pane {
-    fn new(tab: Tab) -> Self {
+    fn new(tab: Tab, vertical: bool) -> Self {
         Self {
             tabs: vec![tab],
+            vertical,
             ..Self::default()
         }
     }
@@ -213,7 +217,7 @@ impl Desk {
             _outline: events,
         };
         desk.panes.push(match first {
-            Some(id) => Pane::new(desk.new_tab(id, window, cx)),
+            Some(id) => Pane::new(desk.new_tab(id, false, window, cx), false),
             None => Pane::default(),
         });
         desk
@@ -224,9 +228,9 @@ impl Desk {
         cx.notify();
     }
 
-    fn new_tab(&self, id: Id, window: &mut Window, cx: &mut Context<Self>) -> Tab {
+    fn new_tab(&self, id: Id, vertical: bool, window: &mut Window, cx: &mut Context<Self>) -> Tab {
         let outline = self.outline.clone();
-        let editor = cx.new(|cx| Editor::new(id, outline, window, cx));
+        let editor = cx.new(|cx| Editor::new(id, outline, vertical, window, cx));
         let focused = cx.subscribe(&editor, |desk, editor, _: &Focused, cx| {
             let pane = desk.panes.iter().position(
                 |pane| matches!(pane.page(), Some(Page::Episode(shown)) if *shown == editor),
@@ -246,7 +250,8 @@ impl Desk {
         let tab = match self.panes[self.active].find(id, cx) {
             Some(tab) => tab,
             None => {
-                let tab = self.new_tab(id, window, cx);
+                let vertical = self.panes[self.active].vertical;
+                let tab = self.new_tab(id, vertical, window, cx);
                 self.panes[self.active].tabs.push(tab);
                 self.panes[self.active].tabs.len() - 1
             }
@@ -278,6 +283,25 @@ impl Desk {
         } else {
             self.activate(self.active, cx);
         }
+    }
+
+    /// 面の本文を、縦書きか横書きに替える。
+    fn turn(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let vertical = !self.panes[pane].vertical;
+        self.panes[pane].vertical = vertical;
+        for tab in &self.panes[pane].tabs {
+            let Page::Episode(editor) = &tab.page;
+            editor.update(cx, |editor, cx| editor.set_vertical(vertical, window, cx));
+        }
+        // 指では、書き始めるまでキーボードを出さない。
+        if !window.last_input_was_touch()
+            && let Some(Page::Episode(editor)) = self.panes[pane].page()
+        {
+            editor
+                .clone()
+                .update(cx, |editor, cx| editor.focus(window, cx));
+        }
+        self.activate(pane, cx);
     }
 
     /// つかめるタブ。狭い窓で隠れている面のタブは数えない。
@@ -353,10 +377,10 @@ impl Desk {
             .flatten();
         match (drop, drag.held) {
             (Some(Drop::Tab { pane, before }), Held::Tab { pane: from, tab }) => {
-                self.move_tab((from, tab), pane, before, cx);
+                self.move_tab((from, tab), pane, before, window, cx);
             }
             (Some(Drop::Tab { pane, before }), Held::Episode(id)) => {
-                let tab = self.new_tab(id, window, cx);
+                let tab = self.new_tab(id, self.panes[pane].vertical, window, cx);
                 self.place(tab, pane, before, cx);
                 self.activate(pane, cx);
             }
@@ -381,6 +405,7 @@ impl Desk {
         (from, tab): (usize, usize),
         to: usize,
         before: usize,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let taken = self.panes[from].take(tab);
@@ -389,6 +414,9 @@ impl Desk {
             self.panes[to].tabs.insert(at, taken);
             return self.show_tab(to, at, cx);
         }
+        let Page::Episode(editor) = &taken.page;
+        let vertical = self.panes[to].vertical;
+        editor.update(cx, |editor, cx| editor.set_vertical(vertical, window, cx));
         self.place(taken, to, before, cx);
         if self.panes[from].tabs.is_empty() {
             self.panes.remove(from);
@@ -400,6 +428,7 @@ impl Desk {
 
     /// 1つの面を左右に分ける。タブが1つしか無ければ、同じ話を両方に開く。
     fn split(&mut self, held: Held, left: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let vertical = self.panes[self.active].vertical;
         let tab = match held {
             Held::Tab { pane, tab } if self.panes[pane].tabs.len() > 1 => {
                 self.panes[pane].take(tab)
@@ -407,12 +436,12 @@ impl Desk {
             Held::Tab { pane, tab } => {
                 let Page::Episode(editor) = &self.panes[pane].tabs[tab].page;
                 let id = editor.read(cx).episode();
-                self.new_tab(id, window, cx)
+                self.new_tab(id, vertical, window, cx)
             }
-            Held::Episode(id) => self.new_tab(id, window, cx),
+            Held::Episode(id) => self.new_tab(id, vertical, window, cx),
         };
         let at = usize::from(!left);
-        self.panes.insert(at, Pane::new(tab));
+        self.panes.insert(at, Pane::new(tab, vertical));
         self.ratio = 0.5;
         self.activate(at, cx);
     }
@@ -506,16 +535,35 @@ impl Desk {
                     .min_w(TAB_FLARE)
                     .children(mark(pane.tabs.len())),
             )
-            .when(last && !self.right_open, |strip| {
-                let desk = cx.entity();
-                strip.child(
-                    div()
-                        .flex_none()
-                        .h_full()
-                        .pr(px(6.))
-                        .flex()
-                        .items_center()
-                        .child(
+            .child(
+                div()
+                    .flex_none()
+                    .h_full()
+                    .pr(px(6.))
+                    .flex()
+                    .items_center()
+                    .when(!pane.tabs.is_empty() && typeset::available(cx), |buttons| {
+                        let desk = cx.entity();
+                        let (label, icon) = if pane.vertical {
+                            ("横書きにする", TEXT_HORIZONTAL)
+                        } else {
+                            ("縦書きにする", TEXT_VERTICAL)
+                        };
+                        buttons.child(
+                            row_button(
+                                format!("turn-{index}"),
+                                label,
+                                Icon::path(icon),
+                                Rc::new(move |window, cx| {
+                                    desk.update(cx, |desk, cx| desk.turn(index, window, cx));
+                                }),
+                            )
+                            .tip(TooltipSide::Left),
+                        )
+                    })
+                    .when(last && !self.right_open, |buttons| {
+                        let desk = cx.entity();
+                        buttons.child(
                             row_button(
                                 "open-right",
                                 "右のサイドバーを開く",
@@ -524,9 +572,9 @@ impl Desk {
                             )
                             // 窓の右端にあるので、左に出す。
                             .tip(TooltipSide::Left),
-                        ),
-                )
-            })
+                        )
+                    }),
+            )
             .into_any_element()
     }
 

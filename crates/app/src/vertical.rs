@@ -1,0 +1,1015 @@
+//! 縦書きで書く欄。横書きの `egpui::TextInput` と同じように使う。
+//!
+//! 字の位置は [`typeset`] で決める。見えている段落をすぐに組み、残りは1コマに少しずつ組む。
+//! まだ組んでいない段落の行の数は、字の数から見積もる。
+
+use std::{f32::consts::FRAC_PI_2, ops::Range, time::Duration};
+
+use egpui::{
+    ActiveTheme,
+    scrollbar::{self, Scrollbar},
+};
+use gpui::{
+    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlyphId, Hitbox, HitboxBehavior,
+    Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollEvent, ScrollHandle, ScrollSource, SharedString, Subscription, Task, TextAlign, TextRun,
+    UTF16Selection, Window, canvas, div, fill, font, point, prelude::*, px, radians, size,
+};
+use web_time::Instant;
+
+use crate::typeset::{FAMILY, Paragraph, typeset};
+
+/// 1行の字数の下限と上限。
+const COLUMNS: (usize, usize) = (4, 40);
+/// 行の前と後ろの余白の下限。ぶら下げた「。」とカーソルが入る幅。
+const EDGE: f32 = 20.;
+/// 終わりの行の後ろの余白。
+const AFTER: f32 = 80.;
+/// カーソルの行を送って見せるときの、面の端からのすき間。
+const KEEP: f32 = 8.;
+/// 見えていない段落を、1コマに組む時間。
+const BUDGET: Duration = Duration::from_millis(6);
+const BLINK: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerticalEvent {
+    /// 書いている人が本文を変えた。[`VerticalText::set_value`] では出さない。
+    Change,
+    Focus,
+}
+
+/// 本文の1段落。
+struct Slot {
+    text: String,
+    /// 本文の中の始まり（バイト）。
+    start: usize,
+    /// 本文の中の、始まりの行の番号。
+    line: usize,
+    /// 行の数。組むまでは見積もり。
+    lines: usize,
+    laid: Option<Paragraph>,
+}
+
+pub(crate) struct VerticalText {
+    focus: FocusHandle,
+    text: String,
+    selection: Range<usize>,
+    /// カーソルが選んだ範囲の始まりにある。
+    reversed: bool,
+    /// 変換の途中の範囲。
+    marked: Option<Range<usize>>,
+    /// 折り返した所のカーソルを、前の行の終わりに出す。
+    at_end: bool,
+    /// 行を移っている間に保つ、行の始まりからの長さ。
+    goal: Option<f32>,
+    placeholder: SharedString,
+    font_size: f32,
+    pitch: f32,
+    /// はじめの行の前の余白。
+    before: f32,
+    slots: Vec<Slot>,
+    columns: usize,
+    bounds: Bounds<Pixels>,
+    /// 始まり（右の端）から左へ送った長さ。
+    scroll: f32,
+    /// スクロールバーに渡す、左から測った位置。
+    bar: ScrollHandle,
+    /// 前に `bar` へ入れた位置。違っていれば、つまみが動かされた。
+    bar_at: Pixels,
+    /// 次に描くとき、カーソルの行が見える所まで送る。
+    follow: bool,
+    selecting: bool,
+    cursor_visible: bool,
+    blink: Option<Task<()>>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl EventEmitter<VerticalEvent> for VerticalText {}
+
+impl Focusable for VerticalText {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl VerticalText {
+    pub fn new(
+        value: &str,
+        cursor: usize,
+        font_size: Pixels,
+        pitch: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus = cx.focus_handle().tab_stop(true);
+        let subscriptions = [
+            cx.on_focus(&focus, window, |this, _, cx| {
+                this.start_blink(cx);
+                cx.emit(VerticalEvent::Focus);
+            }),
+            cx.on_blur(&focus, window, |this, _, cx| {
+                this.blink = None;
+                this.selecting = false;
+                this.marked = None;
+                cx.notify();
+            }),
+        ];
+        let mut this = Self {
+            focus,
+            text: value.to_owned(),
+            selection: cursor..cursor,
+            reversed: false,
+            marked: None,
+            at_end: false,
+            goal: None,
+            placeholder: SharedString::default(),
+            font_size: font_size.into(),
+            pitch: pitch.into(),
+            before: 0.,
+            slots: Vec::new(),
+            columns: COLUMNS.0,
+            bounds: Bounds::default(),
+            scroll: 0.,
+            bar: ScrollHandle::new(),
+            bar_at: px(0.),
+            follow: false,
+            selecting: false,
+            cursor_visible: true,
+            blink: None,
+            _subscriptions: subscriptions,
+        };
+        this.split();
+        this
+    }
+
+    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = placeholder.into();
+        self
+    }
+
+    /// 次に描くとき、カーソルの行が見える所まで送る。
+    pub fn reveal(&mut self) {
+        self.follow = true;
+    }
+
+    /// はじめの行の前の余白を決める。
+    pub fn set_margin(&mut self, before: Pixels) {
+        self.before = before.into();
+    }
+
+    pub fn value(&self) -> &str {
+        &self.text
+    }
+
+    pub fn cursor(&self) -> usize {
+        if self.reversed {
+            self.selection.start
+        } else {
+            self.selection.end
+        }
+    }
+
+    /// 本文を入れ替える。カーソルは、なるべく同じ所に残す。
+    pub fn set_value(&mut self, value: &str, cx: &mut Context<Self>) {
+        self.text = value.to_owned();
+        let within = |at: usize| value.floor_char_boundary(at);
+        self.selection = within(self.selection.start)..within(self.selection.end);
+        self.marked = None;
+        self.split();
+        cx.notify();
+    }
+
+    // --- 段落 ---
+
+    /// 本文を段落に分け直す。変わっていない段落は、組んだものを使い続ける。
+    fn split(&mut self) {
+        let mut before = std::mem::take(&mut self.slots);
+        let texts: Vec<&str> = self.text.split('\n').collect();
+        let same = |(text, slot): &(&&str, &Slot)| **text == slot.text;
+        let head = texts.iter().zip(&before).take_while(same).count();
+        let tail = texts[head..]
+            .iter()
+            .rev()
+            .zip(before[head..].iter().rev())
+            .take_while(same)
+            .count();
+        let after = before.split_off(before.len() - tail);
+        before.truncate(head);
+        before.extend(texts[head..texts.len() - tail].iter().map(|text| Slot {
+            text: (*text).to_owned(),
+            start: 0,
+            line: 0,
+            lines: 1,
+            laid: None,
+        }));
+        before.extend(after);
+        self.slots = before;
+        self.number();
+    }
+
+    /// 段落の始まりの位置と行の番号を、前から数え直す。
+    fn number(&mut self) {
+        let (mut start, mut line) = (0, 0);
+        for slot in &mut self.slots {
+            slot.lines = match &slot.laid {
+                Some(laid) => laid.lines.len(),
+                None => slot.text.chars().count().div_ceil(self.columns).max(1),
+            };
+            (slot.start, slot.line) = (start, line);
+            start += slot.text.len() + 1;
+            line += slot.lines;
+        }
+    }
+
+    fn slot_of(&self, at: usize) -> usize {
+        self.slots.partition_point(|slot| slot.start <= at) - 1
+    }
+
+    fn slot_with_line(&self, line: usize) -> usize {
+        self.slots.partition_point(|slot| slot.line <= line) - 1
+    }
+
+    fn line_count(&self) -> usize {
+        self.slots.last().map_or(0, |slot| slot.line + slot.lines)
+    }
+
+    /// 段落を組む。もう組んであれば `false`。
+    fn lay(&mut self, index: usize, cx: &mut App) -> bool {
+        let slot = &mut self.slots[index];
+        if slot.laid.is_some() {
+            return false;
+        }
+        slot.laid = Some(typeset(&slot.text, self.font_size, self.columns, cx));
+        true
+    }
+
+    /// 段落を組んで返す。
+    fn laid(&mut self, index: usize, cx: &mut App) -> (&Slot, &Paragraph) {
+        if self.lay(index, cx) {
+            let top = self.top_line();
+            self.number();
+            self.keep_top(top);
+        }
+        let slot = &self.slots[index];
+        // `lay` が必ず入れる。
+        (slot, slot.laid.as_ref().expect("組んだ段落"))
+    }
+
+    /// 面の端に見えている行。組んで行の数が変わっても、同じ所を見せ続けるために使う。
+    fn top_line(&self) -> (usize, f32) {
+        let line = (self.scroll - self.before).max(0.) / self.pitch;
+        let index = self.slot_with_line(line as usize);
+        (
+            index,
+            self.scroll - self.slots[index].line as f32 * self.pitch,
+        )
+    }
+
+    fn keep_top(&mut self, (index, past): (usize, f32)) {
+        self.scroll = self.slots[index].line as f32 * self.pitch + past;
+    }
+
+    // --- 位置 ---
+
+    /// 行のはじめの、上の端。
+    fn top(&self) -> Pixels {
+        let length = self.columns as f32 * self.font_size;
+        self.bounds.top() + ((self.bounds.size.height - px(length)) / 2.).max(px(0.))
+    }
+
+    /// 行の升目の、右の端。
+    fn right(&self, line: usize) -> Pixels {
+        let gap = (self.pitch - self.font_size) / 2.;
+        self.bounds.right() - px(self.before + line as f32 * self.pitch + gap - self.scroll)
+    }
+
+    fn width(&self) -> f32 {
+        self.before + self.line_count() as f32 * self.pitch + AFTER
+    }
+
+    fn longest_scroll(&self) -> f32 {
+        (self.width() - f32::from(self.bounds.size.width)).max(0.)
+    }
+
+    /// 行の `along` の範囲を覆う、太さ `thickness` の四角。
+    fn cell(&self, line: usize, along: Range<f32>, thickness: f32) -> Bounds<Pixels> {
+        let over = (thickness - self.font_size) / 2.;
+        Bounds::new(
+            point(
+                self.right(line) - px(self.font_size + over),
+                self.top() + px(along.start),
+            ),
+            size(px(thickness), px(along.end - along.start)),
+        )
+    }
+
+    /// 本文の位置の、行の番号と、行の始まりからの長さ。
+    fn place(&mut self, at: usize, end: bool, cx: &mut App) -> (usize, f32) {
+        let index = self.slot_of(at);
+        let (slot, laid) = self.laid(index, cx);
+        let at = at - slot.start;
+        let line = laid.line_at(at, end);
+        (slot.line + line, laid.lines[line].along(at))
+    }
+
+    /// 行の、`along` にいちばん近い本文の位置と、それが折り返した行の終わりか。
+    fn offset_on(&mut self, line: usize, along: f32, cx: &mut App) -> (usize, bool) {
+        let index = self.slot_with_line(line);
+        let (slot, laid) = self.laid(index, cx);
+        let local = (line - slot.line.min(line)).min(laid.lines.len() - 1);
+        let at = laid.lines[local].nearest(along);
+        let next = laid.lines.get(local + 1);
+        let end = next.is_some_and(|next| next.range.start == at);
+        (slot.start + at, end)
+    }
+
+    fn offset_at(&mut self, position: Point<Pixels>, cx: &mut App) -> (usize, bool) {
+        let across = f32::from(self.bounds.right() - position.x) - self.before + self.scroll;
+        let line = (across / self.pitch).max(0.) as usize;
+        let along = f32::from(position.y - self.top());
+        self.offset_on(line.min(self.line_count() - 1), along, cx)
+    }
+
+    fn range_bounds(&mut self, range: Range<usize>, cx: &mut App) -> Bounds<Pixels> {
+        let end = range.is_empty() && self.at_end && range.start == self.cursor();
+        let (line, from) = self.place(range.start, end, cx);
+        let (last, to) = self.place(range.end, true, cx);
+        // いくつもの行にまたがるときは、はじめの行だけを答える。
+        let to = if last == line {
+            to.max(from + 1.)
+        } else {
+            from + self.font_size
+        };
+        self.cell(line, from..to, self.font_size)
+    }
+
+    // --- 編集 ---
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.follow = true;
+        if self.blink.is_some() {
+            self.start_blink(cx);
+        }
+        cx.notify();
+    }
+
+    fn start_blink(&mut self, cx: &mut Context<Self>) {
+        self.cursor_visible = true;
+        self.blink = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BLINK).await;
+                let blinked = this.update(cx, |this, cx| {
+                    this.cursor_visible = !this.cursor_visible;
+                    cx.notify();
+                });
+                if blinked.is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn select(&mut self, anchor: usize, cursor: usize, cx: &mut Context<Self>) {
+        self.selection = anchor.min(cursor)..anchor.max(cursor);
+        self.reversed = cursor < anchor;
+        self.changed(cx);
+    }
+
+    fn move_to(&mut self, at: usize, end: bool, extend: bool, cx: &mut Context<Self>) {
+        let anchor = match (extend, self.reversed) {
+            (false, _) => at,
+            (true, true) => self.selection.end,
+            (true, false) => self.selection.start,
+        };
+        self.at_end = end;
+        self.goal = None;
+        self.select(anchor, at, cx);
+    }
+
+    /// `range` を `new` に替え、カーソルをその後ろに置く。
+    fn replace(&mut self, range: Range<usize>, new: &str, cx: &mut Context<Self>) {
+        self.marked = None;
+        self.goal = None;
+        self.at_end = false;
+        let end = range.start + new.len();
+        self.selection = end..end;
+        self.reversed = false;
+        if self.text[range.clone()] != *new {
+            self.text.replace_range(range, new);
+            self.split();
+            cx.emit(VerticalEvent::Change);
+        }
+        self.changed(cx);
+    }
+
+    fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.replace(self.selection.clone(), &clean(text), cx);
+    }
+
+    fn next(&mut self, at: usize, cx: &mut App) -> usize {
+        let index = self.slot_of(at);
+        let (slot, laid) = self.laid(index, cx);
+        match laid.next_boundary(at - slot.start) {
+            Some(next) => slot.start + next,
+            None => (at + 1).min(self.text.len()),
+        }
+    }
+
+    fn previous(&mut self, at: usize, cx: &mut App) -> usize {
+        let index = self.slot_of(at);
+        let (slot, laid) = self.laid(index, cx);
+        match laid.previous_boundary(at - slot.start) {
+            Some(previous) => slot.start + previous,
+            None => at.saturating_sub(1),
+        }
+    }
+
+    fn word_at(&mut self, at: usize, cx: &mut App) -> Range<usize> {
+        let index = self.slot_of(at);
+        let (slot, laid) = self.laid(index, cx);
+        match laid.word_at(at - slot.start) {
+            Some(word) => slot.start + word.start..slot.start + word.end,
+            None => at..at,
+        }
+    }
+
+    /// 前か後ろへ、1文字か1語動いた所。
+    fn step(&mut self, forward: bool, by_word: bool, cx: &mut App) -> usize {
+        let cursor = self.cursor();
+        let near = if forward {
+            self.next(cursor, cx)
+        } else {
+            self.previous(cursor, cx)
+        };
+        match (by_word, forward) {
+            (false, _) => near,
+            (true, true) => self.word_at(cursor, cx).end.max(near),
+            (true, false) => {
+                let word = self.word_at(near, cx);
+                if word.is_empty() { near } else { word.start }
+            }
+        }
+    }
+
+    /// 前か後ろの行へ移る。
+    fn move_line(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
+        let (line, along) = self.place(self.cursor(), self.at_end, cx);
+        let along = self.goal.unwrap_or(along);
+        let (at, end) = match (forward, line) {
+            (false, 0) => (0, false),
+            (true, line) if line + 1 >= self.line_count() => (self.text.len(), false),
+            (true, line) => self.offset_on(line + 1, along, cx),
+            (false, line) => self.offset_on(line - 1, along, cx),
+        };
+        self.move_to(at, end, extend, cx);
+        self.goal = Some(along);
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        let (shift, secondary) = (modifiers.shift, modifiers.secondary(cx));
+        let by_word = if cfg!(target_os = "macos") {
+            modifiers.alt
+        } else {
+            modifiers.control
+        };
+        // 変換の途中では、これらのキーは変換が使う。
+        if self.marked.is_some() && !secondary {
+            return;
+        }
+        match key {
+            "tab" => {
+                egpui::focus::tab(event, window, cx);
+                return;
+            }
+            "enter" if !secondary => self.insert("\n", cx),
+            "up" | "down" => {
+                let forward = key == "down";
+                let at = match (shift || self.selection.is_empty(), forward) {
+                    (true, _) => self.step(forward, by_word, cx),
+                    (false, true) => self.selection.end,
+                    (false, false) => self.selection.start,
+                };
+                self.move_to(at, false, shift, cx);
+            }
+            "left" | "right" => self.move_line(key == "left", shift, cx),
+            "home" if secondary => self.move_to(0, false, shift, cx),
+            "end" if secondary => self.move_to(self.text.len(), false, shift, cx),
+            "home" | "end" => {
+                let (line, _) = self.place(self.cursor(), self.at_end, cx);
+                let along = if key == "home" { 0. } else { f32::MAX };
+                let (at, end) = self.offset_on(line, along, cx);
+                self.move_to(at, end && key == "end", shift, cx);
+            }
+            "backspace" | "delete" => {
+                let mut range = self.selection.clone();
+                if range.is_empty() {
+                    let at = self.step(key == "delete", by_word, cx);
+                    range = range.start.min(at)..range.end.max(at);
+                }
+                self.replace(range, "", cx);
+            }
+            "a" if secondary => self.select(0, self.text.len(), cx),
+            "c" | "x" if secondary => {
+                if !self.selection.is_empty() {
+                    let text = self.text[self.selection.clone()].to_owned();
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    if key == "x" {
+                        self.insert("", cx);
+                    }
+                }
+            }
+            "v" if secondary => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.insert(&text, cx);
+                }
+            }
+            // 文字は `replace_text_in_range` で届く。
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    // --- マウスと指 ---
+
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        window.request_virtual_keyboard();
+        self.marked = None;
+        let (at, end) = self.offset_at(event.position, cx);
+        match event.click_count {
+            2 => {
+                let word = self.word_at(at, cx);
+                self.select(word.start, word.end, cx);
+            }
+            3.. => self.select(0, self.text.len(), cx),
+            _ => {
+                self.selecting = true;
+                self.move_to(at, end, event.modifiers.shift, cx);
+            }
+        }
+    }
+
+    fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(self.pitch));
+        let forward = if event.source == ScrollSource::Touch {
+            // 勢いを指で止めただけのときに、押したことにしない。
+            window.prevent_default();
+            delta.x
+        } else {
+            // 縦のホイールも、行の進む向きに送る。
+            delta.x - delta.y
+        };
+        let scroll = (self.scroll + f32::from(forward)).clamp(0., self.longest_scroll());
+        // 動かないときに描き直すと、指の勢いがいつまでも終わらない。
+        if scroll != self.scroll {
+            self.scroll = scroll;
+            self.follow = false;
+            window.invalidate_character_coordinates();
+            cx.notify();
+        }
+        cx.stop_propagation();
+    }
+
+    // --- 描く ---
+
+    /// 面の大きさに合わせて、見えている段落とカーソルの段落を組み、送る位置を決める。
+    fn arrange(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let was = self.width();
+        // つまみが動かされていたら、それに合わせる。
+        let moved = self.bar.offset().x - self.bar_at;
+        if moved.abs() > px(0.5) {
+            self.scroll += f32::from(moved);
+            self.follow = false;
+        }
+        self.bounds = bounds;
+        let room = f32::from(bounds.size.height) - EDGE * 2.;
+        let columns = ((room / self.font_size) as usize).clamp(COLUMNS.0, COLUMNS.1);
+        if columns != self.columns {
+            let top = self.top_line();
+            self.columns = columns;
+            self.slots.iter_mut().for_each(|slot| slot.laid = None);
+            self.number();
+            self.keep_top(top);
+            // 書いている間は、行の長さが変わってもカーソルを見失わない。
+            self.follow |= self.focus.is_focused(window);
+        }
+        if std::mem::take(&mut self.follow) {
+            let (line, _) = self.place(self.cursor(), self.at_end, cx);
+            let near = self.before + line as f32 * self.pitch;
+            let width = f32::from(bounds.size.width);
+            self.scroll = self
+                .scroll
+                .max(near + self.pitch + KEEP - width)
+                .min((near - KEEP).max(0.));
+            // 始めの行では、余白まで見せる。
+            if line == 0 {
+                self.scroll = 0.;
+            }
+            window.invalidate_character_coordinates();
+        }
+        loop {
+            self.scroll = self.scroll.clamp(0., self.longest_scroll());
+            let top = self.top_line();
+            let mut laid = false;
+            for index in self.visible() {
+                laid |= self.lay(index, cx);
+            }
+            if !laid {
+                break;
+            }
+            self.number();
+            self.keep_top(top);
+        }
+        let rest = self.lay_more(cx);
+        self.scroll = self.scroll.clamp(0., self.longest_scroll());
+        self.bar_at = px(self.scroll - self.longest_scroll());
+        self.bar.set_offset(point(self.bar_at, px(0.)));
+        if rest || self.width() != was {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+    }
+
+    /// 見えていない段落を、時間を区切って組む。残っていれば `true`。
+    fn lay_more(&mut self, cx: &mut App) -> bool {
+        let started = Instant::now();
+        let top = self.top_line();
+        let mut laid = false;
+        let mut rest = false;
+        for index in 0..self.slots.len() {
+            if self.slots[index].laid.is_some() {
+                continue;
+            }
+            if started.elapsed() > BUDGET {
+                rest = true;
+                break;
+            }
+            laid |= self.lay(index, cx);
+        }
+        if laid {
+            self.number();
+            self.keep_top(top);
+        }
+        rest
+    }
+
+    /// 面に見えている段落。
+    fn visible(&self) -> Range<usize> {
+        let lines = self.visible_lines();
+        self.slot_with_line(lines.start)..self.slot_with_line(lines.end) + 1
+    }
+
+    fn visible_lines(&self) -> Range<usize> {
+        let first = (self.scroll - self.before) / self.pitch;
+        let last = first + f32::from(self.bounds.size.width) / self.pitch;
+        first.max(0.) as usize..last.max(0.) as usize + 1
+    }
+
+    fn paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = cx.theme().clone();
+        let focused = self.focus.is_focused(window);
+        for bounds in self.bands(self.selection.clone(), self.pitch) {
+            window.paint_quad(fill(bounds, theme.accent.opacity(0.25)));
+        }
+        if let Some(marked) = self.marked.clone() {
+            for bounds in self.bands(marked, self.font_size) {
+                // 変換の途中の線は、行の右に引く。
+                let line = Bounds::new(
+                    point(bounds.right() + px(2.), bounds.top()),
+                    size(px(1.), bounds.size.height),
+                );
+                window.paint_quad(fill(line, theme.text_primary));
+            }
+        }
+        if self.text.is_empty() {
+            let empty = typeset(&self.placeholder, self.font_size, self.columns, cx);
+            let slot = Slot {
+                text: self.placeholder.to_string(),
+                start: 0,
+                line: 0,
+                lines: empty.lines.len(),
+                laid: Some(empty),
+            };
+            self.paint_slot(&slot, theme.text_muted, window, cx);
+        } else {
+            for slot in &self.slots[self.visible()] {
+                self.paint_slot(slot, theme.text_primary, window, cx);
+            }
+        }
+        if focused && self.selection.is_empty() && self.cursor_visible {
+            let (line, along) = self.place(self.cursor(), self.at_end, cx);
+            let caret = self.cell(line, along..along + 1., self.font_size * 1.3);
+            window.paint_quad(fill(caret, theme.text_primary));
+        }
+    }
+
+    /// 見えている行の中で、本文の範囲を覆う四角。
+    fn bands(&self, range: Range<usize>, thickness: f32) -> Vec<Bounds<Pixels>> {
+        let mut bands = Vec::new();
+        if range.is_empty() {
+            return bands;
+        }
+        for slot in &self.slots[self.visible()] {
+            for (index, line) in slot.laid.iter().flat_map(|laid| &laid.lines).enumerate() {
+                let start = range.start.max(slot.start + line.range.start);
+                let end = range.end.min(slot.start + line.range.end);
+                if start < end {
+                    let along = line.along(start - slot.start)..line.along(end - slot.start);
+                    bands.push(self.cell(slot.line + index, along, thickness));
+                }
+            }
+        }
+        bands
+    }
+
+    fn paint_slot(&self, slot: &Slot, color: Hsla, window: &mut Window, cx: &mut App) {
+        let Some(laid) = &slot.laid else { return };
+        let font_id = window.text_system().resolve_font(&font(FAMILY));
+        let shown = self.visible_lines();
+        for (index, line) in laid.lines.iter().enumerate() {
+            let index = slot.line + index;
+            if !shown.contains(&index) {
+                continue;
+            }
+            let origin = point(self.right(index), self.top());
+            // 描けない字があっても、ほかの字は描く。
+            for glyph in &line.glyphs {
+                let turn = if glyph.rotated { FRAC_PI_2 } else { 0. };
+                let _ = window.paint_glyph_rotated(
+                    origin + point(px(-glyph.across), px(glyph.along)),
+                    font_id,
+                    GlyphId(glyph.id),
+                    px(self.font_size),
+                    color,
+                    radians(turn),
+                );
+            }
+            for dash in &line.dashes {
+                // 前後の字に付かないよう、両端を少し空ける。
+                let gap = self.font_size * 0.07;
+                let dash = dash.start + gap..dash.end - gap;
+                // 太さが場所によって変わらないよう、画素にそろえる。
+                let mut dash = self.cell(index, dash, 1.);
+                dash.origin.x = dash.origin.x.round();
+                window.paint_quad(fill(dash, color));
+            }
+            for missing in &line.missing {
+                let text = &slot.text[missing.range.clone()];
+                if text.starts_with(char::is_control) {
+                    continue;
+                }
+                let run = TextRun {
+                    len: text.len(),
+                    font: window.text_style().font(),
+                    color,
+                    ..TextRun::default()
+                };
+                let size = px(self.font_size);
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(text.to_owned()),
+                    size,
+                    &[run],
+                    None,
+                );
+                let at = origin
+                    + point(
+                        -(size + shaped.width) / 2.,
+                        px(missing.along + (missing.length - self.font_size) / 2.),
+                    );
+                let _ = shaped.paint(at, size, TextAlign::Left, None, window, cx);
+            }
+        }
+    }
+
+    /// 選んでいる間は、面の外に出ても受ける。
+    fn listen(&self, area: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
+        // 勢いで送られている間に面の外へ置いた指は、ふつうの指として扱う。
+        window.insert_fling_hitbox(area);
+        if !self.selecting {
+            return;
+        }
+        let this = cx.entity();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if !phase.bubble() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                if event.pressed_button == Some(MouseButton::Left) {
+                    let (at, end) = this.offset_at(event.position, cx);
+                    this.move_to(at, end, true, cx);
+                } else {
+                    this.selecting = false;
+                    cx.notify();
+                }
+            });
+        });
+        let this = cx.entity();
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+            if phase.capture() {
+                this.update(cx, |this, cx| {
+                    this.selecting = false;
+                    cx.notify();
+                });
+            }
+        });
+    }
+
+    // --- 変換に答える ---
+
+    fn bytes_of(&self, range: Range<usize>) -> Range<usize> {
+        let at = |offset: usize| {
+            let mut units = 0;
+            let mut chars = self.text.char_indices();
+            chars
+                .find(|(_, c)| {
+                    units += c.len_utf16();
+                    units > offset
+                })
+                .map_or(self.text.len(), |(at, _)| at)
+        };
+        at(range.start)..at(range.end)
+    }
+
+    fn units_of(&self, range: Range<usize>) -> Range<usize> {
+        let units = |at: usize| self.text[..at].encode_utf16().count();
+        units(range.start)..units(range.end)
+    }
+
+    /// 書き換える範囲。指定が無ければ、変換の途中の範囲か、選んでいる範囲。
+    fn target(&self, range: Option<Range<usize>>) -> Range<usize> {
+        match (range, &self.marked) {
+            (Some(range), _) => self.bytes_of(range),
+            (None, Some(marked)) => marked.clone(),
+            (None, None) => self.selection.clone(),
+        }
+    }
+}
+
+/// 改行をそろえる。
+fn clean(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+impl EntityInputHandler for VerticalText {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        let range = self.bytes_of(range);
+        *adjusted = Some(self.units_of(range.clone()));
+        Some(self.text[range].to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.units_of(self.selection.clone()),
+            reversed: self.reversed,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.clone().map(|marked| self.units_of(marked))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        self.changed(cx);
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.replace(self.target(range), &clean(text), cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = self.target(range);
+        let text = clean(text);
+        let start = range.start;
+        self.replace(range, &text, cx);
+        if text.is_empty() {
+            return;
+        }
+        self.marked = Some(start..start + text.len());
+        if let Some(selected) = selected {
+            let base = self.units_of(start..start).start;
+            let selected = self.bytes_of(base + selected.start..base + selected.end);
+            self.select(selected.start, selected.end, cx);
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let range = self.bytes_of(range);
+        Some(self.range_bounds(range, cx))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        position: Point<Pixels>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let (at, _) = self.offset_at(position, cx);
+        Some(self.units_of(at..at).start)
+    }
+}
+
+impl Render for VerticalText {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let long = Scrollbar::shown(&self.bar, false);
+        let surface = canvas(
+            {
+                let this = this.clone();
+                move |bounds, window, cx| {
+                    this.update(cx, |this, cx| this.arrange(bounds, window, cx));
+                    window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                }
+            },
+            move |bounds, area, window, cx| {
+                let focus = this.read(cx).focus.clone();
+                let input = ElementInputHandler::new(bounds, this.clone());
+                window.handle_input(&focus, input, cx);
+                this.update(cx, |this, cx| {
+                    this.listen(&area, window, cx);
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        this.paint(window, cx);
+                    });
+                });
+            },
+        );
+        div()
+            .relative()
+            .size_full()
+            // 本文と同じ幅の空の面。スクロールバーに、本文の長さを伝える。
+            .child(
+                div()
+                    .id("length")
+                    .absolute()
+                    .size_full()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.bar)
+                    .child(div().h_full().flex_none().w(px(self.width()))),
+            )
+            .child(
+                div()
+                    .id("text")
+                    .absolute()
+                    .size_full()
+                    .track_focus(&self.focus)
+                    .cursor(CursorStyle::IBeamCursorForVerticalLayout)
+                    .on_key_down(cx.listener(Self::on_key_down))
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                        if this.focus.is_focused(window) {
+                            window.blur(cx);
+                        }
+                    }))
+                    .on_scroll(cx.listener(Self::on_scroll))
+                    .child(surface.size_full()),
+            )
+            .when(long, |view| {
+                view.child(Scrollbar::new("text-bar".into(), &self.bar, false).min_thumb(32.))
+            })
+            .child(scrollbar::watch_overflow(
+                "text-bar".into(),
+                &self.bar,
+                false,
+                long,
+                window,
+                cx,
+            ))
+    }
+}

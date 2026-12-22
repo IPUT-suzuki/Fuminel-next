@@ -6,7 +6,7 @@
 - [fuminel-gpui](https://github.com/IPUT-suzuki/fuminel-gpui)：縦書きに必要な修正を足した gpui（ブランチ `fuminel`）
 - [fuminel-jlreq](https://github.com/IPUT-suzuki/fuminel-jlreq)：日本語の組版（ブランチ `fuminel`）
 
-fuminel-gpui と fuminel-jlreq は非公開。使う版は `Cargo.toml` の `rev` で固定し、fuminel-jlreq は縦書きの本文を作るときに足す。
+fuminel-gpui と fuminel-jlreq は非公開。使う版は `Cargo.toml` の `rev` で固定する。
 
 ## 構成
 
