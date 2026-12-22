@@ -19,7 +19,7 @@
 | 右のサイドバーの空のときの文 | `shell.rs` `right` | 対応済み | `PanelNote` |
 | サイドバーの幅を変える境目 | `shell.rs` `handles` | 対応済み | `ResizeHandle` |
 | 保存状態の札と、鼓動する丸 | `status.rs` `badge` | 対応済み | `Badge`・`StatusDot` |
-| ゴミ箱の見出しと、空のときの文 | `shell.rs` `trash` | 対応済み | `PanelHeading`・`PanelNote` |
+| ゴミ箱の見出し | `shell.rs` `trash` | 対応済み | `PanelHeading` |
 | 設定のスイッチ | `settings.rs` `plugin_row` | 対応済み | `StretchSwitch` |
 | 設定のプラグインの行 | `settings.rs` `plugin_row` | 対応済み | `SettingRow` |
 | 設定の見出しと説明 | `settings.rs` `settings` | 対応済み | `PanelHeading`・`PanelNote` |
@@ -31,15 +31,21 @@
 |---|---|---|---|
 | 検索欄 | `render` | 対応済み | `SearchField` |
 | 章と話の行、行のボタン | `chapter_row`・`episode_row` | 対応済み | `ListRow`・`IconButton` |
-| 名前を直す欄 | `label` | 対応済み | `InlineField`。中の入力は `TextInput` |
-| 「目次」の見出し | `render` | 対応済み | `PanelHeading` |
-| 当たりが無いとき・保存されないことの文 | `render` | 対応済み | `PanelNote` |
+| 行の「・・・」と右クリックのメニュー | `menu_button`・`menu` | 対応済み | `IconButton`・`PopupMenu`。右クリックは `ListRow` の `on_menu`、「分割して移動」の左右は `PopupMenuItem` の `submenu` |
+| ピン留め・ロック・非表示の印 | `marks` | 対応済み | `IconButton`（`IconButtonSize::Sm`） |
+| 「ピン留め済み」の見出しと行 | `render`・`pinned_rows` | 対応済み | `PanelHeading`・`ListRow` |
+| ゴミ箱の章と話の行と、戻すボタン、空のときの文 | `trash` | 対応済み | `ListRow`・`IconButton`・`PanelNote` |
+| 名前を変える欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
+| 「目次」の見出しと、章・話を足すボタン | `render` | 対応済み | `PanelHeading`・`IconButton` |
+| 当たりが無いとき・章が無いとき・保存されないことの文 | `render` | 対応済み | `PanelNote` |
 
 ## 執筆面（`crates/app`）
 
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
 | タブの段、置く所の線 | `desk.rs` `tabs` | 対応済み | `TabStrip` |
+| タブの横の＋ボタン | `desk.rs` `tabs` | 対応済み | `TabStrip` の `on_add` |
+| タブの右クリックと、＋ボタンのメニュー | `desk.rs` `tab_menu`・`add_menu` | 対応済み | `PopupMenu` |
 | 縦書き・横書きの切り替えボタン | `desk.rs` `tabs` | 対応済み | `IconButton` |
 | つかんで動かしているタブの札 | `desk.rs` `lifted` | 対応済み | `DragChip` |
 | タブを離すと入る面の塗り | `desk.rs` `landing` | 対応済み | `DropHighlight` |

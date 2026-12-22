@@ -64,6 +64,8 @@ pub(crate) struct VerticalText {
     /// 行を移っている間に保つ、行の始まりからの長さ。
     goal: Option<f32>,
     placeholder: SharedString,
+    /// 読むだけで、書き換えられない。選んで写すことはできる。
+    read_only: bool,
     font_size: f32,
     pitch: f32,
     /// はじめの行の前の余白。
@@ -124,6 +126,7 @@ impl VerticalText {
             at_end: false,
             goal: None,
             placeholder: SharedString::default(),
+            read_only: false,
             font_size: font_size.into(),
             pitch: pitch.into(),
             before: 0.,
@@ -156,6 +159,14 @@ impl VerticalText {
     /// はじめの行の前の余白を決める。
     pub fn set_margin(&mut self, before: Pixels) {
         self.before = before.into();
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        if self.read_only != read_only {
+            self.read_only = read_only;
+            self.marked = None;
+            cx.notify();
+        }
     }
 
     pub fn value(&self) -> &str {
@@ -389,6 +400,9 @@ impl VerticalText {
 
     /// `range` を `new` に替え、カーソルをその後ろに置く。
     fn replace(&mut self, range: Range<usize>, new: &str, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         self.marked = None;
         self.goal = None;
         self.at_end = false;
@@ -513,7 +527,7 @@ impl VerticalText {
             }
             "a" if secondary => self.select(0, self.text.len(), cx),
             "c" | "x" if secondary => {
-                if !self.selection.is_empty() {
+                if !self.selection.is_empty() && !(key == "x" && self.read_only) {
                     let text = self.text[self.selection.clone()].to_owned();
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                     if key == "x" {
@@ -541,7 +555,9 @@ impl VerticalText {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        window.request_virtual_keyboard();
+        if !self.read_only {
+            window.request_virtual_keyboard();
+        }
         self.marked = None;
         let (at, end) = self.offset_at(event.position, cx);
         match event.click_count {
@@ -703,7 +719,7 @@ impl VerticalText {
                 self.paint_slot(slot, theme.text_primary, window, cx);
             }
         }
-        if focused && self.selection.is_empty() && self.cursor_visible {
+        if focused && !self.read_only && self.selection.is_empty() && self.cursor_visible {
             let (line, along) = self.place(self.cursor(), self.at_end, cx);
             let caret = self.cell(line, along..along + 1., self.font_size * 1.3);
             window.paint_quad(fill(caret, theme.text_primary));
@@ -913,7 +929,7 @@ impl EntityInputHandler for VerticalText {
         let text = clean(text);
         let start = range.start;
         self.replace(range, &text, cx);
-        if text.is_empty() {
+        if text.is_empty() || self.read_only {
             return;
         }
         self.marked = Some(start..start + text.len());
@@ -959,9 +975,11 @@ impl Render for VerticalText {
                 }
             },
             move |bounds, area, window, cx| {
-                let focus = this.read(cx).focus.clone();
-                let input = ElementInputHandler::new(bounds, this.clone());
-                window.handle_input(&focus, input, cx);
+                if !this.read(cx).read_only {
+                    let focus = this.read(cx).focus.clone();
+                    let input = ElementInputHandler::new(bounds, this.clone());
+                    window.handle_input(&focus, input, cx);
+                }
                 this.update(cx, |this, cx| {
                     this.listen(&area, window, cx);
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -993,7 +1011,7 @@ impl Render for VerticalText {
                     .on_key_down(cx.listener(Self::on_key_down))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                        if this.focus.is_focused(window) {
+                        if !window.default_prevented() && this.focus.is_focused(window) {
                             window.blur(cx);
                         }
                     }))

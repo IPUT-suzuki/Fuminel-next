@@ -59,6 +59,7 @@ impl Editor {
         let text = outline.read(cx).text(episode);
         // 同じ話を左右に開いているときに、もう片方で書いた文を写す。
         let copy = cx.observe(&outline, |editor, outline, cx| {
+            editor.follow_lock(cx);
             let text = outline.read(cx).text(editor.episode);
             if editor.value(cx) == text.as_ref() {
                 return;
@@ -72,7 +73,7 @@ impl Editor {
                 }
             }
         });
-        Self {
+        let editor = Self {
             episode,
             outline,
             body: if vertical {
@@ -81,6 +82,22 @@ impl Editor {
                 Self::horizontal(&text, text.len(), window, cx)
             },
             _outline: copy,
+        };
+        editor.follow_lock(cx);
+        editor
+    }
+
+    /// 目次でロックを掛けた話は、読むだけにする。
+    fn follow_lock(&self, cx: &mut Context<Self>) {
+        let locked = self.outline.read(cx).locked(self.episode);
+        match &self.body {
+            Body::Horizontal(body) => {
+                body.input
+                    .update(cx, |input, cx| input.set_read_only(locked, cx));
+            }
+            Body::Vertical(input, _) => {
+                input.update(cx, |input, cx| input.set_read_only(locked, cx));
+            }
         }
     }
 
@@ -160,6 +177,7 @@ impl Editor {
         } else {
             Self::horizontal(&text, cursor, window, cx)
         };
+        self.follow_lock(cx);
         match &mut self.body {
             Body::Horizontal(body) => body.reveal = true,
             Body::Vertical(input, _) => input.update(cx, |input, _| input.reveal()),

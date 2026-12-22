@@ -18,7 +18,7 @@ use crate::{
     assets::PANEL_RIGHT,
     desk::{Desk, OpenRight},
     look::theme,
-    outline::{Grabbed, Outline, Selected},
+    outline::{self, Grabbed, Outline, Selected},
     status::{Online, Status},
 };
 
@@ -409,15 +409,15 @@ impl Shell {
             )
     }
 
-    /// ゴミ箱。中身はプラグインが出す。
-    fn trash(&self) -> impl IntoElement + use<> {
-        let sections: Vec<_> = self
-            .entries
-            .iter()
-            .filter_map(|entry| {
-                let list = entry.contributions.trash.clone()?;
-                Some((entry.plugin.manifest().name, list))
-            })
+    /// ゴミ箱。章と話のあとに、プラグインの中身を並べる。
+    fn trash(&self, cx: &App) -> impl IntoElement + use<> {
+        let outline = outline::trash(&self.outline, cx).into_any_element();
+        let plugins = self.entries.iter().filter_map(|entry| {
+            let list = entry.contributions.trash.clone()?;
+            Some((entry.plugin.manifest().name, list.into_any_element()))
+        });
+        let sections = std::iter::once(("章と話", outline))
+            .chain(plugins)
             .map(|(name, list)| {
                 div()
                     .flex()
@@ -425,9 +425,7 @@ impl Shell {
                     .gap(px(4.))
                     .child(PanelHeading::new(name))
                     .child(list)
-            })
-            .collect();
-        let empty = sections.is_empty();
+            });
         side_panel("trash-panel")
             .px(px(8.))
             .pt(px(4.))
@@ -436,9 +434,6 @@ impl Shell {
             .flex_col()
             .gap(px(8.))
             .children(sections)
-            .when(empty, |panel| {
-                panel.child(PanelNote::new("何も入っていません。"))
-            })
     }
 
     fn plugin_panel(&self, plugin: &str, item: &str) -> Option<AnyElement> {
@@ -509,7 +504,7 @@ impl Render for Shell {
         let compact = is_compact(window);
         let side = match self.panel {
             Some(Panel::Settings) => Some(self.settings(cx).into_any_element()),
-            Some(Panel::Trash) => Some(self.trash().into_any_element()),
+            Some(Panel::Trash) => Some(self.trash(cx).into_any_element()),
             Some(Panel::Plugin { plugin, item }) => self.plugin_panel(plugin, item),
             None => self
                 .sidebar_open(compact)

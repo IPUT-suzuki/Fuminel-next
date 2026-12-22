@@ -5,8 +5,8 @@
 //! 目次の話も、同じように引いて置ける。
 
 use egpui::{
-    ActiveTheme, DragChip, DropHighlight, Icon, IconButton, IconName, PanelEmpty, ResizeHandle,
-    TabStrip, TabStripHandle, TabStripItem, TooltipSide,
+    ActiveTheme, DragChip, DropHighlight, Icon, IconButton, IconName, PanelEmpty, PopupMenu,
+    PopupMenuItem, ResizeHandle, TabStrip, TabStripHandle, TabStripItem, TooltipSide,
 };
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, HitboxBehavior,
@@ -18,7 +18,7 @@ use crate::{
     assets::{PANEL_RIGHT, TEXT_HORIZONTAL, TEXT_VERTICAL},
     editor::{Editor, Focused},
     look::tab_strip,
-    outline::{Grabbed, Id, Outline, Selected},
+    outline::{Grabbed, Id, Outline, Selected, Sent},
     shell::{TOP_HEIGHT, is_compact},
     typeset,
 };
@@ -131,6 +131,22 @@ enum Drop {
     Split { left: bool },
 }
 
+/// タブの段で開いているメニュー。開く場所は、窓の左上から測る。
+#[derive(Clone, Copy)]
+enum Menu {
+    /// 右クリックしたタブ。
+    Tab {
+        pane: usize,
+        tab: usize,
+        at: Point<Pixels>,
+    },
+    /// 面の＋ボタン。
+    Add { pane: usize, at: Point<Pixels> },
+}
+
+/// タブのメニューで選んだこと。面とタブの番号を受け取る。
+type TabAction = fn(&mut Desk, (usize, usize), &mut Window, &mut Context<Desk>);
+
 /// 右のサイドバーを開くボタンを押した。
 pub(crate) struct OpenRight;
 
@@ -141,12 +157,13 @@ pub(crate) struct Desk {
     /// 最後に触った面。目次で選んだ話はここに開く。
     active: usize,
     drag: Option<Drag>,
+    menu: Option<Menu>,
     /// 左の面の幅の割合。
     ratio: f32,
     area: Bounds<Pixels>,
     /// 右のサイドバーが開いていれば、開くボタンを出さない。
     right_open: bool,
-    _outline: [Subscription; 3],
+    _outline: [Subscription; 4],
 }
 
 impl EventEmitter<OpenRight> for Desk {}
@@ -154,15 +171,25 @@ impl EventEmitter<OpenRight> for Desk {}
 impl Desk {
     pub fn new(outline: Entity<Outline>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let events = [
-            // タブに出す話の名前を合わせる。
-            cx.observe(&outline, |_, _, cx| cx.notify()),
+            // タブに出す話の名前を合わせ、ゴミ箱に入れた話のタブを閉じる。
+            cx.observe(&outline, |desk, _, cx| {
+                desk.close_trashed(cx);
+                cx.notify();
+            }),
             cx.subscribe_in(
                 &outline,
                 window,
                 |desk, _, selected: &Selected, window, cx| {
-                    desk.open(selected.0, window, cx);
+                    desk.open(selected.id, window, cx);
+                    desk.activate(desk.active, cx);
+                    if selected.write {
+                        desk.write_shown(desk.active, window, cx);
+                    }
                 },
             ),
+            cx.subscribe_in(&outline, window, |desk, _, sent: &Sent, window, cx| {
+                desk.send(sent.id, sent.left, window, cx);
+            }),
             cx.subscribe(&outline, |desk, _, grabbed: &Grabbed, cx| {
                 let held = Held::Episode(grabbed.id);
                 desk.grab(held, grabbed.position, grabbed.moved, cx);
@@ -174,6 +201,7 @@ impl Desk {
             panes: Vec::new(),
             active: 0,
             drag: None,
+            menu: None,
             ratio: 0.5,
             area: Bounds::default(),
             right_open: false,
@@ -248,6 +276,21 @@ impl Desk {
         }
     }
 
+    fn close_trashed(&mut self, cx: &mut Context<Self>) {
+        let outline = self.outline.read(cx);
+        let trashed = self.panes.iter().enumerate().find_map(|(index, pane)| {
+            let tab = pane.tabs.iter().position(|tab| {
+                let Page::Episode(editor) = &tab.page;
+                !outline.has(editor.read(cx).episode())
+            })?;
+            Some((index, tab))
+        });
+        // 1つ閉じるたびに目次から知らせが来るので、残りはそのときに閉じる。
+        if let Some((pane, tab)) = trashed {
+            self.close_tab(pane, tab, cx);
+        }
+    }
+
     /// 面の本文を、縦書きか横書きに替える。
     fn turn(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
         let vertical = !self.panes[pane].vertical;
@@ -256,14 +299,7 @@ impl Desk {
             let Page::Episode(editor) = &tab.page;
             editor.update(cx, |editor, cx| editor.set_vertical(vertical, window, cx));
         }
-        // 指では、書き始めるまでキーボードを出さない。
-        if !window.last_input_was_touch()
-            && let Some(Page::Episode(editor)) = self.panes[pane].page()
-        {
-            editor
-                .clone()
-                .update(cx, |editor, cx| editor.focus(window, cx));
-        }
+        self.write_shown(pane, window, cx);
         self.activate(pane, cx);
     }
 
@@ -401,6 +437,188 @@ impl Desk {
         self.activate(at, cx);
     }
 
+    /// 話を左か右の面へ移して出す。面が1つなら、左右に分ける。
+    fn send(&mut self, id: Id, left: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let to = usize::from(!left);
+        let find = |pane: usize| self.panes.get(pane)?.find(id, cx);
+        match (self.panes.len() > 1, find(to), find(1 - to)) {
+            (false, ..) if self.panes[0].tabs.is_empty() => {
+                self.open(id, window, cx);
+                self.activate(0, cx);
+            }
+            (false, ..) => {
+                let held = match self.panes[0].find(id, cx) {
+                    Some(tab) => Held::Tab { pane: 0, tab },
+                    None => Held::Episode(id),
+                };
+                self.split(held, left, window, cx);
+            }
+            (true, Some(tab), _) => self.show_tab(to, tab, cx),
+            // その話だけの面は、空にして閉じずに、左右を入れ替える。
+            (true, None, Some(_)) if self.panes[1 - to].tabs.len() == 1 => {
+                self.panes.swap(0, 1);
+                self.activate(to, cx);
+            }
+            (true, None, Some(tab)) => {
+                let end = self.panes[to].tabs.len();
+                self.move_tab((1 - to, tab), to, end, window, cx);
+            }
+            (true, None, None) => {
+                let tab = self.new_tab(id, self.panes[to].vertical, window, cx);
+                let end = self.panes[to].tabs.len();
+                self.place(tab, to, end, cx);
+                self.activate(to, cx);
+            }
+        }
+        self.write_shown(self.active, window, cx);
+    }
+
+    /// タブを残したまま、同じ話をもう一方の面にも開く。面が1つなら、右に分ける。
+    fn copy_tab(
+        &mut self,
+        (from, tab): (usize, usize),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Page::Episode(editor) = &self.panes[from].tabs[tab].page;
+        let id = editor.read(cx).episode();
+        if self.panes.len() == 1 {
+            return self.split(Held::Episode(id), false, window, cx);
+        }
+        let to = 1 - from;
+        let copy = self.new_tab(id, self.panes[to].vertical, window, cx);
+        let end = self.panes[to].tabs.len();
+        self.place(copy, to, end, cx);
+        self.activate(to, cx);
+    }
+
+    /// 章に話を足して、この面に開く。
+    fn add_episode(
+        &mut self,
+        pane: usize,
+        chapter: Id,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let added = self
+            .outline
+            .update(cx, |outline, cx| outline.add_episode(chapter, cx));
+        let Some(id) = added else { return };
+        self.active = pane;
+        self.open(id, window, cx);
+        self.activate(pane, cx);
+        self.write_shown(pane, window, cx);
+    }
+
+    /// 出している話を、すぐ書けるようにする。指では、書き始めるまでキーボードを出さない。
+    fn write_shown(&self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.last_input_was_touch()
+            && let Some(Page::Episode(editor)) = self.panes[pane].page()
+        {
+            editor
+                .clone()
+                .update(cx, |editor, cx| editor.focus(window, cx));
+        }
+    }
+
+    /// 開いているメニュー。
+    fn menu(&self, compact: bool, cx: &mut Context<Self>) -> Option<PopupMenu> {
+        let menu = match self.menu? {
+            Menu::Tab { pane, tab, at } => self.tab_menu((pane, tab), at, compact, cx),
+            Menu::Add { pane, at } => self.add_menu(pane, at, cx),
+        };
+        let desk = cx.entity();
+        Some(menu.on_close(move |_, cx| {
+            desk.update(cx, |desk, cx| {
+                desk.menu = None;
+                cx.notify();
+            })
+        }))
+    }
+
+    /// タブを右クリックしたときのメニュー。
+    fn tab_menu(
+        &self,
+        (pane, tab): (usize, usize),
+        at: Point<Pixels>,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> PopupMenu {
+        let split = self.panes.len() > 1;
+        let (move_label, copy_label, arrow) = match (split, pane) {
+            (false, _) => (
+                "右に分割して移動",
+                "右に分割してコピー",
+                IconName::ArrowRight,
+            ),
+            (true, 0) => ("右の面へ移動", "右の面へコピー", IconName::ArrowRight),
+            (true, _) => ("左の面へ移動", "左の面へコピー", IconName::ArrowLeft),
+        };
+        let desk = cx.entity();
+        let item = |label: &str, icon: IconName, act: TabAction| {
+            let desk = desk.clone();
+            PopupMenuItem::new(label.to_owned())
+                .icon(Icon::new(icon))
+                .on_select(move |window, cx| {
+                    desk.update(cx, |desk, cx| {
+                        act(desk, (pane, tab), window, cx);
+                        desk.write_shown(desk.active, window, cx);
+                    })
+                })
+        };
+        let menu = PopupMenu::new("tab-menu", at);
+        // 狭い窓には、面を1つしか出せない。
+        let menu = if compact {
+            menu
+        } else {
+            menu.item(
+                item(move_label, arrow, |desk, (from, tab), window, cx| {
+                    if desk.panes.len() == 1 {
+                        return desk.split(Held::Tab { pane: from, tab }, false, window, cx);
+                    }
+                    let to = 1 - from;
+                    let end = desk.panes[to].tabs.len();
+                    desk.move_tab((from, tab), to, end, window, cx);
+                })
+                // 1枚だけのタブを移すと、元の面が空になる。
+                .disabled(!split && self.panes[pane].tabs.len() == 1),
+            )
+            .item(item(copy_label, IconName::Copy, Self::copy_tab))
+            .separator()
+        };
+        menu.item(item(
+            "閉じる",
+            IconName::X,
+            |desk, (pane, tab), _, cx| desk.close_tab(pane, tab, cx),
+        ))
+    }
+
+    /// ＋ボタンのメニュー。話を入れる章を選ぶ。
+    fn add_menu(&self, pane: usize, at: Point<Pixels>, cx: &mut Context<Self>) -> PopupMenu {
+        let desk = cx.entity();
+        let chapters = self.outline.read(cx).chapter_names();
+        let items = chapters.into_iter().map(|(chapter, name)| {
+            let desk = desk.clone();
+            PopupMenuItem::new(name).on_select(move |window, cx| {
+                desk.update(cx, |desk, cx| desk.add_episode(pane, chapter, window, cx))
+            })
+        });
+        let menu = PopupMenu::new("add-menu", at)
+            .heading("新しい話を入れる章")
+            .items(items);
+        if !self.outline.read(cx).chapter_names().is_empty() {
+            return menu;
+        }
+        menu.item(PopupMenuItem::new("新しい章").on_select(move |window, cx| {
+            desk.update(cx, |desk, cx| {
+                let chapter = desk
+                    .outline
+                    .update(cx, |outline, cx| outline.add_chapter(cx));
+                desk.add_episode(pane, chapter, window, cx);
+            })
+        }))
+    }
+
     /// 画面に出す面。狭い窓では、最後に触った面だけを出す。
     fn shown_panes(&self, compact: bool) -> std::ops::Range<usize> {
         if compact {
@@ -449,6 +667,30 @@ impl Desk {
                     desk.update(cx, |desk, cx| desk.grab(held, event.position, false, cx));
                 }
             })
+            .on_menu({
+                let desk = cx.entity();
+                move |&tab, event, _, cx| {
+                    let at = event.position;
+                    desk.update(cx, |desk, cx| {
+                        desk.menu = Some(Menu::Tab {
+                            pane: index,
+                            tab,
+                            at,
+                        });
+                        cx.notify();
+                    });
+                }
+            })
+            .on_add(
+                "話を追加",
+                cx.listener(move |desk, at: &Point<Pixels>, _, cx| {
+                    desk.menu = Some(Menu::Add {
+                        pane: index,
+                        at: *at,
+                    });
+                    cx.notify();
+                }),
+            )
             .on_select(cx.listener(move |desk, tab: &usize, _, cx| desk.show_tab(index, *tab, cx)))
             .on_close(cx.listener(move |desk, tab: &usize, _, cx| desk.close_tab(index, *tab, cx)))
             .when(!pane.tabs.is_empty() && typeset::available(cx), |strip| {
@@ -683,5 +925,6 @@ impl Render for Desk {
             )
             .children(drop.and_then(|drop| self.landing(drop, split)))
             .children(drag.map(|drag| self.lifted(drag, cx)))
+            .children(self.menu(compact, cx))
     }
 }
