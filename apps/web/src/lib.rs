@@ -1,8 +1,11 @@
 //! Web 版の入口。`www/main.js` が [`start`] を呼ぶ。
 #![cfg(target_family = "wasm")]
 
+use std::rc::Rc;
+
 use fuminel_app::{FontRequest, Host};
-use gpui::App;
+use gpui::{App, Application};
+use gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 
@@ -13,7 +16,13 @@ struct Browser;
 #[wasm_bindgen]
 pub fn start(opened: js_sys::Function) {
     gpui_platform::web_init();
-    gpui_platform::single_threaded_web()
+    // 同梱の書体に無い漢字（鷗、髙など）は、ブラウザの書体で描く。
+    let platform = WebPlatform::new_with_backend_and_font_fallback(
+        false,
+        WebBackendPreference::Auto,
+        CanvasFontFallback::EmojiAndCjk,
+    );
+    Application::with_platform(Rc::new(platform))
         .with_assets(fuminel_app::Assets)
         .run(move |cx| {
             cx.set_reduce_motion(prefers_reduced_motion());

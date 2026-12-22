@@ -13,6 +13,7 @@ use gpui::{
 use crate::{
     display::Display,
     outline::{Id, Outline},
+    scroll::stop_at_ends,
     shell::is_compact,
     vertical::{VerticalEvent, VerticalText},
 };
@@ -321,6 +322,7 @@ impl Horizontal {
                 window,
                 cx,
             ))
+            .child(stop_at_ends(&self.scroll))
             // 文を描いたあとに、カーソルの場所を見る。
             .child(
                 canvas(

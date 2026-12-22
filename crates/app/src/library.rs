@@ -10,7 +10,7 @@ use egpui::{
     PopupMenu, PopupMenuItem, ResumeCard, SearchField, TextInput, TextInputEvent, TooltipSide,
     scrollbar::{self, Scrollbar},
 };
-use fuminel_plugin::fold;
+use fuminel_plugin::{WorkId, fold};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, Focusable, FontWeight,
     MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, Window, div,
@@ -24,10 +24,9 @@ use crate::{
     openings::Openings,
     outline::{Outline, Wrote},
     rename::Rename,
+    scroll::stop_at_ends,
     shell::{is_compact, page_frame, side_panel},
 };
-
-pub(crate) type WorkId = usize;
 
 /// 題名を付けていない作品の呼び名。
 const UNTITLED: &str = "無題の作品";
@@ -367,6 +366,11 @@ impl Library {
         works
     }
 
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+    }
+
     fn open_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
         self.menu = Some(menu);
         cx.notify();
@@ -390,12 +394,7 @@ impl Library {
                 }))
             }
         };
-        Some(menu.on_close(move |_, cx| {
-            library.update(cx, |library, cx| {
-                library.menu = None;
-                cx.notify();
-            })
-        }))
+        Some(menu.on_close(move |_, cx| library.update(cx, |library, cx| library.close_menu(cx))))
     }
 
     fn work_menu(
@@ -939,6 +938,7 @@ impl Render for Library {
                 window,
                 cx,
             ))
+            .child(stop_at_ends(&self.scroll))
             .children(self.menu(cx))
     }
 }

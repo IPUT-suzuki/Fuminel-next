@@ -266,12 +266,25 @@ impl Desk {
         cx.notify();
     }
 
+    /// タブがまだあるか。描き直す前に続けて押すと、もう閉じたタブの番号が届く。
+    fn has_tab(&self, pane: usize, tab: usize) -> bool {
+        self.panes
+            .get(pane)
+            .is_some_and(|pane| tab < pane.tabs.len())
+    }
+
     fn show_tab(&mut self, pane: usize, tab: usize, cx: &mut Context<Self>) {
+        if !self.has_tab(pane, tab) {
+            return;
+        }
         self.panes[pane].show(tab);
         self.activate(pane, cx);
     }
 
     fn close_tab(&mut self, pane: usize, tab: usize, cx: &mut Context<Self>) {
+        if !self.has_tab(pane, tab) {
+            return;
+        }
         self.panes[pane].take(tab);
         if self.panes[pane].tabs.is_empty() && self.panes.len() > 1 {
             self.panes.remove(pane);
@@ -298,6 +311,9 @@ impl Desk {
 
     /// 面の本文を、縦書きか横書きに替える。
     fn turn(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_tab(pane, 0) {
+            return;
+        }
         let vertical = !self.panes[pane].vertical;
         self.panes[pane].vertical = vertical;
         for tab in &self.panes[pane].tabs {
@@ -361,6 +377,13 @@ impl Desk {
         if self.shown_tab().is_some() && typeset::available(cx) {
             self.turn(self.active, window, cx);
         }
+    }
+
+    /// つかんでいるものを放し、メニューを閉じる。どちらもタブの番号で覚えているので、キーでタブを動かす前に呼ぶ。
+    pub fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.drag = None;
+        self.menu = None;
+        cx.notify();
     }
 
     /// つかめるタブ。狭い窓で隠れている面のタブは数えない。

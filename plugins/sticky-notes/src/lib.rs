@@ -8,10 +8,10 @@ mod fit;
 mod place;
 mod shelf;
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use egpui::{IconName, StickyNoteTone};
-use fuminel_plugin::{Access, Contributions, Manifest, Plugin, RailItem, Tier};
+use fuminel_plugin::{Access, Contributions, Manifest, Plugin, RailItem, Tier, WorkId};
 use gpui::{App, AppContext, Pixels, Point, SharedString, Window};
 
 use bin::Bin;
@@ -45,7 +45,7 @@ type Notes = Rc<RefCell<Vec<Note>>>;
 
 #[derive(Default)]
 pub struct StickyNotes {
-    notes: Notes,
+    works: RefCell<HashMap<WorkId, Notes>>,
 }
 
 impl Plugin for StickyNotes {
@@ -53,9 +53,15 @@ impl Plugin for StickyNotes {
         &MANIFEST
     }
 
-    fn activate(&self, access: Access, window: &mut Window, cx: &mut App) -> Contributions {
+    fn activate(
+        &self,
+        work: WorkId,
+        access: Access,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Contributions {
         let editable = access == Access::Full;
-        let notes = self.notes.clone();
+        let notes = self.works.borrow_mut().entry(work).or_default().clone();
         let board = cx.new(|cx| Board::new(notes, editable, window, cx));
         let bin = cx.new(|cx| Bin::new(board.clone(), cx));
         let shelf = cx.new(|cx| Shelf::new(board.clone(), window, cx));

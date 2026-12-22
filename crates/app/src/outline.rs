@@ -15,7 +15,9 @@ use gpui::{
 
 use jiff::Zoned;
 
-use crate::{activity::added, assets::PENCIL, rename::Rename, shell::is_compact};
+use crate::{
+    activity::added, assets::PENCIL, rename::Rename, scroll::stop_at_ends, shell::is_compact,
+};
 
 /// 章と話で重ならない番号。
 pub(crate) type Id = usize;
@@ -386,12 +388,14 @@ impl Outline {
     }
 
     fn toggle_folded(&mut self, id: Id, place: Place, cx: &mut Context<Self>) {
+        // 検索している間は、畳んだ章も開いて見せるので、見えない所で開け閉めを変えない。
+        let searching = !self.search.read(cx).value().trim().is_empty();
         if let Some(chapter) = self.chapters.iter_mut().find(|c| c.entry.id == id) {
             let folded = match place {
                 Place::Pinned => &mut chapter.pin_folded,
                 Place::Contents => &mut chapter.folded,
             };
-            *folded = !*folded;
+            *folded ^= !searching;
             self.chapter = Some(id);
             cx.notify();
         }
@@ -531,6 +535,11 @@ impl Outline {
         cx.notify();
     }
 
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.notify();
+    }
+
     fn menu_button(&self, id: Id, place: Place, cx: &mut Context<Self>) -> IconButton {
         IconButton::new(("menu", id), Icon::new(IconName::Ellipsis), "メニュー").on_click(
             cx.listener(move |outline, event: &ClickEvent, _, cx| {
@@ -659,12 +668,7 @@ impl Outline {
                     .icon(Icon::new(IconName::Trash2))
                     .on_select(move |_, cx| trash.update(cx, |outline, cx| outline.trash(id, cx))),
             )
-            .on_close(move |_, cx| {
-                close.update(cx, |outline, cx| {
-                    outline.menu = None;
-                    cx.notify();
-                })
-            }),
+            .on_close(move |_, cx| close.update(cx, |outline, cx| outline.close_menu(cx))),
         )
     }
 
@@ -967,6 +971,7 @@ impl Render for Outline {
                     .children(rows)
                     .children(empty.map(PanelNote::new)),
             )
+            .child(stop_at_ends(&self.scroll))
             .child(PanelNote::new(
                 "まだ保存されません。再読み込みすると消えます。",
             ))

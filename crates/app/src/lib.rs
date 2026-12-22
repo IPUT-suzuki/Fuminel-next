@@ -13,6 +13,7 @@ mod look;
 mod openings;
 mod outline;
 mod rename;
+mod scroll;
 mod settings;
 mod shell;
 mod shortcuts;

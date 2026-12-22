@@ -12,17 +12,19 @@ fuminel-app = { path = "crates/app" }
 fuminel-plugin = { path = "crates/plugin" }
 fuminel-sticky-notes = { path = "plugins/sticky-notes" }
 
-egpui = { git = "https://github.com/IPUT-suzuki/fuminel-egpui", rev = "9a6106bebafe7b657d9cb72269ec913c29dc23b1" }
+egpui = { git = "https://github.com/IPUT-suzuki/fuminel-egpui", rev = "d042e7881c1f5699e93d27e6e64c5474a58af199" }
 # 既定の dictionary は、日本語の折り返しに要らない数MB の辞書なので外す
 fuminel-jlreq = { package = "jlreq", git = "https://github.com/IPUT-suzuki/fuminel-jlreq", rev = "3b9d10d632ebc2d9fa92a69f06c146d0bfd54590", default-features = false }
 gpui = { version = "=0.3.0", default-features = false }
 # 既定の multithreaded は nightly の Rust が要るので外す
 gpui_platform = { version = "=0.3.0", default-features = false }
+gpui_platform_web = { version = "=0.3.0", default-features = false }
 
 # 縦書きに要る修正を足した写し（ブランチ fuminel）を使う。egpui も同じ写しの上で動く
 [patch.crates-io]
 gpui = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "fe180fbc347e35b31e6b639ee8cd74ba4af42898" }
 gpui_platform = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "fe180fbc347e35b31e6b639ee8cd74ba4af42898" }
+gpui_platform_web = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "fe180fbc347e35b31e6b639ee8cd74ba4af42898" }
 gpui_sum_tree = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "fe180fbc347e35b31e6b639ee8cd74ba4af42898" }
 
 [workspace.lints.rust]

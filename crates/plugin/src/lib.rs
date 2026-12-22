@@ -58,14 +58,25 @@ pub struct Manifest {
     pub tier: Tier,
 }
 
+/// 作品の番号。
+pub type WorkId = usize;
+
 pub trait Plugin {
     fn manifest(&self) -> &'static Manifest;
 
-    /// 画面に差し込むものを作る。オンになったときと、許されることが変わったときに呼ばれる。
+    /// 作品 `work` の執筆画面に差し込むものを作る。作品を初めて開いたときと、オンになったとき、
+    /// 許されることが変わったときに、作品ごとに呼ばれる。
     /// `access` が [`Access::Off`] のときは呼ばれない。
     ///
     /// オフになると、返したものは捨てられる。利用者が書いた中身はプラグインの側に残す。
-    fn activate(&self, access: Access, window: &mut Window, cx: &mut App) -> Contributions;
+    /// 中身は基本は作品ごとに分け、全部の作品で使うものだけ、`work` によらず同じにする。
+    fn activate(
+        &self,
+        work: WorkId,
+        access: Access,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Contributions;
 }
 
 /// プラグインが画面に差し込むもの。

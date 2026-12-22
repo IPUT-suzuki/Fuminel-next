@@ -9,7 +9,9 @@ use egpui::{
     ActiveTheme, Icon, IconButton, IconButtonSize, IconName, PanelHeading, PanelNote, ResizeHandle,
     TextInput, TextInputEvent, Theme, TooltipSide,
 };
-use fuminel_plugin::{Access, Contributions, Frame, Plan, Plugin, ShowDesk, access};
+use fuminel_plugin::{
+    Access, Contributions, Frame, Manifest, Plan, Plugin, ShowDesk, WorkId, access,
+};
 use gpui::{
     AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
     KeyDownEvent, Pixels, ScrollHandle, SharedString, Stateful, Subscription, Window, canvas, div,
@@ -21,7 +23,7 @@ use crate::{
     desk::{Desk, OpenRight},
     display::Display,
     host,
-    library::{self, Library, OpenWork, WorkId},
+    library::{self, Library, OpenWork},
     look::theme,
     outline::{self, Grabbed, Outline, Selected},
     settings::{Fields, Recording, Section},
@@ -48,7 +50,16 @@ const COMPACT_WIDTH: f32 = 640.;
 pub(crate) struct Entry {
     pub plugin: Box<dyn Plugin>,
     pub access: Access,
-    contributions: Contributions,
+}
+
+impl Entry {
+    /// 作品の執筆画面に差し込むもの。オフなら空。
+    fn contribute(&self, work: WorkId, window: &mut Window, cx: &mut App) -> Contributions {
+        match self.access {
+            Access::Off => Contributions::default(),
+            access => self.plugin.activate(work, access, window, cx),
+        }
+    }
 }
 
 /// サイドバーの代わりに出す面。
@@ -81,6 +92,8 @@ struct Writing {
     work: WorkId,
     outline: Entity<Outline>,
     desk: Entity<Desk>,
+    /// プラグインが差し込むもの。`Shell::entries` と同じ順に並べる。
+    contributions: Vec<Contributions>,
     _events: [Subscription; 4],
 }
 
@@ -114,6 +127,7 @@ pub(crate) struct Shell {
     focus: FocusHandle,
     _appearance: [Subscription; 2],
     _online: Subscription,
+    _focus_lost: Subscription,
 }
 
 impl Shell {
@@ -160,7 +174,6 @@ impl Shell {
                 .map(|plugin| Entry {
                     plugin,
                     access: Access::Off,
-                    contributions: Contributions::default(),
                 })
                 .collect(),
             enabled,
@@ -185,6 +198,9 @@ impl Shell {
             focus,
             _appearance: appearance,
             _online: cx.observe_global::<Online>(|_, cx| cx.notify()),
+            // 焦点のある欄が、サイドバーごと閉じるなどして消えても、キーを受けられるようにする。
+            _focus_lost: cx
+                .on_focus_lost(window, |shell, window, cx| window.focus(&shell.focus, cx)),
         };
         shell.refresh_plugins(window, cx);
         shell
@@ -201,8 +217,8 @@ impl Shell {
             return;
         };
         if self.writings.iter().all(|writing| writing.work != id) {
-            self.writings
-                .push(Self::start_writing(id, outline, window, cx));
+            let writing = self.start_writing(id, outline, window, cx);
+            self.writings.push(writing);
         }
         self.library
             .update(cx, |library, cx| library.note_opened(id, cx));
@@ -223,6 +239,7 @@ impl Shell {
     }
 
     fn start_writing(
+        &self,
         work: WorkId,
         outline: Entity<Outline>,
         window: &mut Window,
@@ -250,6 +267,11 @@ impl Shell {
             work,
             outline,
             desk,
+            contributions: self
+                .entries
+                .iter()
+                .map(|entry| entry.contribute(work, window, cx))
+                .collect(),
             _events: [selected, grabbed, changed, open_right],
         }
     }
@@ -317,6 +339,14 @@ impl Shell {
     }
 
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        // 開いているメニューを、ほかの画面に移っても残さない。
+        self.library
+            .update(cx, |library, cx| library.close_menu(cx));
+        if let Some(writing) = self.writing() {
+            let (outline, desk) = (writing.outline.clone(), writing.desk.clone());
+            outline.update(cx, |outline, cx| outline.close_menu(cx));
+            desk.update(cx, |desk, cx| desk.let_go(cx));
+        }
         match command {
             Command::Library => return self.show_library(window, cx),
             Command::Settings => return self.toggle_settings(window, cx),
@@ -382,17 +412,28 @@ impl Shell {
 
     /// 許されることが変わったプラグインだけ、差し込むものを作り直す。
     fn refresh_plugins(&mut self, window: &mut Window, cx: &mut App) {
-        for entry in &mut self.entries {
+        for (index, entry) in self.entries.iter_mut().enumerate() {
             let manifest = entry.plugin.manifest();
             let next = access(self.enabled.contains(manifest.id), manifest.tier, self.plan);
             if next != entry.access {
                 entry.access = next;
-                entry.contributions = match next {
-                    Access::Off => Contributions::default(),
-                    _ => entry.plugin.activate(next, window, cx),
-                };
+                for writing in &mut self.writings {
+                    writing.contributions[index] = entry.contribute(writing.work, window, cx);
+                }
             }
         }
+    }
+
+    /// 開いている作品に、プラグインが差し込むもの。
+    fn contributed(&self) -> impl Iterator<Item = (&'static Manifest, &Contributions)> {
+        let contributions = self
+            .writing()
+            .into_iter()
+            .flat_map(|writing| &writing.contributions);
+        self.entries
+            .iter()
+            .map(|entry| entry.plugin.manifest())
+            .zip(contributions)
     }
 
     pub fn set_enabled(
@@ -588,12 +629,10 @@ impl Shell {
     fn rail(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let shell = cx.entity();
         let writing = self.open.is_some();
-        // プラグインは執筆画面で使う。
-        let used = if writing { &self.entries[..] } else { &[] };
-        let items = used.iter().flat_map(|entry| {
-            let plugin = entry.plugin.manifest().id;
+        let items = self.contributed().flat_map(|(manifest, contributions)| {
+            let plugin = manifest.id;
             let shell = shell.clone();
-            entry.contributions.rail.iter().map(move |item| {
+            contributions.rail.iter().map(move |item| {
                 let shell = shell.clone();
                 let panel = Panel::Plugin {
                     plugin,
@@ -673,9 +712,9 @@ impl Shell {
             None => vec![("作品", library::trash(&self.library, cx).into_any_element())],
             Some(writing) => {
                 let outline = outline::trash(&writing.outline, cx).into_any_element();
-                let plugins = self.entries.iter().filter_map(|entry| {
-                    let list = entry.contributions.trash.clone()?;
-                    Some((entry.plugin.manifest().name, list.into_any_element()))
+                let plugins = self.contributed().filter_map(|(manifest, contributions)| {
+                    let list = contributions.trash.clone()?;
+                    Some((manifest.name, list.into_any_element()))
                 });
                 std::iter::once(("章と話", outline))
                     .chain(plugins)
@@ -701,11 +740,10 @@ impl Shell {
     }
 
     fn plugin_panel(&self, plugin: &str, item: &str) -> Option<AnyElement> {
-        let entry = self
-            .entries
-            .iter()
-            .find(|e| e.plugin.manifest().id == plugin)?;
-        let item = entry.contributions.rail.iter().find(|i| i.id == item)?;
+        let (_, contributions) = self
+            .contributed()
+            .find(|(manifest, _)| manifest.id == plugin)?;
+        let item = contributions.rail.iter().find(|i| i.id == item)?;
         Some(
             side_panel("plugin-panel")
                 .px(px(8.))
@@ -824,10 +862,9 @@ impl Render for Shell {
             );
         let writing = self.writing_shown();
         let overlays: Vec<_> = self
-            .entries
-            .iter()
+            .contributed()
             .filter(|_| writing)
-            .filter_map(|entry| entry.contributions.overlay.clone())
+            .filter_map(|(_, contributions)| contributions.overlay.clone())
             .map(|overlay| div().absolute().inset_0().child(overlay))
             .collect();
         let page = match (self.settings, self.writing()) {

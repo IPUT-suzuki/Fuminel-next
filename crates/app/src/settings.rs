@@ -16,6 +16,7 @@ use gpui::{
 use crate::{
     assets::{KEYBOARD, PUZZLE},
     display::{self, Brightness, Display, Face, LEADINGS, Loading, MEASURES, SIZES},
+    scroll::stop_at_ends,
     shell::{Entry, Shell, page_frame, side_panel},
     shortcuts::{self, Command, Keys, Shortcuts},
 };
@@ -234,6 +235,7 @@ impl Shell {
                 window,
                 cx,
             ))
+            .child(stop_at_ends(scroll))
             .into_any_element()
     }
 

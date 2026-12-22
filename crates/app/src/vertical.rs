@@ -567,9 +567,11 @@ impl VerticalText {
                 }
             }
             "v" if secondary => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.insert(&text, cx);
-                }
+                // ブラウザではここで読めない。キーを止めずに任せると、`replace_text_in_range` で届く。
+                let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+                    return;
+                };
+                self.insert(&text, cx);
             }
             // 文字は `replace_text_in_range` で届く。
             _ => return,
