@@ -23,7 +23,7 @@ static MANIFEST: Manifest = Manifest {
     id: "sticky-notes",
     name: "付箋",
     description: "右下か、帯から開く一覧にある束から付箋を引き出して、覚え書きを書きます。左右の端に寄せると、しまえます。ゴミ箱に入れても、戻せます。いまは、再読み込みすると消えます。",
-    icon: IconName::FileText,
+    icon: IconName::StickyNote,
     tier: Tier::Free,
 };
 
