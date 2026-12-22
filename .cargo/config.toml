@@ -1,0 +1,3 @@
+# 非公開の fuminel-gpui を、git の認証で取ってくる
+[net]
+git-fetch-with-cli = true

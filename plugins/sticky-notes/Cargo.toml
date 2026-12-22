@@ -1,0 +1,14 @@
+[package]
+name = "fuminel-sticky-notes"
+description = "公式プラグイン：付箋"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+egpui.workspace = true
+fuminel-plugin.workspace = true
+gpui.workspace = true
+
+[lints]
+workspace = true

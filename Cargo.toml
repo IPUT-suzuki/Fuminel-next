@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "plugins/*", "apps/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+fuminel-app = { path = "crates/app" }
+fuminel-plugin = { path = "crates/plugin" }
+fuminel-sticky-notes = { path = "plugins/sticky-notes" }
+
+egpui = { git = "https://github.com/IPUT-suzuki/fuminel-egpui", rev = "97b8bfb314f416e21999da2d154358b80251f04b" }
+gpui = { version = "=0.3.0", default-features = false }
+# 既定の multithreaded は nightly の Rust が要るので外す
+gpui_platform = { version = "=0.3.0", default-features = false }
+
+# 縦書きに要る修正を足した写し（ブランチ fuminel）を使う。egpui も同じ写しの上で動く
+[patch.crates-io]
+gpui = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "fe180fbc347e35b31e6b639ee8cd74ba4af42898" }
+gpui_platform = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "fe180fbc347e35b31e6b639ee8cd74ba4af42898" }
+gpui_sum_tree = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "fe180fbc347e35b31e6b639ee8cd74ba4af42898" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "debuginfo"
+
+# 手元で Web 版を動かすとき用。release より組み立てが速い
+[profile.fast]
+inherits = "release"
+opt-level = 1
+lto = "off"
+codegen-units = 16

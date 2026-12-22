@@ -1,0 +1,13 @@
+[package]
+name = "fuminel-plugin"
+description = "プラグインと画面の枠の間の約束"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+egpui.workspace = true
+gpui.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, interactive-widget=resizes-content"
+    />
+    <title>Fuminel</title>
+    <link rel="icon" href="data:," />
+    <link rel="license" href="./licenses.txt" />
+    <style>
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        color-scheme: light dark;
+      }
+      #status {
+        position: fixed;
+        inset: 0;
+        z-index: 1;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        text-align: center;
+        font: 14px/1.7 system-ui;
+        background: Canvas;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="status" role="status">Fuminel を開いています…</div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

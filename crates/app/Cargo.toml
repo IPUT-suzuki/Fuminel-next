@@ -1,0 +1,15 @@
+[package]
+name = "fuminel-app"
+description = "Fuminel の画面の枠。OS にもブラウザにも依存しない"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+egpui.workspace = true
+fuminel-plugin.workspace = true
+fuminel-sticky-notes.workspace = true
+gpui.workspace = true
+
+[lints]
+workspace = true

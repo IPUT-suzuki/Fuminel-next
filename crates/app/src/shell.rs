@@ -1,0 +1,389 @@
+//! 執筆画面の枠。
+//!
+//! 左の帯とサイドバーは同じ地に置き、執筆面だけを縁の付いた1枚の面にする。
+//! 執筆面の上にはタブの段、窓の一番下には細い帯がある。
+
+use std::rc::Rc;
+
+use egpui::{ActiveTheme, Icon, IconName};
+use fuminel_plugin::{Access, Contributions, Plan, Plugin, access};
+use gpui::{
+    App, Context, Div, Entity, FocusHandle, FontWeight, Stateful, Subscription, Window, div,
+    prelude::*, px, relative,
+};
+
+use crate::{
+    EnabledPlugins,
+    look::{icon_button, tab_strip, theme},
+    outline::{Outline, Selected},
+};
+
+const RAIL_WIDTH: f32 = 40.;
+const PANEL_WIDTH: f32 = 220.;
+/// 左上の段と、タブの段の高さ。
+const TOP_HEIGHT: f32 = 36.;
+const STATUS_HEIGHT: f32 = 24.;
+/// これより狭い窓では、サイドバーと設定を執筆面の代わりに出す。
+const COMPACT_WIDTH: f32 = 640.;
+
+pub(crate) struct Entry {
+    pub plugin: Box<dyn Plugin>,
+    pub access: Access,
+    contributions: Contributions,
+}
+
+pub(crate) struct Shell {
+    pub entries: Vec<Entry>,
+    /// 知らない id も残す。新しい版で足したプラグインの設定を、古い版で消さないため。
+    enabled: EnabledPlugins,
+    pub plan: Plan,
+    save: Box<dyn Fn(&EnabledPlugins)>,
+    /// 利用者が開閉するまでは `None`。広い窓では開き、執筆面を隠す狭い窓では閉じておく。
+    sidebar_open: Option<bool>,
+    /// 設定はサイドバーと同じ場所に出し、閉じるとサイドバーに戻す。
+    settings_open: bool,
+    outline: Entity<Outline>,
+    _outline: [Subscription; 2],
+    focus: FocusHandle,
+    _appearance: Subscription,
+}
+
+impl Shell {
+    pub fn new(
+        plugins: Vec<Box<dyn Plugin>>,
+        enabled: EnabledPlugins,
+        save: Box<dyn Fn(&EnabledPlugins)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.set_global(theme(window.appearance()));
+        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
+            cx.set_global(theme(window.appearance()));
+            cx.refresh_windows();
+        });
+        let outline = cx.new(|cx| Outline::new(window, cx));
+        let outline_events = [
+            // タブに出す話の名前を合わせる。
+            cx.observe(&outline, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&outline, window, |shell, _, _: &Selected, window, cx| {
+                // 狭い窓では、サイドバーが執筆面を隠している。
+                if is_compact(window) {
+                    shell.sidebar_open = Some(false);
+                    cx.notify();
+                }
+            }),
+        ];
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let mut shell = Self {
+            entries: plugins
+                .into_iter()
+                .map(|plugin| Entry {
+                    plugin,
+                    access: Access::Off,
+                    contributions: Contributions::default(),
+                })
+                .collect(),
+            enabled,
+            // 契約の確認は、アカウントを作るときにサーバーとつなぐ。
+            plan: Plan::Free,
+            save,
+            sidebar_open: None,
+            settings_open: false,
+            outline,
+            _outline: outline_events,
+            focus,
+            _appearance: appearance,
+        };
+        shell.refresh_plugins(window, cx);
+        shell
+    }
+
+    /// 許されることが変わったプラグインだけ、差し込むものを作り直す。
+    fn refresh_plugins(&mut self, window: &mut Window, cx: &mut App) {
+        for entry in &mut self.entries {
+            let manifest = entry.plugin.manifest();
+            let next = access(self.enabled.contains(manifest.id), manifest.tier, self.plan);
+            if next != entry.access {
+                entry.access = next;
+                entry.contributions = match next {
+                    Access::Off => Contributions::default(),
+                    _ => entry.plugin.activate(next, window, cx),
+                };
+            }
+        }
+    }
+
+    pub fn set_enabled(
+        &mut self,
+        id: &'static str,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if on {
+            self.enabled.insert(id.to_owned());
+        } else {
+            self.enabled.remove(id);
+        }
+        (self.save)(&self.enabled);
+        self.refresh_plugins(window, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = !self.settings_open;
+        cx.notify();
+    }
+
+    fn sidebar_open(&self, compact: bool) -> bool {
+        self.sidebar_open.unwrap_or(!compact)
+    }
+
+    /// 左上のボタン。設定も含めて、帯の右隣を閉じる。閉じていればサイドバーを開く。
+    fn toggle_side(&mut self, compact: bool, cx: &mut Context<Self>) {
+        self.sidebar_open = Some(!(self.settings_open || self.sidebar_open(compact)));
+        self.settings_open = false;
+        cx.notify();
+    }
+
+    fn show_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = Some(true);
+        self.settings_open = false;
+        cx.notify();
+    }
+
+    fn top_left(&self, compact: bool, open: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let shell = cx.entity();
+        div()
+            .flex_none()
+            .h(px(TOP_HEIGHT))
+            .flex()
+            .items_center()
+            .child(icon_button(
+                "side",
+                if open {
+                    "サイドバーを閉じる"
+                } else {
+                    "サイドバーを開く"
+                },
+                IconName::PanelLeft,
+                false,
+                Rc::new(move |_, cx| shell.update(cx, |shell, cx| shell.toggle_side(compact, cx))),
+            ))
+            .when(open, |top| {
+                top.child(
+                    div()
+                        .pl(px(16.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Fuminel"),
+                )
+            })
+    }
+
+    fn rail(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let shell = cx.entity();
+        let items = self.entries.iter().flat_map(|entry| {
+            let plugin = entry.plugin.manifest().id;
+            let shell = shell.clone();
+            entry.contributions.rail.iter().map(move |item| {
+                let on_click = item.on_click.clone();
+                let shell = shell.clone();
+                icon_button(
+                    format!("{plugin}/{}", item.id),
+                    item.label.clone(),
+                    item.icon,
+                    false,
+                    Rc::new(move |window, cx| {
+                        // 狭い窓では、サイドバーと設定がプラグインの画面を隠している。
+                        if compact {
+                            shell.update(cx, |shell, cx| {
+                                shell.sidebar_open = Some(false);
+                                shell.settings_open = false;
+                                cx.notify();
+                            });
+                        }
+                        on_click(window, cx);
+                    }),
+                )
+            })
+        });
+        let sidebar = shell.clone();
+        let settings = shell.clone();
+        div()
+            .flex_none()
+            .w(px(RAIL_WIDTH))
+            .h_full()
+            .pt(px(4.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(4.))
+            .child(icon_button(
+                "writing",
+                "執筆",
+                IconName::BookOpen,
+                self.sidebar_open(compact) && !self.settings_open,
+                Rc::new(move |_, cx| sidebar.update(cx, |shell, cx| shell.show_sidebar(cx))),
+            ))
+            .children(items)
+            .child(div().flex_1())
+            .child(icon_button(
+                "settings",
+                "設定",
+                IconName::Settings,
+                self.settings_open,
+                Rc::new(move |_, cx| settings.update(cx, |shell, cx| shell.toggle_settings(cx))),
+            ))
+    }
+
+    /// 執筆面。上にタブの段を持つ。
+    fn desk(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let overlays: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|entry| entry.contributions.overlay.clone())
+            .map(|overlay| div().absolute().inset_0().child(overlay))
+            .collect();
+        // gpui は角の丸みで子を切らないので、上下の子にも同じ丸みを付ける。
+        let radius = px(if compact { 0. } else { 8. });
+        let inner = px(if compact { 0. } else { 7. });
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(theme.border)
+            .rounded(radius)
+            .when(!compact, |desk| desk.mr(px(6.)).border_r_1().border_b_1())
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(TOP_HEIGHT))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .rounded_t(inner)
+                    .bg(tab_strip(&theme))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .h(px(26.))
+                            .max_w(px(220.))
+                            .px(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .rounded(px(8.))
+                            .bg(theme.surface_hover)
+                            .text_size(px(13.))
+                            .child(
+                                Icon::new(IconName::FileText)
+                                    .size(px(14.))
+                                    .color(theme.text_secondary),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(self.outline.read(cx).selected_name()),
+                            ),
+                    ),
+            )
+            .child(
+                // 本文の編集は、次の区切りでここに入れる。
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .rounded_b(inner)
+                    .bg(theme.bg)
+                    .children(overlays),
+            )
+    }
+}
+
+impl Render for Shell {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let compact = is_compact(window);
+        let side = if self.settings_open {
+            Some(self.settings(cx).into_any_element())
+        } else if self.sidebar_open(compact) {
+            Some(self.outline.clone().into_any_element())
+        } else {
+            None
+        };
+        let open = side.is_some();
+        let covered = compact && open;
+        let left = div()
+            .h_full()
+            .flex()
+            .flex_col()
+            .map(|left| match (open, compact) {
+                (true, true) => left.flex_1().min_w_0(),
+                (true, false) => left.flex_none().w(px(RAIL_WIDTH + PANEL_WIDTH)),
+                (false, _) => left.flex_none().w(px(RAIL_WIDTH)),
+            })
+            .child(self.top_left(compact, open, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.rail(compact, cx))
+                    .children(side.map(|side| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(1.))
+                                    .mt(px(8.))
+                                    .mb(px(8.))
+                                    .bg(theme.border),
+                            )
+                            .child(side)
+                    })),
+            );
+        let root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.surface_raised)
+            .text_color(theme.text_primary)
+            .font_family(theme.font_sans.clone())
+            .text_size(px(14.))
+            .line_height(relative(1.5))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(left)
+                    .when(!covered, |body| body.child(self.desk(compact, cx))),
+            )
+            // 字数と保存の状態は、本文の編集を作るときにここへ出す。
+            .when(!compact, |root| {
+                root.child(div().flex_none().h(px(STATUS_HEIGHT)))
+            });
+        egpui::focus::root(root, &self.focus, cx)
+    }
+}
+
+pub(crate) fn is_compact(window: &Window) -> bool {
+    window.viewport_size().width < px(COMPACT_WIDTH)
+}
+
+/// 帯の右隣に出す面。
+pub(crate) fn side_panel(id: &'static str) -> Stateful<Div> {
+    div().id(id).flex_1().min_w_0().h_full().overflow_y_scroll()
+}
