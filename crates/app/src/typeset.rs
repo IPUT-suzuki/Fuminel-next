@@ -12,8 +12,16 @@ use fuminel_jlreq::{
 };
 use gpui::{App, Global};
 
-/// 同梱の日本語フォントの名前。[`Typesetter`] と同じものを、描くときにも使う。
-pub(crate) const FAMILY: &str = "Noto Sans CJK JP";
+use crate::display::Face;
+
+/// 日本語フォントの名前。[`Typesetter`] と同じものを、描くときにも使う。
+pub(crate) fn family(face: Face) -> &'static str {
+    match face {
+        Face::Gothic => "Noto Sans CJK JP",
+        Face::Mincho => "Noto Serif JP",
+    }
+}
+
 /// egpui が Web 版で日本語フォントを返す場所。
 const FONT_PATH: &str = "fonts/lilex/Lilex-Regular.ttf";
 
@@ -113,6 +121,11 @@ pub(crate) struct Typesetter {
 /// 縦書きを初めて出すときに、一度だけ作る。フォントが無ければ `None`。
 struct Shared(Option<Typesetter>);
 
+/// 読み込んだ明朝。
+struct Mincho(Typesetter);
+
+impl Global for Mincho {}
+
 impl Global for Shared {}
 
 fn font(cx: &App) -> Option<Cow<'static, [u8]>> {
@@ -124,8 +137,30 @@ pub(crate) fn available(cx: &App) -> bool {
     font(cx).is_some()
 }
 
+/// 読み込んだ明朝を、横書きでも縦書きでも使えるようにする。使えないフォントなら `false`。
+pub(crate) fn add_mincho(font: Vec<u8>, cx: &mut App) -> bool {
+    let Ok(typesetter) = Typesetter::new(&font) else {
+        return false;
+    };
+    let added = cx.text_system().add_fonts(vec![Cow::Owned(font)]).is_ok();
+    if added {
+        cx.set_global(Mincho(typesetter));
+    }
+    added
+}
+
 /// 段落を、1行 `columns` 字で組む。
-pub(crate) fn typeset(text: &str, font_size: f32, columns: usize, cx: &mut App) -> Paragraph {
+pub(crate) fn typeset(
+    text: &str,
+    font_size: f32,
+    columns: usize,
+    face: Face,
+    cx: &mut App,
+) -> Paragraph {
+    if face == Face::Mincho && cx.has_global::<Mincho>() {
+        let typesetter = &mut cx.global_mut::<Mincho>().0;
+        return typesetter.paragraph(text, font_size, columns);
+    }
     if !cx.has_global::<Shared>() {
         let typesetter = font(cx).and_then(|font| Typesetter::new(&font).ok());
         cx.set_global(Shared(typesetter));

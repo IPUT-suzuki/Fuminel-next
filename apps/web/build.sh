@@ -12,6 +12,8 @@ mkdir -p "$site"
 wasm-bindgen --target web --no-typescript --remove-name-section --out-dir "$site" \
   "$target/wasm32-unknown-unknown/$profile/fuminel_web.wasm"
 cp apps/web/www/* "$site/"
+mkdir "$site/fonts"
+cp crates/app/assets/fonts/* "$site/fonts/"
 
 # egpui・gpui と、Wasm に入るフォントやアイコンのライセンス
 cargo metadata --locked --format-version 1 | node -e '
@@ -32,5 +34,5 @@ if [ "$profile" = release ]; then
       const bytes = fs.readFileSync(file)
       fs.writeFileSync(file + ".br", zlib.brotliCompressSync(bytes))
       fs.writeFileSync(file + ".gz", zlib.gzipSync(bytes, { level: 9 }))
-    }' "$site"/*.{wasm,js,html,txt}
+    }' "$site"/*.{wasm,js,html,txt} "$site"/fonts/*.otf
 fi

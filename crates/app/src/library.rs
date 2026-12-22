@@ -12,8 +12,9 @@ use egpui::{
 };
 use fuminel_plugin::fold;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FontWeight, MouseDownEvent, Pixels,
-    Point, ScrollHandle, SharedString, Subscription, Window, div, prelude::*, px, relative, rgb,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, Focusable, FontWeight,
+    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, Window, div,
+    prelude::*, px, relative, rgb,
 };
 use jiff::{ToSpan, Zoned, civil::Date};
 
@@ -23,7 +24,7 @@ use crate::{
     openings::Openings,
     outline::{Outline, Wrote},
     rename::Rename,
-    shell::{is_compact, side_panel},
+    shell::{is_compact, page_frame, side_panel},
 };
 
 pub(crate) type WorkId = usize;
@@ -193,6 +194,13 @@ pub(crate) struct Library {
 impl EventEmitter<OpenWork> for Library {}
 
 impl Library {
+    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        // 作品が無いときは、検索欄を出していない。
+        if self.listed().next().is_some() {
+            window.focus(&self.search.focus_handle(cx), cx);
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -894,25 +902,8 @@ impl Render for Library {
         };
         let nothing = (count == 0 && !none).then(|| PanelNote::new("当たる作品はありません。"));
         let long = Scrollbar::shown(&self.scroll, true);
-        let radius = px(if compact { 0. } else { 8. });
         let (side, top) = if compact { (14., 12.) } else { (SIDE, 18.) };
-        div()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .border_l_1()
-            .border_color(theme.border)
-            .rounded(radius)
-            .bg(theme.bg)
-            .when(!compact, |shelf| {
-                shelf
-                    .mt(px(6.))
-                    .mr(px(6.))
-                    .border_t_1()
-                    .border_r_1()
-                    .border_b_1()
-            })
+        page_frame(compact, &theme)
             .child(
                 div()
                     .id("shelf")

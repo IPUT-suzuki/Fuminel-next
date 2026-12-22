@@ -15,7 +15,8 @@ gpui_platform.workspace = true
 js-sys = "0.3"
 # 手元の wasm-bindgen-cli と同じ版にする
 wasm-bindgen = "=0.2.130"
-web-sys = { version = "0.3", features = ["EventTarget", "MediaQueryList", "Navigator", "Storage", "Window", "console"] }
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["EventTarget", "MediaQueryList", "Navigator", "Response", "Storage", "Window", "console"] }
 
 [lints]
 workspace = true

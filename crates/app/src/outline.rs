@@ -8,9 +8,9 @@ use egpui::{
 };
 use fuminel_plugin::fold;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FontWeight, HitboxBehavior,
-    LongPressEvent, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription,
-    TouchPhase, Window, canvas, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, Focusable, FontWeight,
+    HitboxBehavior, LongPressEvent, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString,
+    Subscription, TouchPhase, Window, canvas, div, prelude::*, px,
 };
 
 use jiff::Zoned;
@@ -493,6 +493,15 @@ impl Outline {
                 .into_any_element(),
             _ => row.into_any_element(),
         }
+    }
+
+    /// いまの章に話を足して開く。
+    pub fn add_here(&mut self, cx: &mut Context<Self>) {
+        self.add_and_open(self.chapter_to_fill(), cx);
+    }
+
+    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.search.focus_handle(cx), cx);
     }
 
     /// 話を足して開く。章が1つも無ければ、章も作る。

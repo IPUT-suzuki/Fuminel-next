@@ -1,11 +1,13 @@
 //! Web 版の入口。`www/main.js` が [`start`] を呼ぶ。
 #![cfg(target_family = "wasm")]
 
-use fuminel_app::EnabledPlugins;
+use fuminel_app::{FontRequest, Host};
 use gpui::App;
 use wasm_bindgen::{JsCast, prelude::*};
+use wasm_bindgen_futures::JsFuture;
 
-const ENABLED_PLUGINS: &str = "fuminel.enabled-plugins";
+/// 値は `localStorage` に残し、フォントは配信元の `fonts/` から取る。
+struct Browser;
 
 /// 画面を開く。開き終えたら `opened` を呼び、開けなければ理由を渡す。
 #[wasm_bindgen]
@@ -16,7 +18,7 @@ pub fn start(opened: js_sys::Function) {
         .run(move |cx| {
             cx.set_reduce_motion(prefers_reduced_motion());
             watch_online(cx);
-            let opening = fuminel_app::open(load_enabled(), save_enabled, cx);
+            let opening = fuminel_app::open(Browser, cx);
             cx.spawn(async move |_| {
                 let error = match opening.await {
                     Ok(()) => JsValue::UNDEFINED,
@@ -58,26 +60,44 @@ fn prefers_reduced_motion() -> bool {
         .is_some_and(|query| query.matches())
 }
 
-/// 使えないブラウザの設定もある。そのときは、オン・オフを覚えないだけにする。
+/// 使えないブラウザの設定もある。そのときは、覚えないだけにする。
 fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
-/// id をコンマで並べて持つ。
-fn load_enabled() -> EnabledPlugins {
-    storage()
-        .and_then(|storage| storage.get_item(ENABLED_PLUGINS).ok()?)
-        .unwrap_or_default()
-        .split(',')
-        .filter(|id| !id.is_empty())
-        .map(str::to_owned)
-        .collect()
+fn storage_key(key: &str) -> String {
+    format!("fuminel.{key}")
 }
 
-fn save_enabled(enabled: &EnabledPlugins) {
-    let ids = enabled.iter().map(String::as_str).collect::<Vec<_>>();
-    let saved = storage().is_some_and(|s| s.set_item(ENABLED_PLUGINS, &ids.join(",")).is_ok());
-    if !saved {
-        web_sys::console::warn_1(&"プラグインのオン・オフを保存できませんでした".into());
+impl Host for Browser {
+    fn load(&self, key: &str) -> Option<String> {
+        storage()?.get_item(&storage_key(key)).ok()?
     }
+
+    fn save(&self, key: &str, value: &str) {
+        let saved = storage().is_some_and(|s| s.set_item(&storage_key(key), value).is_ok());
+        if !saved {
+            web_sys::console::warn_1(&format!("設定を保存できませんでした：{key}").into());
+        }
+    }
+
+    fn font(&self, file: &'static str) -> FontRequest {
+        Box::pin(async move {
+            fetch(&format!("fonts/{file}"))
+                .await
+                .map_err(|error| format!("{error:?}"))
+        })
+    }
+}
+
+async fn fetch(path: &str) -> Result<Vec<u8>, JsValue> {
+    let window = web_sys::window().ok_or("window がありません")?;
+    let response: web_sys::Response = JsFuture::from(window.fetch_with_str(path))
+        .await?
+        .dyn_into()?;
+    if !response.ok() {
+        return Err(response.status().into());
+    }
+    let bytes = JsFuture::from(response.array_buffer()?).await?;
+    Ok(js_sys::Uint8Array::new(&bytes).to_vec())
 }

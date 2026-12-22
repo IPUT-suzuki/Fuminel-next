@@ -18,10 +18,13 @@ use gpui::{
 };
 use web_time::Instant;
 
-use crate::typeset::{FAMILY, Paragraph, typeset};
+use crate::{
+    display::{Display, Face},
+    typeset::{Paragraph, family, typeset},
+};
 
-/// 1行の字数の下限と上限。
-const COLUMNS: (usize, usize) = (4, 40);
+/// 1行の字数の下限。
+const LEAST_COLUMNS: usize = 4;
 /// 行の前と後ろの余白の下限。ぶら下げた「。」とカーソルが入る幅。
 const EDGE: f32 = 20.;
 /// 終わりの行の後ろの余白。
@@ -68,6 +71,9 @@ pub(crate) struct VerticalText {
     read_only: bool,
     font_size: f32,
     pitch: f32,
+    face: Face,
+    /// 1行の字数の上限。
+    measure: usize,
     /// はじめの行の前の余白。
     before: f32,
     slots: Vec<Slot>,
@@ -99,8 +105,7 @@ impl VerticalText {
     pub fn new(
         value: &str,
         cursor: usize,
-        font_size: Pixels,
-        pitch: Pixels,
+        display: Display,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -127,11 +132,13 @@ impl VerticalText {
             goal: None,
             placeholder: SharedString::default(),
             read_only: false,
-            font_size: font_size.into(),
-            pitch: pitch.into(),
+            font_size: display.text_size().into(),
+            pitch: display.line_height().into(),
+            face: display.face(),
+            measure: display.measure as usize,
             before: 0.,
             slots: Vec::new(),
-            columns: COLUMNS.0,
+            columns: LEAST_COLUMNS,
             bounds: Bounds::default(),
             scroll: 0.,
             bar: ScrollHandle::new(),
@@ -159,6 +166,19 @@ impl VerticalText {
     /// はじめの行の前の余白を決める。
     pub fn set_margin(&mut self, before: Pixels) {
         self.before = before.into();
+    }
+
+    /// 字の大きさなどを替えて、組み直す。見ている所は動かさない。
+    pub fn set_display(&mut self, display: Display, cx: &mut Context<Self>) {
+        let top = self.top_line();
+        self.font_size = display.text_size().into();
+        self.pitch = display.line_height().into();
+        self.face = display.face();
+        self.measure = display.measure as usize;
+        self.slots.iter_mut().for_each(|slot| slot.laid = None);
+        self.number();
+        self.keep_top(top);
+        cx.notify();
     }
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -256,7 +276,13 @@ impl VerticalText {
         if slot.laid.is_some() {
             return false;
         }
-        slot.laid = Some(typeset(&slot.text, self.font_size, self.columns, cx));
+        slot.laid = Some(typeset(
+            &slot.text,
+            self.font_size,
+            self.columns,
+            self.face,
+            cx,
+        ));
         true
     }
 
@@ -612,7 +638,7 @@ impl VerticalText {
         }
         self.bounds = bounds;
         let room = f32::from(bounds.size.height) - EDGE * 2.;
-        let columns = ((room / self.font_size) as usize).clamp(COLUMNS.0, COLUMNS.1);
+        let columns = ((room / self.font_size) as usize).clamp(LEAST_COLUMNS, self.measure);
         if columns != self.columns {
             let top = self.top_line();
             self.columns = columns;
@@ -710,7 +736,13 @@ impl VerticalText {
             }
         }
         if self.text.is_empty() {
-            let empty = typeset(&self.placeholder, self.font_size, self.columns, cx);
+            let empty = typeset(
+                &self.placeholder,
+                self.font_size,
+                self.columns,
+                self.face,
+                cx,
+            );
             let slot = Slot {
                 text: self.placeholder.to_string(),
                 start: 0,
@@ -752,7 +784,7 @@ impl VerticalText {
 
     fn paint_slot(&self, slot: &Slot, color: Hsla, window: &mut Window, cx: &mut App) {
         let Some(laid) = &slot.laid else { return };
-        let font_id = window.text_system().resolve_font(&font(FAMILY));
+        let font_id = window.text_system().resolve_font(&font(family(self.face)));
         let shown = self.visible_lines();
         for (index, line) in laid.lines.iter().enumerate() {
             let index = slot.line + index;

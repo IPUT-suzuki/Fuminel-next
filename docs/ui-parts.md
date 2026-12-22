@@ -20,10 +20,23 @@
 | サイドバーの幅を変える境目 | `shell.rs` `handles` | 対応済み | `ResizeHandle` |
 | 保存状態の札と、鼓動する丸 | `status.rs` `badge` | 対応済み | `Badge`・`StatusDot` |
 | ゴミ箱の見出し | `shell.rs` `trash` | 対応済み | `PanelHeading` |
-| 設定のスイッチ | `settings.rs` `plugin_row` | 対応済み | `StretchSwitch` |
-| 設定のプラグインの行 | `settings.rs` `plugin_row` | 対応済み | `SettingRow` |
-| 設定の見出しと説明 | `settings.rs` `settings` | 対応済み | `PanelHeading`・`PanelNote` |
-| 帯・サイドバー・執筆面・下のバーの配置 | `shell.rs` `render`・`side_panel` | 対象外 | このアプリだけの配置 |
+| 帯・サイドバー・執筆面・下のバーの配置と、本棚・設定の面の枠 | `shell.rs` `render`・`side_panel`・`page_frame` | 対象外 | このアプリだけの配置 |
+
+## 設定（`crates/app/src/settings.rs`）
+
+| 場所 | コード | 状態 | egpui の部品・理由 |
+|---|---|---|---|
+| 隣の面の検索欄と、当たりが無いときの文 | `settings_side` | 対応済み | `SearchField`・`PanelNote` |
+| 隣の面の見出しと分類の行 | `settings_side` | 対応済み | `PanelHeading`・`ListRow` |
+| 隣の面が閉じているときの、分類の切り替え | `settings_page` | 対応済み | `chart::SegmentedControl` |
+| 設定の面のスクロールバー | `settings_page` | 対応済み | `Scrollbar` |
+| プラグインの一覧とスイッチ | `plugins`・`plugin_row` | 対応済み | `SettingGroup`・`SettingRow`・`StretchSwitch` |
+| アカウントの項目とボタン、仮の画面であることの文 | `account` | 対応済み | `SettingGroup`・`SettingRow`・`Button`・`PanelNote`。画面の中身は仮 |
+| 明るさ・書体・はじめの向きの項目 | `display_page`・`choice` | 対応済み | `SettingGroup`・`SettingRow`・`chart::SegmentedControl`。書体は `form::Select` |
+| 文字の大きさ・行間・最大字数の項目と、「詳細」で開くスライダーと数字の欄 | `Fields` | 対応済み | `SettingRow`・`chart::SegmentedControl`・`Button`・`WaveSlider`・`NumberField` |
+| 本文の見え方の見本 | `display_page` | 対象外 | 本文と同じ字の大きさ・書体・行間で文を出すだけの枠 |
+| ショートカットの一覧、キーを変えるボタン、説明の文 | `shortcuts_page`・`shortcut_row` | 対応済み | `SettingGroup`・`SettingRow`・`Button`・`PanelNote` |
+| 分類の見出しと配置 | `settings_page` | 対象外 | このアプリだけの配置 |
 
 ## 本棚（`crates/app/src/library.rs`）
 

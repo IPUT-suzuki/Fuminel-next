@@ -11,15 +11,11 @@ use gpui::{
 };
 
 use crate::{
+    display::Display,
     outline::{Id, Outline},
     shell::is_compact,
     vertical::{VerticalEvent, VerticalText},
 };
-
-const TEXT_SIZE: Pixels = px(17.);
-const LINE_HEIGHT: Pixels = px(32.);
-/// 1行を40字までにする。
-const TEXT_WIDTH: Pixels = px(17. * 40.);
 
 /// この欄で書き始めた。
 pub(crate) struct Focused;
@@ -29,6 +25,7 @@ pub(crate) struct Editor {
     outline: Entity<Outline>,
     body: Body,
     _outline: Subscription,
+    _display: Subscription,
 }
 
 enum Body {
@@ -82,6 +79,7 @@ impl Editor {
                 Self::horizontal(&text, text.len(), window, cx)
             },
             _outline: copy,
+            _display: cx.observe_global::<Display>(|editor, cx| editor.follow_display(cx)),
         };
         editor.follow_lock(cx);
         editor
@@ -101,15 +99,31 @@ impl Editor {
         }
     }
 
+    /// 設定で替えた、字の大きさや書体に合わせる。
+    fn follow_display(&self, cx: &mut Context<Self>) {
+        let display = Display::get(cx);
+        match &self.body {
+            Body::Horizontal(body) => body.input.update(cx, |input, cx| {
+                let (size, height) = (display.text_size(), display.line_height());
+                input.set_text_style(size, height, display.family(), cx);
+            }),
+            Body::Vertical(input, _) => {
+                input.update(cx, |input, cx| input.set_display(display, cx));
+            }
+        }
+        cx.notify();
+    }
+
     /// カーソルを `cursor` に置いた、横書きの欄。
     fn horizontal(text: &str, cursor: usize, window: &mut Window, cx: &mut Context<Self>) -> Body {
+        let display = Display::get(cx);
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx)
                 .multiline(true)
                 .default_value(&text[cursor..])
-                .placeholder("本文を書く")
-                .text_size(TEXT_SIZE)
-                .line_height(LINE_HEIGHT);
+                .placeholder("本文を書く");
+            let (size, height) = (display.text_size(), display.line_height());
+            input.set_text_style(size, height, display.family(), cx);
             // `TextInput` はカーソルの場所を直に決められないので、前の文を差し込んで、その後ろに置く。
             input.move_to_start(cx);
             input.insert(&text[..cursor], cx);
@@ -135,9 +149,9 @@ impl Editor {
 
     /// カーソルを `cursor` に置いた、縦書きの欄。
     fn vertical(text: &str, cursor: usize, window: &mut Window, cx: &mut Context<Self>) -> Body {
+        let display = Display::get(cx);
         let input = cx.new(|cx| {
-            VerticalText::new(text, cursor, TEXT_SIZE, LINE_HEIGHT, window, cx)
-                .placeholder("本文を書く")
+            VerticalText::new(text, cursor, display, window, cx).placeholder("本文を書く")
         });
         let subscription = cx.subscribe(&input, |editor, input, event, cx| match event {
             VerticalEvent::Change => {
@@ -260,6 +274,9 @@ impl Horizontal {
     fn render(&self, window: &mut Window, cx: &mut Context<Editor>) -> AnyElement {
         let theme = cx.theme().clone();
         let (side, top) = margins(window);
+        let display = Display::get(cx);
+        // 端数のある大きさでも、最後の字が次の行へ落ちないように少し足す。
+        let width = display.text_size() * display.measure + px(1.);
         let long = Scrollbar::shown(&self.scroll, true);
         let editor = cx.entity();
         let press = cx.listener(|editor, event, window, cx| {
@@ -285,7 +302,7 @@ impl Horizontal {
                         div()
                             .flex_none()
                             .w_full()
-                            .max_w(TEXT_WIDTH + side * 2.)
+                            .max_w(width + side * 2.)
                             .px(side)
                             .pt(top)
                             .pb(px(80.))

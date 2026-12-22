@@ -1,25 +1,31 @@
-//! 画面の枠。本棚か、開いた作品の執筆画面を出す。
+//! 画面の枠。本棚か、開いた作品の執筆画面か、設定を出す。
 //!
-//! 左の帯とサイドバーは同じ地に置き、本棚と執筆面だけを縁の付いた1枚の面にする。
+//! 左の帯とサイドバーは同じ地に置き、本棚と執筆面と設定だけを縁の付いた1枚の面にする。
 //! 窓の一番下には細い帯がある。
+
+use std::collections::BTreeSet;
 
 use egpui::{
     ActiveTheme, Icon, IconButton, IconButtonSize, IconName, PanelHeading, PanelNote, ResizeHandle,
-    TooltipSide,
+    TextInput, TextInputEvent, Theme, TooltipSide,
 };
 use fuminel_plugin::{Access, Contributions, Frame, Plan, Plugin, ShowDesk, access};
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, FontWeight, Pixels,
-    SharedString, Stateful, Subscription, Window, canvas, div, prelude::*, px, relative,
+    AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
+    KeyDownEvent, Pixels, ScrollHandle, SharedString, Stateful, Subscription, Window, canvas, div,
+    prelude::*, px, relative,
 };
 
 use crate::{
-    EnabledPlugins,
     assets::PANEL_RIGHT,
     desk::{Desk, OpenRight},
+    display::Display,
+    host,
     library::{self, Library, OpenWork, WorkId},
     look::theme,
     outline::{self, Grabbed, Outline, Selected},
+    settings::{Fields, Recording, Section},
+    shortcuts::{Command, Keys, Shortcuts},
     status::{Online, Status},
 };
 
@@ -34,7 +40,9 @@ const DESK_WIDTH: f32 = 320.;
 /// 左上の段と、執筆面のタブの段の高さ。
 pub(crate) const TOP_HEIGHT: f32 = 36.;
 const STATUS_HEIGHT: f32 = 24.;
-/// これより狭い窓では、サイドバーと設定を執筆面の代わりに出す。
+/// オンにしているプラグインの id を残す名前。
+const ENABLED: &str = "enabled-plugins";
+/// これより狭い窓では、サイドバーを執筆面の代わりに出す。
 const COMPACT_WIDTH: f32 = 640.;
 
 pub(crate) struct Entry {
@@ -46,7 +54,6 @@ pub(crate) struct Entry {
 /// サイドバーの代わりに出す面。
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Panel {
-    Settings,
     Trash,
     /// プラグインが帯に足したボタンの面。
     Plugin {
@@ -80,9 +87,11 @@ struct Writing {
 pub(crate) struct Shell {
     pub entries: Vec<Entry>,
     /// 知らない id も残す。新しい版で足したプラグインの設定を、古い版で消さないため。
-    enabled: EnabledPlugins,
+    enabled: BTreeSet<String>,
     pub plan: Plan,
-    save: Box<dyn Fn(&EnabledPlugins)>,
+    pub shortcuts: Shortcuts,
+    /// 設定でキーの入力を待っている操作。
+    pub recording: Option<Recording>,
     /// 利用者が開閉するまでは `None`。広い窓では開き、執筆面を隠す狭い窓では閉じておく。
     sidebar_open: Option<bool>,
     /// サイドバーと同じ場所に出し、閉じるとサイドバーに戻す。
@@ -96,29 +105,52 @@ pub(crate) struct Shell {
     writings: Vec<Writing>,
     /// 開いている作品。`None` なら本棚を出す。
     open: Option<WorkId>,
+    /// 開いている設定の分類。`None` でなければ、本棚や執筆画面の代わりに設定を出す。
+    settings: Option<Section>,
+    pub settings_scroll: ScrollHandle,
+    pub settings_search: Entity<TextInput>,
+    pub fields: Fields,
+    _settings_search: Subscription,
     focus: FocusHandle,
-    _appearance: Subscription,
+    _appearance: [Subscription; 2],
     _online: Subscription,
 }
 
 impl Shell {
-    pub fn new(
-        plugins: Vec<Box<dyn Plugin>>,
-        enabled: EnabledPlugins,
-        save: Box<dyn Fn(&EnabledPlugins)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(plugins: Vec<Box<dyn Plugin>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.set_global(Frame::default());
-        cx.set_global(theme(window.appearance()));
-        let appearance = cx.observe_window_appearance(window, |_, window, cx| {
-            cx.set_global(theme(window.appearance()));
-            cx.refresh_windows();
-        });
+        paint(window, cx);
+        let appearance = [
+            cx.observe_window_appearance(window, |_, window, cx| paint(window, cx)),
+            cx.observe_global_in::<Display>(window, |shell, window, cx| {
+                shell.fields.follow(cx);
+                paint(window, cx);
+            }),
+        ];
+        // id をコンマで並べて残す。
+        let enabled = host::get(cx).load(ENABLED).unwrap_or_default();
+        let enabled = enabled
+            .split(',')
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect();
         let library = cx.new(|cx| Library::new(window, cx));
         let changed = cx.observe(&library, |_, _, cx| cx.notify());
         let opened = cx.subscribe_in(&library, window, |shell, _, work: &OpenWork, window, cx| {
             shell.open_work(work.id, work.write, window, cx);
+        });
+        let settings_search = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .placeholder("検索")
+                .text_size(px(13.))
+        });
+        let searched = cx.subscribe(&settings_search, |_, search, event, cx| match event {
+            TextInputEvent::Change => cx.notify(),
+            TextInputEvent::Escape => {
+                search.update(cx, |search, cx| search.clear(cx));
+                cx.notify();
+            }
+            _ => {}
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -134,7 +166,8 @@ impl Shell {
             enabled,
             // 契約の確認は、アカウントを作るときにサーバーとつなぐ。
             plan: Plan::Free,
-            save,
+            shortcuts: Shortcuts::load(cx),
+            recording: None,
             sidebar_open: None,
             panel: None,
             right_open: false,
@@ -144,6 +177,11 @@ impl Shell {
             _library: [changed, opened],
             writings: Vec::new(),
             open: None,
+            settings: None,
+            settings_scroll: ScrollHandle::new(),
+            settings_search,
+            fields: Fields::new(window, cx),
+            _settings_search: searched,
             focus,
             _appearance: appearance,
             _online: cx.observe_global::<Online>(|_, cx| cx.notify()),
@@ -170,6 +208,7 @@ impl Shell {
             .update(cx, |library, cx| library.note_opened(id, cx));
         self.open = Some(id);
         self.panel = None;
+        self.settings = None;
         self.reveal_desk(window, cx);
         // 右のサイドバーは、作品が替わっても開いたままにする。
         self.set_right_open(self.right_open, cx);
@@ -217,7 +256,8 @@ impl Shell {
 
     /// 本棚に戻る。もう本棚なら、サイドバーを出す。
     fn show_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.take().is_none() {
+        let settings = self.settings.take().is_some();
+        if self.open.take().is_none() && !settings {
             return self.show_sidebar(cx);
         }
         window.focus(&self.focus, cx);
@@ -228,9 +268,116 @@ impl Shell {
         cx.notify();
     }
 
+    /// 設定を開く。もう開いていれば閉じて、元の画面に戻る。
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recording = None;
+        if self.settings.take().is_none() {
+            self.settings = Some(Section::Account);
+            self.settings_scroll = ScrollHandle::new();
+            self.settings_search
+                .update(cx, |search, cx| search.clear(cx));
+        }
+        self.panel = None;
+        if is_compact(window) {
+            self.sidebar_open = Some(false);
+        }
+        // 隠れる画面の欄に、焦点を残さない。
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// 設定の分類を選ぶ。狭い窓では左の面を閉じて、中身を見せる。
+    pub fn show_settings(&mut self, section: Section, window: &Window, cx: &mut Context<Self>) {
+        self.settings = Some(section);
+        self.recording = None;
+        self.settings_scroll = ScrollHandle::new();
+        if is_compact(window) {
+            self.sidebar_open = Some(false);
+        }
+        cx.notify();
+    }
+
+    /// キーの入力を待っていればそのキーを割り当て、そうでなければ、割り当てた操作をする。
+    fn press(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = Keys::pressed(&event.keystroke, cx);
+        if self.settings == Some(Section::Shortcuts) && self.recording.is_some() {
+            cx.stop_propagation();
+            return self.record(keys, cx);
+        }
+        if let Some(command) = self.shortcuts.find(&keys) {
+            cx.stop_propagation();
+            if !event.is_held {
+                self.run(command, window, cx);
+            }
+        }
+    }
+
+    pub fn focus_frame(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
+    fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        match command {
+            Command::Library => return self.show_library(window, cx),
+            Command::Settings => return self.toggle_settings(window, cx),
+            Command::LeftSide => return self.toggle_side(is_compact(window), cx),
+            Command::Search => {
+                let settings = self.settings;
+                self.show_sidebar(cx);
+                self.settings = settings;
+                return match (settings, self.writing()) {
+                    (Some(_), _) => {
+                        window.focus(&self.settings_search.focus_handle(cx), cx);
+                    }
+                    (None, Some(writing)) => {
+                        let outline = writing.outline.clone();
+                        outline.update(cx, |outline, cx| outline.focus_search(window, cx));
+                    }
+                    (None, None) => {
+                        // 本棚の検索欄は、右の面にある。
+                        if is_compact(window) {
+                            self.sidebar_open = Some(false);
+                        }
+                        self.library
+                            .update(cx, |library, cx| library.focus_search(window, cx));
+                    }
+                };
+            }
+            _ => {}
+        }
+        if !self.writing_shown() {
+            return;
+        }
+        let Some(writing) = self.writing() else {
+            return;
+        };
+        let (outline, desk) = (writing.outline.clone(), writing.desk.clone());
+        match command {
+            Command::RightSide => return self.set_right_open(!self.right_open, cx),
+            Command::AddChapter => {
+                self.show_sidebar(cx);
+                outline.update(cx, |outline, cx| outline.add_chapter(cx));
+                return;
+            }
+            Command::AddEpisode => outline.update(cx, |outline, cx| outline.add_here(cx)),
+            Command::NextEpisode => desk.update(cx, |desk, cx| desk.step(true, window, cx)),
+            Command::PreviousEpisode => desk.update(cx, |desk, cx| desk.step(false, window, cx)),
+            Command::CloseTab => desk.update(cx, |desk, cx| desk.close_shown(window, cx)),
+            Command::Split => desk.update(cx, |desk, cx| desk.split_shown(window, cx)),
+            Command::Turn => desk.update(cx, |desk, cx| desk.turn_shown(window, cx)),
+            _ => {}
+        }
+        self.reveal_desk(window, cx);
+    }
+
+    /// 執筆画面を出しているか。
+    fn writing_shown(&self) -> bool {
+        self.open.is_some() && self.settings.is_none()
+    }
+
     /// 右のサイドバーは、執筆画面にだけ出す。
     fn right_shown(&self) -> bool {
-        self.right_open && self.open.is_some()
+        self.right_open && self.writing_shown()
     }
 
     /// 許されることが変わったプラグインだけ、差し込むものを作り直す。
@@ -260,13 +407,15 @@ impl Shell {
         } else {
             self.enabled.remove(id);
         }
-        (self.save)(&self.enabled);
+        let ids: Vec<_> = self.enabled.iter().map(String::as_str).collect();
+        host::get(cx).save(ENABLED, &ids.join(","));
         self.refresh_plugins(window, cx);
         cx.notify();
     }
 
     pub fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.panel = (self.panel != Some(panel)).then_some(panel);
+        self.settings = None;
         cx.notify();
     }
 
@@ -285,7 +434,7 @@ impl Shell {
         self.sidebar_open.unwrap_or(!compact)
     }
 
-    /// 左上のボタン。設定も含めて、帯の右隣を閉じる。閉じていればサイドバーを開く。
+    /// 左上のボタン。ゴミ箱なども含めて、帯の右隣を閉じる。閉じていればサイドバーを開く。
     fn toggle_side(&mut self, compact: bool, cx: &mut Context<Self>) {
         self.sidebar_open = Some(!(self.panel.is_some() || self.sidebar_open(compact)));
         self.panel = None;
@@ -293,6 +442,7 @@ impl Shell {
     }
 
     fn show_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.settings = None;
         self.sidebar_open = Some(true);
         self.panel = None;
         cx.notify();
@@ -381,7 +531,7 @@ impl Shell {
             .collect()
     }
 
-    /// サイドバーや設定が執筆面を隠していれば、閉じる。
+    /// サイドバーが執筆面を隠していれば、閉じる。
     fn reveal_desk(&mut self, window: &Window, cx: &mut Context<Self>) {
         if is_compact(window) {
             self.sidebar_open = Some(false);
@@ -396,6 +546,7 @@ impl Shell {
     fn top_left(&self, compact: bool, open: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = cx.entity();
         let title = match self.open {
+            _ if self.settings.is_some() => "設定".into(),
             Some(work) => self.library.read(cx).name(work),
             None => "Fuminel".into(),
         };
@@ -472,7 +623,11 @@ impl Shell {
             .when(writing, |rail| {
                 rail.child(
                     rail_button("writing", IconName::BookOpen, "執筆")
-                        .selected(self.sidebar_open(compact) && self.panel.is_none())
+                        .selected(
+                            self.writing_shown()
+                                && self.sidebar_open(compact)
+                                && self.panel.is_none(),
+                        )
                         .on_click(move |_, _, cx| {
                             sidebar.update(cx, |shell, cx| shell.show_sidebar(cx))
                         }),
@@ -491,7 +646,7 @@ impl Shell {
             // 上は作品の中の切り替え、下は作品の外のもの。
             .child(
                 rail_button("library", IconName::Library, "本棚")
-                    .selected(!writing && self.panel.is_none())
+                    .selected(!writing && self.panel.is_none() && self.settings.is_none())
                     .on_click(move |_, window, cx| {
                         library.update(cx, |shell, cx| shell.show_library(window, cx))
                     }),
@@ -505,9 +660,9 @@ impl Shell {
             )
             .child(
                 rail_button("settings", IconName::Settings, "設定")
-                    .selected(self.panel == Some(Panel::Settings))
-                    .on_click(move |_, _, cx| {
-                        settings.update(cx, |shell, cx| shell.toggle_panel(Panel::Settings, cx))
+                    .selected(self.settings.is_some())
+                    .on_click(move |_, window, cx| {
+                        settings.update(cx, |shell, cx| shell.toggle_settings(window, cx))
                     }),
             )
     }
@@ -612,13 +767,15 @@ impl Render for Shell {
         let theme = cx.theme().clone();
         let compact = is_compact(window);
         let side = match self.panel {
-            Some(Panel::Settings) => Some(self.settings(cx).into_any_element()),
             Some(Panel::Trash) => Some(self.trash(cx).into_any_element()),
             Some(Panel::Plugin { plugin, item }) => self.plugin_panel(plugin, item),
-            None => self.sidebar_open(compact).then(|| match self.writing() {
-                Some(writing) => writing.outline.clone().into_any_element(),
-                None => library::side(&self.library, cx).into_any_element(),
-            }),
+            None => self
+                .sidebar_open(compact)
+                .then(|| match (self.settings, self.writing()) {
+                    (Some(section), _) => self.settings_side(section, cx).into_any_element(),
+                    (None, Some(writing)) => writing.outline.clone().into_any_element(),
+                    (None, None) => library::side(&self.library, cx).into_any_element(),
+                }),
         };
         let open = side.is_some();
         let covered = compact && open;
@@ -665,7 +822,7 @@ impl Render for Shell {
                             .child(side)
                     })),
             );
-        let writing = self.open.is_some();
+        let writing = self.writing_shown();
         let overlays: Vec<_> = self
             .entries
             .iter()
@@ -673,9 +830,10 @@ impl Render for Shell {
             .filter_map(|entry| entry.contributions.overlay.clone())
             .map(|overlay| div().absolute().inset_0().child(overlay))
             .collect();
-        let page = match self.writing() {
-            Some(writing) => writing.desk.clone().into_any_element(),
-            None => {
+        let page = match (self.settings, self.writing()) {
+            (Some(section), _) => self.settings_page(section, open, compact, window, cx),
+            (None, Some(writing)) => writing.desk.clone().into_any_element(),
+            (None, None) => {
                 let width = f32::from(window.viewport_size().width - left_width);
                 self.library.update(cx, |library, _| library.width = width);
                 self.library.clone().into_any_element()
@@ -691,6 +849,7 @@ impl Render for Shell {
                 work.child(self.right(compact, widths.right, cx))
             });
         let root = div()
+            .capture_key_down(cx.listener(Self::press))
             .on_action(cx.listener(|shell, _: &ShowDesk, window, cx| shell.reveal_desk(window, cx)))
             .relative()
             .size_full()
@@ -723,10 +882,17 @@ impl Render for Shell {
                         .child(self.status(cx).badge(cx)),
                 )
             })
-            // 狭い窓で目次や設定が執筆面を隠している間は、出さない。
+            // 狭い窓で目次が執筆面を隠している間は、出さない。
             .when(!covered, |root| root.children(overlays));
         egpui::focus::root(root, &self.focus, cx)
     }
+}
+
+/// 端末と設定に合わせて、明暗を決める。
+fn paint(window: &Window, cx: &mut App) {
+    let appearance = Display::get(cx).appearance(window.appearance());
+    cx.set_global(theme(appearance));
+    cx.refresh_windows();
 }
 
 /// 左の帯と、その上に置くボタン。
@@ -742,6 +908,26 @@ fn rail_button(
 
 pub(crate) fn is_compact(window: &Window) -> bool {
     window.viewport_size().width < px(COMPACT_WIDTH)
+}
+
+/// 本棚や設定を載せる、縁の付いた面。
+pub(crate) fn page_frame(compact: bool, theme: &Theme) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .border_l_1()
+        .border_color(theme.border)
+        .rounded(px(if compact { 0. } else { 8. }))
+        .bg(theme.bg)
+        .when(!compact, |page| {
+            page.mt(px(6.))
+                .mr(px(6.))
+                .border_t_1()
+                .border_r_1()
+                .border_b_1()
+        })
 }
 
 /// 帯の右隣に出す面。

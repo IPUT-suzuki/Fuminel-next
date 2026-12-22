@@ -16,6 +16,7 @@ use gpui::{
 
 use crate::{
     assets::{PANEL_RIGHT, TEXT_HORIZONTAL, TEXT_VERTICAL},
+    display::Display,
     editor::{Editor, Focused},
     look::tab_strip,
     outline::{Grabbed, Id, Outline, Selected, Sent},
@@ -207,9 +208,13 @@ impl Desk {
             right_open: false,
             _outline: events,
         };
+        let vertical = Display::get(cx).vertical && typeset::available(cx);
         desk.panes.push(match first {
-            Some(id) => Pane::new(desk.new_tab(id, false, window, cx), false),
-            None => Pane::default(),
+            Some(id) => Pane::new(desk.new_tab(id, vertical, window, cx), vertical),
+            None => Pane {
+                vertical,
+                ..Pane::default()
+            },
         });
         desk
     }
@@ -301,6 +306,61 @@ impl Desk {
         }
         self.write_shown(pane, window, cx);
         self.activate(pane, cx);
+    }
+
+    /// 最後に触った面の、いま出しているタブ。
+    fn shown_tab(&self) -> Option<(usize, usize)> {
+        let pane = &self.panes[self.active];
+        pane.page().map(|_| (self.active, pane.shown))
+    }
+
+    /// 目次の並びで、次か前の話を開く。
+    pub fn step(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<Id> = self
+            .outline
+            .read(cx)
+            .episodes()
+            .map(|episode| episode.0)
+            .collect();
+        let shown = self.panes[self.active].page().map(|page| {
+            let Page::Episode(editor) = page;
+            editor.read(cx).episode()
+        });
+        let at = ids.iter().position(|id| Some(*id) == shown);
+        let next = match (at, forward) {
+            (Some(at), true) => at + 1,
+            (Some(at), false) => at.wrapping_sub(1),
+            (None, _) => 0,
+        };
+        if let Some(id) = ids.get(next) {
+            self.open(*id, window, cx);
+            self.activate(self.active, cx);
+            self.write_shown(self.active, window, cx);
+        }
+    }
+
+    pub fn close_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((pane, tab)) = self.shown_tab() {
+            self.close_tab(pane, tab, cx);
+            self.write_shown(self.active, window, cx);
+        }
+    }
+
+    /// 出している話を、左右に並べて開く。もう分けていれば、何もしない。
+    pub fn split_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(shown) = self.shown_tab()
+            && self.panes.len() == 1
+            && !is_compact(window)
+        {
+            self.copy_tab(shown, window, cx);
+            self.write_shown(self.active, window, cx);
+        }
+    }
+
+    pub fn turn_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shown_tab().is_some() && typeset::available(cx) {
+            self.turn(self.active, window, cx);
+        }
     }
 
     /// つかめるタブ。狭い窓で隠れている面のタブは数えない。
