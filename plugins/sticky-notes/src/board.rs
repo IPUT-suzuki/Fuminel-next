@@ -3,33 +3,28 @@
 use std::collections::HashMap;
 
 use egpui::{
-    Icon, IconButton, IconName, TextInput, TextInputEvent,
-    motion::{Spring, Transition, animate, animate_from},
+    Icon, IconButton, IconName, StickyNote, StickyNotePile, StickyNotePileEdge,
+    StickyNoteSide as Side, StickyNoteTab, StickyNoteTone, TextInput, TextInputEvent,
 };
+use fuminel_plugin::Frame;
 use gpui::{
-    AnyElement, Bounds, Context, CursorStyle, Div, Entity, Hsla, MouseButton, MouseDownEvent,
+    AnyElement, App, Bounds, Context, CursorStyle, Entity, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, Subscription,
-    TouchDragEvent, TouchPhase, Window, canvas, div, point, prelude::*, px, rgb, size,
+    TouchDragEvent, TouchPhase, Window, canvas, div, point, prelude::*, px, size,
 };
 
 use crate::{
-    Note, Notes, PAPERS, Paper,
-    place::{
-        self, EAR, EAR_OPEN, LEAF, LEAF_STEP, NOTE, PILE_BOTTOM, Side, Stowed, inside, near_side,
-        pushed_out,
-    },
+    Note, Notes,
+    fit::fit,
+    place::{self, EAR, NOTE, Stowed, inside, near_side, pushed_out},
 };
 
 const HEADER: Pixels = px(32.);
+/// 紙の中の、文を書く所。縁の 1px ずつと余白を除く。
+const BODY: Size<Pixels> = size(px(182.), px(132.));
 const MARGIN: Pixels = px(24.);
 /// これより動いたら、押しただけではなく引っ張った。
 const THRESHOLD: f64 = 4.;
-
-/// 束と耳が飛び出す動き。少し行き過ぎてから戻る。
-const POP: Spring = Spring::new(420., 20., 0.7);
-/// 束が、ふだん・近づけたとき・指したときに、端から出ている幅。
-const LEAF_PEEK: Pixels = px(10.);
-const LEAF_OUT: Pixels = px(40.);
 
 struct Field {
     input: Entity<TextInput>,
@@ -43,8 +38,8 @@ enum Held {
     Note(usize),
     /// しまった付箋の耳。
     Ear(usize),
-    /// 束の1枚。離すまでは、まだ付箋ではない。
-    Leaf(&'static Paper),
+    /// 束の1枚と、引っ張らずに離したときに置く場所。離すまでは、まだ付箋ではない。
+    Leaf(StickyNoteTone, Point<Pixels>),
 }
 
 struct Drag {
@@ -56,21 +51,14 @@ struct Drag {
     moved: bool,
 }
 
-/// マウスが近づいているもの。
-#[derive(Clone, Copy, Default, PartialEq)]
-struct Hover {
-    pile: bool,
-    leaf: Option<usize>,
-    ear: Option<usize>,
-}
-
 pub struct Board {
     notes: Notes,
     editable: bool,
     fields: HashMap<usize, Field>,
     area: Bounds<Pixels>,
     drag: Option<Drag>,
-    hover: Hover,
+    /// マウスが近づいている耳。
+    hover: Option<usize>,
 }
 
 impl Board {
@@ -81,7 +69,7 @@ impl Board {
             fields: HashMap::new(),
             area: Bounds::default(),
             drag: None,
-            hover: Hover::default(),
+            hover: None,
         };
         if editable {
             let ids: Vec<usize> = board.notes.borrow().iter().map(|note| note.id).collect();
@@ -92,13 +80,6 @@ impl Board {
         board
     }
 
-    /// 左の帯のボタンから足す。
-    pub fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let step = self.step();
-        let position = point(MARGIN + step, MARGIN + step);
-        self.insert(&PAPERS[0], position, None, window, cx);
-    }
-
     /// 前の付箋に重なりきらないよう、少しずつずらす幅。
     fn step(&self) -> Pixels {
         MARGIN * (self.notes.borrow().len() % 8) as f32
@@ -107,7 +88,7 @@ impl Board {
     /// 1枚足して、しまっていなければすぐ書けるようにする。
     fn insert(
         &mut self,
-        paper: &'static Paper,
+        tone: StickyNoteTone,
         position: Point<Pixels>,
         stowed: Option<Stowed>,
         window: &mut Window,
@@ -118,10 +99,11 @@ impl Board {
             let id = notes.iter().map(|note| note.id + 1).max().unwrap_or(0);
             notes.push(Note {
                 id,
-                paper,
+                tone,
                 text: "".into(),
                 position,
                 stowed,
+                trashed: false,
             });
             id
         };
@@ -146,13 +128,11 @@ impl Board {
                 .multiline(true)
                 .default_value(text)
                 .placeholder("覚え書き")
-                .text_size(px(14.))
-                .line_height(px(22.))
-                .max_height(NOTE.height - HEADER - px(12.))
-                .text_color(ink())
-                .cursor_color(ink())
-                .placeholder_color(ink().opacity(0.6))
-                .selection_color(ink().opacity(0.2))
+                .max_height(BODY.height)
+                .text_color(StickyNoteTone::ink())
+                .cursor_color(StickyNoteTone::ink())
+                .placeholder_color(StickyNoteTone::ink().opacity(0.6))
+                .selection_color(StickyNoteTone::ink().opacity(0.2))
         });
         let change = cx.subscribe(&input, move |board, input, event, cx| {
             if matches!(event, TextInputEvent::Change) {
@@ -160,6 +140,8 @@ impl Board {
                 if let Some(note) = board.notes.borrow_mut().iter_mut().find(|n| n.id == id) {
                     note.text = text.into();
                 }
+                // 文の長さで、文字の大きさが変わる。
+                cx.notify();
             }
         });
         self.fields.insert(
@@ -171,10 +153,34 @@ impl Board {
         );
     }
 
-    fn remove(&mut self, id: usize, cx: &mut Context<Self>) {
-        self.notes.borrow_mut().retain(|note| note.id != id);
-        self.fields.remove(&id);
-        cx.notify();
+    pub fn notes(&self) -> &Notes {
+        &self.notes
+    }
+
+    pub fn editable(&self) -> bool {
+        self.editable
+    }
+
+    /// ゴミ箱に入れる。
+    fn throw(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(id, |note| note.trashed = true);
+        self.leave_field(id, window, cx);
+        self.raise(id, cx);
+    }
+
+    /// ゴミ箱から、入れる前の場所に戻す。
+    pub fn restore(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.edit(id, |note| note.trashed = false);
+        self.raise(id, cx);
+    }
+
+    /// 欄が画面から消えるので、焦点を残さない。
+    fn leave_field(&self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.fields.get(&id)
+            && field.input.read(cx).is_focused(window)
+        {
+            egpui::focus::leave(window, cx);
+        }
     }
 
     /// 押した付箋を手前に出す。
@@ -189,29 +195,39 @@ impl Board {
         }
     }
 
-    /// しまった付箋を、しまう前の場所に戻す。
-    fn unstow(&mut self, id: usize, cx: &mut Context<Self>) {
+    /// 手前に出す。しまってあれば、しまう前の場所に戻す。
+    pub fn unstow(&mut self, id: usize, cx: &mut Context<Self>) {
         self.edit(id, |note| note.stowed = None);
         self.raise(id, cx);
     }
 
     fn stow(&mut self, id: usize, stowed: Stowed, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(id, |note| note.stowed = Some(stowed));
-        // 欄が画面から消えるので、焦点を残さない。
-        if let Some(field) = self.fields.get(&id)
-            && field.input.read(cx).is_focused(window)
-        {
-            egpui::focus::leave(window, cx);
-        }
+        self.leave_field(id, window, cx);
         cx.notify();
     }
 
-    fn leaves(&self) -> usize {
-        if self.editable { PAPERS.len() } else { 0 }
+    /// 貼ってある付箋か、しまった付箋を動かしているか。その間は、束と耳を動かさない。
+    pub fn carrying(&self) -> bool {
+        self.drag
+            .as_ref()
+            .is_some_and(|drag| !matches!(drag.held, Held::Leaf(..)))
     }
 
-    fn ears(&self) -> Vec<(usize, Stowed)> {
-        place::ears(&self.notes.borrow(), self.leaves(), self.area.size)
+    fn ears(&self, cx: &App) -> Vec<(usize, Stowed)> {
+        let frame = cx.global::<Frame>();
+        place::ears(
+            &self.notes.borrow(),
+            self.editable,
+            &frame.left_edge,
+            &frame.right_edge,
+        )
+    }
+
+    /// 付箋を貼れる所。左の帯のほかは、どこにでも貼れる。
+    fn room(&self, cx: &App) -> Bounds<Pixels> {
+        let left = cx.global::<Frame>().rail_width;
+        Bounds::from_corners(point(left, px(0.)), self.area.bottom_right())
     }
 
     /// `position` は窓の左上から、`grip` は付箋の左上から。
@@ -222,11 +238,10 @@ impl Board {
         grip: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let start = position - self.area.origin;
         self.drag = Some(Drag {
             held,
-            start,
-            pointer: start,
+            start: position,
+            pointer: position,
             grip,
             moved: false,
         });
@@ -236,10 +251,39 @@ impl Board {
         cx.notify();
     }
 
+    fn grab_leaf(&mut self, tone: StickyNoteTone, position: Point<Pixels>, cx: &mut Context<Self>) {
+        // 引っ張らなければ、束の左上に置く。
+        let gap = StickyNotePile::REACH.full + MARGIN + self.step();
+        let room = self.room(cx);
+        let corner = point(
+            room.right() - NOTE.width - gap,
+            cx.global::<Frame>().right_edge.end - NOTE.height - gap,
+        );
+        self.grab_paper(tone, position, inside(corner, NOTE, room), cx);
+    }
+
+    /// 一覧の束の1枚をつかむ。引っ張らなければ、`beside` の隣に置く。
+    pub fn grab_beside(
+        &mut self,
+        tone: StickyNoteTone,
+        position: Point<Pixels>,
+        beside: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let gap = MARGIN + self.step();
+        self.grab_paper(tone, position, beside + point(gap, gap), cx);
+    }
+
     /// 束から引き出す付箋は、帯の左寄りをつかむ。
-    fn grab_leaf(&mut self, leaf: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+    fn grab_paper(
+        &mut self,
+        tone: StickyNoteTone,
+        position: Point<Pixels>,
+        corner: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let grip = point(px(40.), HEADER / 2.);
-        self.grab(Held::Leaf(&PAPERS[leaf]), position, grip, cx);
+        self.grab(Held::Leaf(tone, corner), position, grip, cx);
     }
 
     fn grab_ear(&mut self, id: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
@@ -255,7 +299,7 @@ impl Board {
     fn scale(drag: &Drag) -> f32 {
         match drag.held {
             Held::Note(_) => 1.,
-            Held::Ear(_) | Held::Leaf(_) => {
+            Held::Ear(_) | Held::Leaf(..) => {
                 (0.5 + (drag.pointer.x - drag.start.x).abs() / px(240.)).min(1.)
             }
         }
@@ -265,7 +309,7 @@ impl Board {
     fn held_corner(&self, drag: &Drag, scale: f32) -> Point<Pixels> {
         let corner = drag.pointer - drag.grip * scale;
         let size = size(NOTE.width * scale, NOTE.height * scale);
-        point(corner.x, inside(corner, size, self.area.size).y)
+        point(corner.x, inside(corner, size, self.area).y)
     }
 
     /// いま離すとしまう側。
@@ -273,15 +317,14 @@ impl Board {
         near_side(drag.pointer.x, self.area.size).or_else(|| match drag.held {
             Held::Note(_) => pushed_out(drag.pointer.x - drag.grip.x, self.area.size),
             // 端から引き出す途中では、まだ端の外に出ている。
-            Held::Ear(_) | Held::Leaf(_) => None,
+            Held::Ear(_) | Held::Leaf(..) => None,
         })
     }
 
     fn drag_to(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let pointer = position - self.area.origin;
         let Some(drag) = &mut self.drag else { return };
-        drag.pointer = pointer;
-        drag.moved |= (pointer - drag.start).magnitude() > THRESHOLD;
+        drag.pointer = position;
+        drag.moved |= (position - drag.start).magnitude() > THRESHOLD;
         cx.notify();
     }
 
@@ -293,22 +336,15 @@ impl Board {
             match drag.held {
                 Held::Note(_) => {}
                 Held::Ear(id) => self.unstow(id, cx),
-                Held::Leaf(paper) => {
-                    // 束の左上に置く。
-                    let gap = LEAF.width + MARGIN + self.step();
-                    let corner = point(
-                        self.area.size.width - NOTE.width - gap,
-                        self.area.size.height - NOTE.height - gap,
-                    );
-                    let position = inside(corner, NOTE, self.area.size);
-                    self.insert(paper, position, None, window, cx);
+                Held::Leaf(tone, corner) => {
+                    self.insert(tone, corner, None, window, cx);
                 }
             }
             return;
         }
-        let position = inside(drag.pointer - drag.grip, NOTE, self.area.size);
+        let position = inside(drag.pointer - drag.grip, NOTE, self.room(cx));
         let order = self
-            .ears()
+            .ears(cx)
             .iter()
             .map(|(_, ear)| ear.order + 1)
             .max()
@@ -321,12 +357,12 @@ impl Board {
         match (drag.held, stowed) {
             // 右の端は束のある所なので、戻したとみなして貼らない。
             (
-                Held::Leaf(_),
+                Held::Leaf(..),
                 Some(Stowed {
                     side: Side::Right, ..
                 }),
             ) => {}
-            (Held::Leaf(paper), stowed) => self.insert(paper, position, stowed, window, cx),
+            (Held::Leaf(tone, _), stowed) => self.insert(tone, position, stowed, window, cx),
             (Held::Note(id) | Held::Ear(id), Some(stowed)) => self.stow(id, stowed, window, cx),
             (Held::Note(id) | Held::Ear(id), None) => {
                 self.edit(id, |note| {
@@ -344,32 +380,27 @@ impl Board {
         cx.notify();
     }
 
-    /// 指で押した所が束・耳・付箋の上の帯なら、つかむ。gpui は指の動きをマウスの動きとして送らない。
+    /// 指で押した所が耳か付箋の上の帯なら、つかむ。gpui は指の動きをマウスの動きとして送らない。
     /// つかんだときだけ `true` を返す。それ以外は、押す・送る操作のままにする。
     fn grab_by_touch(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        /// 束と耳は細いので、指では端からこの幅までで受ける。
+        /// 耳は細いので、指では端からこの幅までで受ける。
         const REACH: Pixels = px(28.);
         if !self.editable {
             return false;
         }
-        let at = position - self.area.origin;
-        if !Bounds::new(Point::default(), self.area.size).contains(&at) {
+        if !self.area.contains(&position) {
             return false;
         }
-        if at.x >= self.area.size.width - REACH
-            && let Some(leaf) = self.leaf_at(at.y)
-        {
-            self.grab_leaf(leaf, position, cx);
-            return true;
-        }
-        if let Some(id) = self.ear_at(at, |_| REACH) {
+        if let Some(id) = self.ear_at(position, |_| REACH, cx) {
             self.grab_ear(id, position, cx);
             return true;
         }
         let touched = self.notes.borrow().iter().rev().find_map(|note| {
-            let corner = inside(note.position, NOTE, self.area.size);
-            (note.stowed.is_none() && Bounds::new(corner, NOTE).contains(&at))
-                .then_some((note.id, at - corner))
+            let corner = inside(note.position, NOTE, self.room(cx));
+            (note.stowed.is_none()
+                && !note.trashed
+                && Bounds::new(corner, NOTE).contains(&position))
+            .then_some((note.id, position - corner))
         });
         let Some((id, grip)) = touched else {
             return false;
@@ -382,17 +413,14 @@ impl Board {
         true
     }
 
-    /// その高さにある、束の1枚。
-    fn leaf_at(&self, y: Pixels) -> Option<usize> {
-        let leaves = self.leaves();
-        let (top, height) = place::pile(leaves, self.area.size);
-        (leaves > 0 && y >= top && y < top + height)
-            .then(|| (((y - top) / LEAF_STEP) as usize).min(leaves - 1))
-    }
-
     /// その位置にある耳。`width` は、付箋の id から耳の幅を返す。
-    fn ear_at(&self, at: Point<Pixels>, width: impl Fn(usize) -> Pixels) -> Option<usize> {
-        self.ears().into_iter().find_map(|(id, ear)| {
+    fn ear_at(
+        &self,
+        at: Point<Pixels>,
+        width: impl Fn(usize) -> Pixels,
+        cx: &App,
+    ) -> Option<usize> {
+        self.ears(cx).into_iter().find_map(|(id, ear)| {
             let from_edge = match ear.side {
                 Side::Left => at.x,
                 Side::Right => self.area.size.width - at.x,
@@ -407,155 +435,50 @@ impl Board {
 
     /// マウスが動いた。窓の外に出たら `None`。
     fn hover_to(&mut self, position: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        // 貼ってある付箋を動かしている間は、束と耳を動かさない。
-        let busy = self
-            .drag
-            .as_ref()
-            .is_some_and(|drag| !matches!(drag.held, Held::Leaf(_)));
-        let next = match position {
-            Some(position) if !busy => self.hover_at(position - self.area.origin),
-            _ => Hover::default(),
-        };
+        let next = position.filter(|_| !self.carrying()).and_then(|at| {
+            let width = |id| {
+                if self.hover == Some(id) {
+                    StickyNoteTab::OPEN_WIDTH
+                } else {
+                    EAR.width
+                }
+            };
+            self.ear_at(at, width, cx)
+        });
         if next != self.hover {
             self.hover = next;
             cx.notify();
         }
     }
 
-    fn hover_at(&self, at: Point<Pixels>) -> Hover {
-        let from_right = self.area.size.width - at.x;
-        let (top, height) = place::pile(self.leaves(), self.area.size);
-        // 出たあとは広めに取り、境目で出たり入ったりしないようにする。
-        let (reach, margin) = if self.hover.pile {
-            (px(96.), px(32.))
-        } else {
-            (px(64.), px(16.))
-        };
-        let pile = self.leaves() > 0
-            && from_right >= px(0.)
-            && from_right < reach
-            && at.y >= top - margin
-            && at.y < top + height + margin;
-        Hover {
-            pile,
-            leaf: (pile && from_right < LEAF.width)
-                .then(|| self.leaf_at(at.y))
-                .flatten(),
-            ear: self.ear_at(at, |id| {
-                if self.hover.ear == Some(id) {
-                    EAR_OPEN
-                } else {
-                    EAR.width
-                }
-            }),
-        }
-    }
-
     /// 右の端の下から顔を出す、色ごとの束。
-    fn pile(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        /// 行き過ぎて戻る動きでも端とのすき間が見えないように、画面の外に足す幅。
-        const HIDDEN: Pixels = px(16.);
-        (0..self.leaves())
-            .map(|leaf| {
-                let paper = &PAPERS[leaf];
-                let hovered = self.hover.leaf == Some(leaf);
-                let out = if hovered {
-                    LEAF.width
-                } else if self.hover.pile {
-                    LEAF_OUT
-                } else {
-                    LEAF_PEEK
-                };
-                // 上から順に飛び出す。
-                let delay = if hovered { 0. } else { leaf as f32 * 0.025 };
-                let out = animate(
-                    window,
-                    cx,
-                    ("leaf-out", leaf),
-                    out.into(),
-                    Transition::from(POP).delay(delay),
-                );
-                let above = (self.leaves() - 1 - leaf) as f32;
-                div()
-                    .id(("leaf", leaf))
-                    .absolute()
-                    .right(px(out) - LEAF.width - HIDDEN)
-                    .bottom(PILE_BOTTOM + LEAF_STEP * above)
-                    .w(LEAF.width + HIDDEN)
-                    .h(LEAF.height)
-                    .occlude()
-                    .rounded(px(6.))
-                    .bg(rgb(paper.face))
-                    .border_1()
-                    .border_color(rgb(paper.line))
-                    .shadow_sm()
-                    .cursor_grab()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |board, event: &MouseDownEvent, _, cx| {
-                            board.grab_leaf(leaf, event.position, cx);
-                        }),
-                    )
-                    .into_any_element()
+    fn pile(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (top, _) = place::pile(cx.global::<Frame>().right_edge.end);
+        let board = cx.entity();
+        StickyNotePile::new("pile", StickyNotePileEdge::Right)
+            .still(self.carrying())
+            .on_press(move |&leaf, position, _, cx| {
+                board.update(cx, |board, cx| {
+                    board.grab_leaf(StickyNoteTone::ALL[leaf], position, cx)
+                })
             })
-            .collect()
+            .absolute()
+            .right_0()
+            .top(top)
+            .into_any_element()
     }
 
     /// しまった付箋の耳。近づけると伸びて、1行目が見える。
-    fn ear(
-        &self,
-        note: &Note,
-        ear: Stowed,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn ear(&self, note: &Note, ear: Stowed, cx: &mut Context<Self>) -> AnyElement {
         let id = note.id;
-        let open = self.hover.ear == Some(id);
-        // しまった直後は、伸びた形から縮んで端に収まる。
-        let width = animate_from(
-            window,
-            cx,
-            ("ear-width", id),
-            EAR_OPEN.into(),
-            if open { EAR_OPEN } else { EAR.width }.into(),
-            POP,
-        );
-        let shown = (px(width) - EAR.width) / (EAR_OPEN - EAR.width);
-        div()
-            .id(("ear", id))
+        let label = title(&note.text);
+        StickyNoteTab::new(("ear", id), note.tone, ear.side, label)
+            .open(self.hover == Some(id))
+            .on_press(cx.listener(move |board, position: &Point<Pixels>, _, cx| {
+                board.grab_ear(id, *position, cx);
+            }))
             .absolute()
             .top(ear.y)
-            .map(|tab| match ear.side {
-                Side::Left => tab.left_0().rounded_r(px(6.)).border_l_0(),
-                Side::Right => tab.right_0().rounded_l(px(6.)).border_r_0(),
-            })
-            .w(px(width))
-            .h(EAR.height)
-            .occlude()
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .px(px(10.))
-            .bg(rgb(note.paper.face))
-            .border_1()
-            .border_color(rgb(note.paper.line))
-            .shadow_sm()
-            .text_color(ink())
-            .text_size(px(12.))
-            .cursor_grab()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |board, event: &MouseDownEvent, _, cx| {
-                    board.grab_ear(id, event.position, cx);
-                }),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .opacity(shown.clamp(0., 1.))
-                    .child(title(&note.text)),
-            )
             .into_any_element()
     }
 
@@ -569,10 +492,11 @@ impl Board {
     }
 
     /// 束や耳から引き出している途中の付箋。
-    fn pulled(&self, drag: &Drag, paper: &Paper, title: SharedString) -> AnyElement {
+    fn pulled(&self, drag: &Drag, tone: StickyNoteTone, title: SharedString) -> AnyElement {
         let scale = Self::scale(drag);
         let corner = self.held_corner(drag, scale);
-        sheet(paper, corner, size(NOTE.width * scale, NOTE.height * scale))
+        let size = size(NOTE.width * scale, NOTE.height * scale);
+        lay(StickyNote::new("pulled", tone), corner, size)
             .cursor(CursorStyle::ClosedHand)
             .map(|sheet| self.lift(sheet, drag))
             .child(
@@ -587,11 +511,17 @@ impl Board {
             .into_any_element()
     }
 
-    fn note(&self, note: &Note, drag: Option<&Drag>, cx: &mut Context<Self>) -> AnyElement {
+    fn note(
+        &self,
+        note: &Note,
+        drag: Option<&Drag>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = note.id;
         let position = match drag {
             Some(drag) => self.held_corner(drag, 1.),
-            None => inside(note.position, NOTE, self.area.size),
+            None => inside(note.position, NOTE, self.room(cx)),
         };
         let header = div()
             .id("header")
@@ -607,7 +537,7 @@ impl Board {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |board, event: &MouseDownEvent, _, cx| {
-                            let grip = event.position - board.area.origin - position;
+                            let grip = event.position - position;
                             board.grab(Held::Note(id), event.position, grip, cx);
                         }),
                     )
@@ -615,11 +545,11 @@ impl Board {
                         div()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                IconButton::new("remove", Icon::new(IconName::X), "付箋を消す")
-                                    .color(ink())
-                                    .on_click(
-                                        cx.listener(move |board, _, _, cx| board.remove(id, cx)),
-                                    ),
+                                IconButton::new("remove", Icon::new(IconName::X), "ゴミ箱に入れる")
+                                    .color(StickyNoteTone::ink())
+                                    .on_click(cx.listener(move |board, _, window, cx| {
+                                        board.throw(id, window, cx)
+                                    })),
                             ),
                     )
             });
@@ -627,8 +557,8 @@ impl Board {
             Some(field) => field.input.clone().into_any_element(),
             None => note.text.clone().into_any_element(),
         };
-        sheet(note.paper, position, NOTE)
-            .id(("note", id))
+        let (font_size, line_height) = fit(&note.text, BODY, window);
+        lay(StickyNote::new(("note", id), note.tone), position, NOTE)
             .map(|sheet| match drag {
                 Some(drag) => self.lift(sheet, drag),
                 None => sheet.shadow_md(),
@@ -641,7 +571,9 @@ impl Board {
                     .flex_1()
                     .min_h_0()
                     .px(px(12.))
-                    .pb(px(12.))
+                    .pb(px(10.))
+                    .text_size(font_size)
+                    .line_height(line_height)
                     .overflow_y_scroll()
                     .child(body),
             )
@@ -656,28 +588,30 @@ impl Render for Board {
         let drag = self.drag.as_ref().filter(|drag| drag.moved);
         let held = drag.and_then(|drag| match drag.held {
             Held::Note(id) | Held::Ear(id) => Some(id),
-            Held::Leaf(_) => None,
+            Held::Leaf(..) => None,
         });
         let find = |id: usize| notes.iter().find(|note| note.id == id);
         // 奥から、付箋、耳、束、つかんでいる付箋の順に重ねる。
         let mut layers: Vec<AnyElement> = notes
             .iter()
-            .filter(|note| note.stowed.is_none() && held != Some(note.id))
-            .map(|note| self.note(note, None, cx))
+            .filter(|note| note.stowed.is_none() && !note.trashed && held != Some(note.id))
+            .map(|note| self.note(note, None, window, cx))
             .collect();
-        for (id, ear) in self.ears() {
+        for (id, ear) in self.ears(cx) {
             if let Some(note) = find(id).filter(|_| held != Some(id)) {
-                layers.push(self.ear(note, ear, window, cx));
+                layers.push(self.ear(note, ear, cx));
             }
         }
-        layers.extend(self.pile(window, cx));
+        if self.editable {
+            layers.push(self.pile(cx));
+        }
         if let Some(drag) = drag {
             layers.extend(match drag.held {
-                Held::Note(id) => find(id).map(|note| self.note(note, Some(drag), cx)),
+                Held::Note(id) => find(id).map(|note| self.note(note, Some(drag), window, cx)),
                 Held::Ear(id) => {
-                    find(id).map(|note| self.pulled(drag, note.paper, title(&note.text)))
+                    find(id).map(|note| self.pulled(drag, note.tone, title(&note.text)))
                 }
-                Held::Leaf(paper) => Some(self.pulled(drag, paper, "".into())),
+                Held::Leaf(tone, _) => Some(self.pulled(drag, tone, "".into())),
             });
         }
         let board = cx.entity();
@@ -699,19 +633,14 @@ impl Render for Board {
             move |_, _, window, _| {
                 let touched = board.clone();
                 window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
-                    if !phase.capture() {
-                        return;
+                    // 束が先に受け取っていれば、つかまない。
+                    if phase.capture()
+                        && event.phase == TouchPhase::Started
+                        && !window.default_prevented()
+                        && touched.update(cx, |board, cx| board.grab_by_touch(event.position, cx))
+                    {
+                        window.prevent_default();
                     }
-                    touched.update(cx, |board, cx| match event.phase {
-                        TouchPhase::Started => {
-                            if board.grab_by_touch(event.position, cx) {
-                                window.prevent_default();
-                            }
-                        }
-                        TouchPhase::Moved => board.drag_to(event.position, cx),
-                        TouchPhase::Ended => board.release(window, cx),
-                        TouchPhase::Cancelled => board.cancel(cx),
-                    });
                 });
                 let left = board.clone();
                 window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
@@ -720,61 +649,72 @@ impl Render for Board {
                     }
                 });
                 let moved = board.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                     if phase.capture() {
-                        moved.update(cx, |board, cx| {
-                            board.hover_to(Some(event.position), cx);
-                            // 窓の外で離すと、離した知らせが届かないことがある。
-                            if event.pressed_button == Some(MouseButton::Left) {
-                                board.drag_to(event.position, cx);
-                            } else {
-                                board.release(window, cx);
-                            }
-                        });
+                        moved.update(cx, |board, cx| board.hover_to(Some(event.position), cx));
                     }
                 });
-                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
-                    if phase.capture() {
-                        board.update(cx, |board, cx| board.release(window, cx));
-                    }
-                });
+                follow(board, window);
             },
         )
         .absolute()
         .size_full();
-        div().relative().size_full().child(watch).children(layers)
+        div().relative().size_full().children(layers).child(watch)
     }
 }
 
-/// 付箋の紙。
-fn sheet(paper: &Paper, position: Point<Pixels>, size: Size<Pixels>) -> Div {
-    div()
+/// つかんでいるものを、指とマウスの動きに合わせる。描くときに呼ぶ。
+pub fn follow(board: Entity<Board>, window: &mut Window) {
+    let touched = board.clone();
+    window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+        if !phase.capture() {
+            return;
+        }
+        touched.update(cx, |board, cx| match event.phase {
+            TouchPhase::Started => {}
+            TouchPhase::Moved => board.drag_to(event.position, cx),
+            TouchPhase::Ended => board.release(window, cx),
+            TouchPhase::Cancelled => board.cancel(cx),
+        });
+    });
+    let moved = board.clone();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+        if !phase.capture() {
+            return;
+        }
+        moved.update(cx, |board, cx| {
+            // 窓の外で離すと、離した知らせが届かないことがある。
+            if event.pressed_button == Some(MouseButton::Left) {
+                board.drag_to(event.position, cx);
+            } else {
+                board.release(window, cx);
+            }
+        });
+    });
+    window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+        if phase.capture() {
+            board.update(cx, |board, cx| board.release(window, cx));
+        }
+    });
+}
+
+/// 紙を、この場所と大きさで置く。
+fn lay(sheet: StickyNote, position: Point<Pixels>, size: Size<Pixels>) -> StickyNote {
+    sheet
         .absolute()
         .left(position.x)
         .top(position.y)
         .w(size.width)
         .h(size.height)
         .occlude()
-        .flex()
-        .flex_col()
-        .rounded(px(8.))
-        .bg(rgb(paper.face))
-        .border_1()
-        .border_color(rgb(paper.line))
-        .text_color(ink())
         .text_size(px(14.))
         .line_height(px(22.))
 }
 
 /// 耳に出す名前。1行目を使う。
-fn title(text: &str) -> SharedString {
+pub fn title(text: &str) -> SharedString {
     match text.lines().next().map(str::trim) {
         Some(line) if !line.is_empty() => line.to_owned().into(),
         _ => "（空の付箋）".into(),
     }
-}
-
-/// 紙が明るい色なので、画面の明暗によらず濃い色で書く。
-fn ink() -> Hsla {
-    rgb(0x3b3212).into()
 }

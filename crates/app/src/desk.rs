@@ -5,13 +5,13 @@
 //! 目次の話も、同じように引いて置ける。
 
 use egpui::{
-    ActiveTheme, Icon, IconButton, IconName, TabStrip, TabStripHandle, TabStripItem, Theme,
-    TooltipSide,
+    ActiveTheme, DragChip, DropHighlight, Icon, IconButton, IconName, PanelEmpty, ResizeHandle,
+    TabStrip, TabStripHandle, TabStripItem, TooltipSide,
 };
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, LongPressEvent, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Subscription, TouchDragEvent,
-    TouchPhase, Window, canvas, div, prelude::*, px, relative,
+    AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, HitboxBehavior,
+    LongPressEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
+    Subscription, TouchPhase, Window, canvas, div, prelude::*, px, relative,
 };
 
 use crate::{
@@ -25,9 +25,6 @@ use crate::{
 
 /// 境目を動かして狭くできる幅。
 const MIN_WIDTH: Pixels = px(200.);
-/// 境目をつかめる幅の半分。
-const GRIP: Pixels = px(4.);
-const TOUCH_GRIP: Pixels = px(14.);
 /// これより動いたら、タブを押しただけではなく引いた。
 const THRESHOLD: f64 = 6.;
 
@@ -146,7 +143,6 @@ pub(crate) struct Desk {
     drag: Option<Drag>,
     /// 左の面の幅の割合。
     ratio: f32,
-    resizing: bool,
     area: Bounds<Pixels>,
     /// 右のサイドバーが開いていれば、開くボタンを出さない。
     right_open: bool,
@@ -179,7 +175,6 @@ impl Desk {
             active: 0,
             drag: None,
             ratio: 0.5,
-            resizing: false,
             area: Bounds::default(),
             right_open: false,
             _outline: events,
@@ -422,12 +417,6 @@ impl Desk {
         cx.notify();
     }
 
-    fn end_resize(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.resizing) {
-            cx.notify();
-        }
-    }
-
     /// 面のタブの段。
     fn tabs(
         &self,
@@ -493,7 +482,6 @@ impl Desk {
 
     /// つかんで動かしているもの。
     fn lifted(&self, drag: &Drag, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
         let outline = self.outline.read(cx);
         let (icon, name) = match drag.held {
             Held::Tab { pane, tab } => {
@@ -503,30 +491,16 @@ impl Desk {
             Held::Episode(id) => (IconName::FileText, outline.name(id)),
         };
         let at = drag.pointer - self.area.origin;
-        div()
+        DragChip::new(name)
+            .icon(Icon::new(icon))
             .absolute()
             .left(at.x + px(10.))
             .top(at.y + px(TOP_HEIGHT) + px(10.))
-            .max_w(px(200.))
-            .h(px(30.))
-            .px(px(10.))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.bg)
-            .shadow_md()
-            .text_size(px(13.))
-            .child(Icon::new(icon).size(px(14.)).color(theme.text_secondary))
-            .child(div().min_w_0().truncate().child(name))
             .into_any_element()
     }
 
     /// 離すとタブが入る面を、タブの段も含めて薄く塗って示す。
-    fn landing(&self, drop: Drop, split: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let color = cx.theme().indicator_active;
+    fn landing(&self, drop: Drop, split: bool) -> Option<AnyElement> {
         let (left, width) = match drop {
             Drop::Split { left: true } => (0., 0.5),
             Drop::Split { left: false } => (0.5, 0.5),
@@ -537,52 +511,51 @@ impl Desk {
             Drop::Tab { .. } => (self.ratio, 1. - self.ratio),
         };
         Some(
-            div()
+            DropHighlight::new()
                 .absolute()
                 .top_0()
                 .bottom_0()
                 .left(relative(left))
                 .w(relative(width))
-                .rounded(px(8.))
-                .border_2()
-                .border_color(color.opacity(0.6))
-                .bg(color.opacity(0.1))
                 .into_any_element(),
         )
     }
 
-    /// 左右の面の境目。つかんでいる間は、速く動かしても外れないように全体で受ける。
-    fn grip(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .id("grip")
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .map(|grip| {
-                if self.resizing {
-                    grip.left_0().right_0()
-                } else {
-                    grip.left(relative(self.ratio)).ml(-GRIP).w(GRIP * 2.)
-                }
-            })
-            .occlude()
-            .cursor_col_resize()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|desk, _, _, cx| {
-                    desk.resizing = true;
-                    cx.notify();
-                }),
-            )
+    /// 左右の面の境目。
+    fn handle(&self, cx: &mut Context<Self>) -> ResizeHandle {
+        ResizeHandle::from_left("grip", relative(self.ratio))
+            .on_drag(cx.listener(|desk, x: &Pixels, _, cx| desk.resize_to(*x, cx)))
     }
 
-    /// 執筆面の大きさを測り、タブと境目を動かす知らせを受け取る。
-    fn watch(
-        &self,
-        split: bool,
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    /// 指では、長押ししてからタブをつかむ。すぐ動かすと、タブの段を送る。
+    fn grab_tab_by_touch(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let desk = cx.entity();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+                    // タブの上に付箋が重なっていれば、つかまない。
+                    if !phase.bubble()
+                        || event.phase != TouchPhase::Started
+                        || !hitbox.is_hovered(window)
+                    {
+                        return;
+                    }
+                    desk.update(cx, |desk, cx| {
+                        if let Some((pane, tab)) = desk.tab_at(event.start_position, compact) {
+                            desk.grab(Held::Tab { pane, tab }, event.position, true, cx);
+                            window.prevent_default();
+                        }
+                    });
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// 執筆面の大きさを測り、タブを動かす知らせを受け取る。
+    fn watch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let desk = cx.entity();
         canvas(
             {
@@ -590,19 +563,13 @@ impl Desk {
                 move |bounds, _, cx| desk.update(cx, |desk, _| desk.area = bounds)
             },
             move |_, _, window, _| {
-                // 指では、長押ししてからタブをつかむ。すぐ動かすと、タブの段を送る。
                 let pressed = desk.clone();
                 window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
                     if !phase.bubble() {
                         return;
                     }
                     pressed.update(cx, |desk, cx| match event.phase {
-                        TouchPhase::Started => {
-                            if let Some((pane, tab)) = desk.tab_at(event.start_position, compact) {
-                                desk.grab(Held::Tab { pane, tab }, event.position, true, cx);
-                                window.prevent_default();
-                            }
-                        }
+                        TouchPhase::Started => {}
                         TouchPhase::Moved => desk.drag_to(event.position, cx),
                         TouchPhase::Ended => desk.release(window, cx),
                         TouchPhase::Cancelled => {
@@ -611,43 +578,16 @@ impl Desk {
                         }
                     });
                 });
-                let touched = desk.clone();
-                window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
-                    // 上に重ねたプラグインの層が、先に受け取る。
-                    if !phase.bubble() {
-                        return;
-                    }
-                    touched.update(cx, |desk, cx| match event.phase {
-                        TouchPhase::Started => {
-                            let line = desk.area.left() + desk.area.size.width * desk.ratio;
-                            if split
-                                && !window.default_prevented()
-                                && desk.area.contains(&event.position)
-                                && (event.position.x - line).abs() < TOUCH_GRIP
-                            {
-                                desk.resizing = true;
-                                window.prevent_default();
-                            }
-                        }
-                        TouchPhase::Moved if desk.resizing => desk.resize_to(event.position.x, cx),
-                        TouchPhase::Moved => {}
-                        TouchPhase::Ended | TouchPhase::Cancelled => desk.end_resize(cx),
-                    });
-                });
                 let moved = desk.clone();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                    let holding = moved.read(cx).resizing || moved.read(cx).drag.is_some();
-                    if !phase.capture() || !holding {
+                    if !phase.capture() || moved.read(cx).drag.is_none() {
                         return;
                     }
                     moved.update(cx, |desk, cx| {
                         // 窓の外で離すと、離した知らせが届かないことがある。
                         if event.pressed_button != Some(MouseButton::Left) {
                             desk.drag = None;
-                            desk.resizing = false;
                             cx.notify();
-                        } else if desk.resizing {
-                            desk.resize_to(event.position.x, cx);
                         } else {
                             desk.drag_to(event.position, cx);
                         }
@@ -655,10 +595,7 @@ impl Desk {
                 });
                 window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
                     if phase.capture() {
-                        desk.update(cx, |desk, cx| {
-                            desk.end_resize(cx);
-                            desk.release(window, cx);
-                        });
+                        desk.update(cx, |desk, cx| desk.release(window, cx));
                     }
                 });
             },
@@ -702,7 +639,9 @@ impl Render for Desk {
                 let pane = &self.panes[index];
                 let page = match pane.page() {
                     Some(page) => page.view().into_any_element(),
-                    None => empty(&theme),
+                    None => {
+                        PanelEmpty::new("目次で話を選ぶと、ここに開きます。").into_any_element()
+                    }
                 };
                 column(index, page)
             })
@@ -724,8 +663,10 @@ impl Render for Desk {
                     .h(px(TOP_HEIGHT))
                     .flex()
                     .rounded_t(inner)
+                    .relative()
                     .bg(tab_strip(&theme))
-                    .children(tabs),
+                    .children(tabs)
+                    .child(self.grab_tab_by_touch(compact, cx)),
             )
             .child(
                 div()
@@ -737,24 +678,10 @@ impl Render for Desk {
                     .rounded_b(inner)
                     .bg(theme.bg)
                     .children(pages)
-                    .when(split, |body| body.child(self.grip(cx)))
-                    .child(self.watch(split, compact, cx)),
+                    .child(self.watch(cx))
+                    .when(split, |body| body.child(self.handle(cx))),
             )
-            .children(drop.and_then(|drop| self.landing(drop, split, cx)))
+            .children(drop.and_then(|drop| self.landing(drop, split)))
             .children(drag.map(|drag| self.lifted(drag, cx)))
     }
-}
-
-/// タブが1枚も無いとき。
-fn empty(theme: &Theme) -> AnyElement {
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .px(px(20.))
-        .text_size(px(13.))
-        .text_color(theme.text_secondary)
-        .child("目次で話を選ぶと、ここに開きます。")
-        .into_any_element()
 }

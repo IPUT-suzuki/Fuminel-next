@@ -3,10 +3,10 @@
 //! プラグインは公式だけで、アプリに同梱し、端末ごとにオン・オフする。
 //! プラグインはこの crate だけに依存し、ほかのプラグインには依存しない。
 
-use std::rc::Rc;
+use std::ops::Range;
 
 use egpui::IconName;
-use gpui::{AnyView, App, SharedString, Window};
+use gpui::{AnyView, App, Global, Pixels, SharedString, Window, actions};
 
 /// プラグインを使うのに要る料金プラン。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,20 +73,52 @@ pub trait Plugin {
 pub struct Contributions {
     /// 左の帯に並べるボタン。
     pub rail: Vec<RailItem>,
-    /// 作品の画面の上に重ねる層。何も無い所を押すと、下の画面に届くようにする。
+    /// 窓の全体に重ねる層。何も無い所を押すと、下の画面に届くようにする。
     pub overlay: Option<AnyView>,
+    /// ゴミ箱を開いたときに出す、捨てたものの一覧。
+    pub trash: Option<AnyView>,
 }
 
-/// ボタンを押したときの処理。
-pub type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
+/// 重ねる層の下にあるものの場所。窓の左上から測る。
+#[derive(Clone, Default)]
+pub struct Frame {
+    /// 左の帯の幅。設定などを開くボタンが並ぶので、隠したままにしない。
+    pub rail_width: Pixels,
+    /// 窓の左端と右端の、ボタンが無い高さ。
+    pub left_edge: Range<Pixels>,
+    pub right_edge: Range<Pixels>,
+}
 
-/// 左の帯のボタン。
+impl Global for Frame {}
+
+actions!(
+    fuminel,
+    [
+        /// 狭い窓で執筆面を隠している面を閉じて、重ねる層を見せる。
+        ShowDesk
+    ]
+);
+
+/// 左の帯のボタン。押すと、帯の右隣に面を開く。もう一度押すと閉じる。
 #[derive(Clone)]
 pub struct RailItem {
     /// プラグインの中で重ならない名前。
     pub id: &'static str,
-    /// 押すと何が起こるか。
+    /// 吹き出しに使う。
     pub label: SharedString,
     pub icon: IconName,
-    pub on_click: Handler,
+    pub panel: AnyView,
+}
+
+/// 検索で、大文字と小文字、英数字と記号の全角と半角を区別しない。
+pub fn fold(text: &str) -> String {
+    text.trim()
+        .chars()
+        .map(|c| match c {
+            '\u{3000}' => ' ',
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+            _ => c,
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
 }

@@ -9,6 +9,7 @@ mod look;
 mod outline;
 mod settings;
 mod shell;
+mod status;
 mod typeset;
 mod vertical;
 
@@ -18,6 +19,7 @@ use fuminel_plugin::Plugin;
 use gpui::{App, AppContext, Task, WindowOptions};
 
 use shell::Shell;
+use status::Online;
 
 pub use assets::Assets;
 
@@ -27,6 +29,11 @@ pub type EnabledPlugins = BTreeSet<String>;
 /// 同梱するプラグイン。足すときはここに並べる。
 fn plugins() -> Vec<Box<dyn Plugin>> {
     vec![Box::new(fuminel_sticky_notes::StickyNotes::default())]
+}
+
+/// ネットワークにつながっているかを伝える。伝えなければ、つながっているものとして扱う。
+pub fn set_online(online: bool, cx: &mut App) {
+    cx.set_global(Online(online));
 }
 
 /// 窓を開く。`save` は、オン・オフが変わるたびに呼ぶ。

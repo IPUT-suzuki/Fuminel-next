@@ -1,0 +1,73 @@
+# UI 部品の台帳
+
+画面のどこが fuminel-egpui の部品を使っているかの一覧。UI を足す・変える・消すときに、同じ変更の中で該当する行を直す。
+
+## 状態
+
+| 状態 | 意味 |
+|---|---|
+| 対応済み | egpui の部品を使っている |
+| 仮実装 | このリポジトリに手書きしていて、egpui の部品に置き換える予定。使う部品がまだ無ければ「未作成」と書く |
+| 対象外 | egpui に移さない。理由を書く |
+
+## 画面の枠（`crates/app`）
+
+| 場所 | コード | 状態 | egpui の部品・理由 |
+|---|---|---|---|
+| 左の帯と、その上のボタン | `shell.rs` `rail_button` | 対応済み | `IconButton` |
+| 右のサイドバーを開く・閉じるボタン | `shell.rs` `right`、`desk.rs` `tabs` | 対応済み | `IconButton` |
+| 右のサイドバーの空のときの文 | `shell.rs` `right` | 対応済み | `PanelNote` |
+| サイドバーの幅を変える境目 | `shell.rs` `handles` | 対応済み | `ResizeHandle` |
+| 保存状態の札と、鼓動する丸 | `status.rs` `badge` | 対応済み | `Badge`・`StatusDot` |
+| ゴミ箱の見出しと、空のときの文 | `shell.rs` `trash` | 対応済み | `PanelHeading`・`PanelNote` |
+| 設定のスイッチ | `settings.rs` `plugin_row` | 対応済み | `StretchSwitch` |
+| 設定のプラグインの行 | `settings.rs` `plugin_row` | 対応済み | `SettingRow` |
+| 設定の見出しと説明 | `settings.rs` `settings` | 対応済み | `PanelHeading`・`PanelNote` |
+| 帯・サイドバー・執筆面・下のバーの配置 | `shell.rs` `render`・`side_panel` | 対象外 | このアプリだけの配置 |
+
+## 目次（`crates/app/src/outline.rs`）
+
+| 場所 | コード | 状態 | egpui の部品・理由 |
+|---|---|---|---|
+| 検索欄 | `render` | 対応済み | `SearchField` |
+| 章と話の行、行のボタン | `chapter_row`・`episode_row` | 対応済み | `ListRow`・`IconButton` |
+| 名前を直す欄 | `label` | 対応済み | `InlineField`。中の入力は `TextInput` |
+| 「目次」の見出し | `render` | 対応済み | `PanelHeading` |
+| 当たりが無いとき・保存されないことの文 | `render` | 対応済み | `PanelNote` |
+
+## 執筆面（`crates/app`）
+
+| 場所 | コード | 状態 | egpui の部品・理由 |
+|---|---|---|---|
+| タブの段、置く所の線 | `desk.rs` `tabs` | 対応済み | `TabStrip` |
+| 縦書き・横書きの切り替えボタン | `desk.rs` `tabs` | 対応済み | `IconButton` |
+| つかんで動かしているタブの札 | `desk.rs` `lifted` | 対応済み | `DragChip` |
+| タブを離すと入る面の塗り | `desk.rs` `landing` | 対応済み | `DropHighlight` |
+| 左右の面の境目 | `desk.rs` `handle` | 対応済み | `ResizeHandle` |
+| タブが無いときの文 | `desk.rs` `render` | 対応済み | `PanelEmpty` |
+| 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
+| 縦書きの本文 | `vertical.rs` `VerticalText` | 対象外 | 非公開の fuminel-jlreq に依存する。スクロールバーは `Scrollbar` |
+
+## 付箋（`plugins/sticky-notes`）
+
+| 場所 | コード | 状態 | egpui の部品・理由 |
+|---|---|---|---|
+| 付箋の文を書く欄、ゴミ箱に入れるボタン | `board.rs` `add_field`・`note` | 対応済み | `TextInput`・`IconButton` |
+| 付箋の紙と5色 | `board.rs` `note`・`pulled`・`lay` | 対応済み | `StickyNote`・`StickyNoteTone` |
+| 画面の端にしまった付箋 | `board.rs` `ear` | 対応済み | `StickyNoteTab` |
+| 右下の束 | `board.rs` `pile` | 対応済み | `StickyNotePile` |
+| 文字を付箋に収める計算 | `fit.rs` `fit` | 対応済み | `fit_text` |
+| 付箋を貼る・動かす・しまう動き | `board.rs`、`place.rs` | 対象外 | 付箋の置き場所の決まりで、部品ではない |
+| 一覧の検索欄、一覧・グリッドのボタン | `shelf.rs` `render`・`layout_button` | 対応済み | `SearchField`・`IconButton` |
+| 検索欄の下の束 | `shelf.rs` `pile` | 対応済み | `StickyNotePile` |
+| 一覧の付箋 | `shelf.rs` `render` | 対応済み | `StickyNote` |
+| 一覧の空のときの文 | `shelf.rs` `render` | 対応済み | `PanelNote` |
+| ゴミ箱の行と、戻すボタン | `bin.rs` | 対応済み | `ListRow`・`IconButton` |
+| ゴミ箱の行の色見本 | `bin.rs` | 対応済み | `StickyNoteSwatch` |
+| ゴミ箱の空のときの文 | `bin.rs` | 対応済み | `PanelNote` |
+
+## Web 版の入口（`apps/web`）
+
+| 場所 | コード | 状態 | egpui の部品・理由 |
+|---|---|---|---|
+| 読み込み中と、起動に失敗したときの表示 | `www/` の HTML | 対象外 | gpui が動く前に出す |

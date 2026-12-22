@@ -12,7 +12,7 @@ fuminel-app = { path = "crates/app" }
 fuminel-plugin = { path = "crates/plugin" }
 fuminel-sticky-notes = { path = "plugins/sticky-notes" }
 
-egpui = { git = "https://github.com/IPUT-suzuki/fuminel-egpui", rev = "b4812406a75f13c680ede379f3eef6f3b4c3384e" }
+egpui = { git = "https://github.com/IPUT-suzuki/fuminel-egpui", rev = "8d5a29e438b770b1222000491ed8f8a996c4d5ef" }
 # 既定の dictionary は、日本語の折り返しに要らない数MB の辞書なので外す
 fuminel-jlreq = { package = "jlreq", git = "https://github.com/IPUT-suzuki/fuminel-jlreq", rev = "3b9d10d632ebc2d9fa92a69f06c146d0bfd54590", default-features = false }
 gpui = { version = "=0.3.0", default-features = false }

@@ -3,8 +3,10 @@
 //! 中身はまだ保存しない。原稿の保存を作るときに、原稿の側へ移す。
 
 use egpui::{
-    ActiveTheme, Icon, IconButton, IconName, ListRow, SearchField, TextInput, TextInputEvent,
+    ActiveTheme, Icon, IconButton, IconName, InlineField, ListRow, PanelHeading, PanelNote,
+    SearchField, TextInput, TextInputEvent,
 };
+use fuminel_plugin::fold;
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FontWeight, HitboxBehavior, LongPressEvent,
     MouseDownEvent, Pixels, Point, SharedString, Subscription, TouchPhase, Window, canvas, div,
@@ -47,19 +49,6 @@ fn name(title: &str, index: usize, unit: &str) -> SharedString {
     }
 }
 
-/// 検索で、大文字と小文字、英数字と記号の全角と半角を区別しない。
-fn fold(text: &str) -> String {
-    text.trim()
-        .chars()
-        .map(|c| match c {
-            '\u{3000}' => ' ',
-            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
-            _ => c,
-        })
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
 struct Rename {
     id: Id,
     input: Entity<TextInput>,
@@ -82,6 +71,8 @@ pub(crate) struct Outline {
     /// 執筆面にタブが無いときは `None`。
     selected: Option<Id>,
     next: Id,
+    /// 章と話に、保存していない変更が無い。保存する仕組みを作ったら、保存できたときに `true` に戻す。
+    saved: bool,
     search: Entity<TextInput>,
     rename: Option<Rename>,
     _search: Subscription,
@@ -118,6 +109,7 @@ impl Outline {
             }],
             selected: Some(1),
             next: 2,
+            saved: true,
             search,
             rename: None,
             _search: events,
@@ -154,6 +146,11 @@ impl Outline {
             .unwrap_or_default()
     }
 
+    /// 保存していない変更が無い。
+    pub fn saved(&self) -> bool {
+        self.saved
+    }
+
     pub fn write(&mut self, id: Id, text: SharedString, cx: &mut Context<Self>) {
         let episode = self
             .chapters
@@ -162,6 +159,7 @@ impl Outline {
             .find(|episode| episode.id == id);
         if let Some(episode) = episode {
             episode.text = text;
+            self.saved = false;
             cx.notify();
         }
     }
@@ -184,6 +182,7 @@ impl Outline {
             folded: false,
             episodes: Vec::new(),
         });
+        self.saved = false;
         self.clear_search(cx);
         cx.notify();
     }
@@ -197,6 +196,7 @@ impl Outline {
                 title: String::new(),
                 text: SharedString::default(),
             });
+            self.saved = false;
             self.clear_search(cx);
             self.select(id, cx);
         }
@@ -255,8 +255,11 @@ impl Outline {
                             return;
                         }
                         let title = input.read(cx).value().trim().to_owned();
-                        if let Some(old) = outline.title_mut(id) {
+                        if let Some(old) = outline.title_mut(id)
+                            && *old != title
+                        {
                             *old = title;
+                            outline.saved = false;
                         }
                         outline.end_rename(matches!(event, TextInputEvent::Enter), window, cx);
                     }
@@ -285,18 +288,9 @@ impl Outline {
     }
 
     /// 名前の欄。直している間は入力欄にする。
-    fn label(&self, id: Id, name: SharedString, cx: &Context<Self>) -> AnyElement {
+    fn label(&self, id: Id, name: SharedString) -> AnyElement {
         match &self.rename {
-            Some(rename) if rename.id == id => div()
-                .flex_1()
-                .min_w_0()
-                .px(px(4.))
-                .rounded(px(4.))
-                .border_1()
-                .border_color(cx.theme().indicator_active)
-                .bg(cx.theme().bg)
-                .child(rename.input.clone())
-                .into_any_element(),
+            Some(rename) if rename.id == id => InlineField::new(&rename.input).into_any_element(),
             _ => div()
                 .flex_1()
                 .min_w_0()
@@ -333,7 +327,7 @@ impl Outline {
             .font_weight(FontWeight::MEDIUM)
             .text_color(theme.text_primary)
             .child(Icon::new(arrow).size(px(14.)).color(theme.text_muted))
-            .child(self.label(id, name.clone(), cx))
+            .child(self.label(id, name.clone()))
             .when(!renaming, |row| {
                 row.on_click(cx.listener(move |outline, _, _, cx| outline.toggle_folded(id, cx)))
                     .trailing(self.rename_button(id, name, cx))
@@ -372,7 +366,7 @@ impl Outline {
                     .child(grab_by_touch(id, cx.entity()))
             })
             .child(Icon::new(IconName::FileText).size(px(14.)).color(muted))
-            .child(self.label(id, name.clone(), cx))
+            .child(self.label(id, name.clone()))
             // 指では重ねて出すことができないので、選んでいる話にいつも出す。
             .when(selected && !renaming, |row| {
                 row.trailing(self.rename_button(id, name, cx))
@@ -438,19 +432,10 @@ fn grab_by_touch(id: Id, outline: Entity<Outline>) -> impl IntoElement {
 
 impl Render for Outline {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
         let typed = self.search.read(cx).value().to_owned();
         let rows = self.rows(&fold(&typed), cx);
         let empty = rows.is_empty();
         let outline = cx.entity();
-        let note = |text: SharedString| {
-            div()
-                .flex_none()
-                .px(px(8.))
-                .text_size(px(12.))
-                .text_color(theme.text_secondary)
-                .child(text)
-        };
         div()
             .size_full()
             .px(px(8.))
@@ -461,24 +446,11 @@ impl Render for Outline {
             .gap(px(8.))
             .text_size(px(13.))
             .child(SearchField::new(&self.search).clear_label("検索をやめる"))
-            .child(
-                div()
-                    .flex_none()
-                    .pl(px(8.))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_secondary)
-                    .child("目次")
-                    .child(
-                        IconButton::new("add-chapter", Icon::new(IconName::Plus), "章を足す")
-                            .on_click(move |_, _, cx| {
-                                outline.update(cx, |outline, cx| outline.add_chapter(cx))
-                            }),
-                    ),
-            )
+            .child(PanelHeading::new("目次").trailing(
+                IconButton::new("add-chapter", Icon::new(IconName::Plus), "章を足す").on_click(
+                    move |_, _, cx| outline.update(cx, |outline, cx| outline.add_chapter(cx)),
+                ),
+            ))
             .child(
                 div()
                     .id("outline-rows")
@@ -494,13 +466,14 @@ impl Render for Outline {
                     .gap(px(2.))
                     .children(rows)
                     .when(empty, |list| {
-                        list.child(note(
-                            format!("「{}」に当たる章と話はありません。", typed.trim()).into(),
-                        ))
+                        list.child(PanelNote::new(format!(
+                            "「{}」に当たる章と話はありません。",
+                            typed.trim()
+                        )))
                     }),
             )
-            .child(note(
-                "まだ保存されません。再読み込みすると消えます。".into(),
+            .child(PanelNote::new(
+                "まだ保存されません。再読み込みすると消えます。",
             ))
     }
 }

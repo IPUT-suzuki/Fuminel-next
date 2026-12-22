@@ -2,7 +2,8 @@
 #![cfg(target_family = "wasm")]
 
 use fuminel_app::EnabledPlugins;
-use wasm_bindgen::prelude::*;
+use gpui::App;
+use wasm_bindgen::{JsCast, prelude::*};
 
 const ENABLED_PLUGINS: &str = "fuminel.enabled-plugins";
 
@@ -14,6 +15,7 @@ pub fn start(opened: js_sys::Function) {
         .with_assets(fuminel_app::Assets)
         .run(move |cx| {
             cx.set_reduce_motion(prefers_reduced_motion());
+            watch_online(cx);
             let opening = fuminel_app::open(load_enabled(), save_enabled, cx);
             cx.spawn(async move |_| {
                 let error = match opening.await {
@@ -24,6 +26,26 @@ pub fn start(opened: js_sys::Function) {
             })
             .detach();
         });
+}
+
+/// つながったときと切れたときに、画面へ伝える。
+fn watch_online(cx: &mut App) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    fuminel_app::set_online(window.navigator().on_line(), cx);
+    for (event, online) in [("online", true), ("offline", false)] {
+        let cx = cx.to_async();
+        let changed = Closure::<dyn Fn()>::new(move || {
+            cx.update(|cx| fuminel_app::set_online(online, cx));
+        });
+        let listening =
+            window.add_event_listener_with_callback(event, changed.as_ref().unchecked_ref());
+        if listening.is_ok() {
+            // 画面を閉じるまで受け取る。
+            changed.forget();
+        }
+    }
 }
 
 fn prefers_reduced_motion() -> bool {
