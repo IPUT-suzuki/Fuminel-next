@@ -2,19 +2,16 @@
 //!
 //! 中身はまだ保存しない。原稿の保存を作るときに、原稿の側へ移す。
 
-use std::rc::Rc;
-
-use egpui::{ActiveTheme, Icon, IconName, TextInput, TextInputEvent};
+use egpui::{
+    ActiveTheme, Icon, IconButton, IconName, ListRow, SearchField, TextInput, TextInputEvent,
+};
 use gpui::{
     AnyElement, Context, Entity, EventEmitter, FontWeight, HitboxBehavior, LongPressEvent,
-    MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription, TouchPhase, Window,
-    canvas, div, prelude::*, px,
+    MouseDownEvent, Pixels, Point, SharedString, Subscription, TouchPhase, Window, canvas, div,
+    prelude::*, px,
 };
 
-use crate::{
-    assets::PENCIL,
-    look::{keyed_focus, row_button},
-};
+use crate::assets::PENCIL;
 
 /// 章と話で重ならない番号。
 pub(crate) type Id = usize;
@@ -287,37 +284,6 @@ impl Outline {
         cx.notify();
     }
 
-    fn search_box(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let typed = !self.search.read(cx).value().is_empty();
-        let search = self.search.clone();
-        div()
-            .flex_none()
-            .h(px(32.))
-            .pl(px(8.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .rounded(px(8.))
-            .bg(theme.surface_hover.opacity(0.6))
-            .child(
-                Icon::new(IconName::Search)
-                    .size(px(14.))
-                    .color(theme.text_muted),
-            )
-            .child(div().flex_1().min_w_0().child(self.search.clone()))
-            .when(typed, |field| {
-                field.child(row_button(
-                    "clear-search",
-                    "検索をやめる",
-                    Icon::new(IconName::X),
-                    Rc::new(move |_, cx| {
-                        search.update(cx, |search, cx| search.clear(cx));
-                    }),
-                ))
-            })
-    }
-
     /// 名前の欄。直している間は入力欄にする。
     fn label(&self, id: Id, name: SharedString, cx: &Context<Self>) -> AnyElement {
         match &self.rename {
@@ -340,23 +306,10 @@ impl Outline {
         }
     }
 
-    fn rename_button(
-        &self,
-        id: Id,
-        name: SharedString,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let outline = cx.entity();
-        row_button(
-            format!("rename-{id}"),
-            "名前を変える",
-            Icon::path(PENCIL),
-            Rc::new(move |window, cx| {
-                outline.update(cx, |outline, cx| {
-                    outline.start_rename(id, name.clone(), window, cx)
-                })
-            }),
-        )
+    fn rename_button(&self, id: Id, name: SharedString, cx: &mut Context<Self>) -> IconButton {
+        IconButton::new(("rename", id), Icon::path(PENCIL), "名前を変える").on_click(cx.listener(
+            move |outline, _, window, cx| outline.start_rename(id, name.clone(), window, cx),
+        ))
     }
 
     fn chapter_row(
@@ -364,64 +317,32 @@ impl Outline {
         chapter: &Chapter,
         name: SharedString,
         folded: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let id = chapter.id;
         let renaming = self.rename.as_ref().is_some_and(|rename| rename.id == id);
-        let (focus, focused) = keyed_focus(format!("chapter-{id}"), window, cx);
-        let outline = cx.entity();
-        div()
-            .relative()
-            .flex_none()
-            .h(px(32.))
-            .flex()
-            .items_center()
-            .rounded(px(8.))
-            .hover(|row| row.bg(theme.surface_hover.opacity(0.6)))
-            .child(
-                div()
-                    .id(("chapter", id))
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .pl(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(!renaming, |row| {
-                        row.track_focus(&focus)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |outline, _, _, cx| {
-                                outline.toggle_folded(id, cx);
-                            }))
-                    })
-                    .child(
-                        Icon::new(if folded {
-                            IconName::ChevronRight
-                        } else {
-                            IconName::ChevronDown
-                        })
-                        .size(px(14.))
-                        .color(theme.text_muted),
-                    )
-                    .child(self.label(id, name.clone(), cx)),
-            )
+        let arrow = if folded {
+            IconName::ChevronRight
+        } else {
+            IconName::ChevronDown
+        };
+        ListRow::new(("chapter", id))
+            .pl(px(6.))
+            .gap(px(4.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.text_primary)
+            .child(Icon::new(arrow).size(px(14.)).color(theme.text_muted))
+            .child(self.label(id, name.clone(), cx))
             .when(!renaming, |row| {
-                row.child(self.rename_button(id, name, cx))
-                    .child(row_button(
-                        format!("add-episode-{id}"),
-                        "話を足す",
-                        Icon::new(IconName::Plus),
-                        Rc::new(move |_, cx| {
-                            outline.update(cx, |outline, cx| outline.add_episode(id, cx))
-                        }),
-                    ))
-            })
-            .when(focused, |row| {
-                row.child(egpui::focus::focus_ring(px(8.), theme.indicator_active))
+                row.on_click(cx.listener(move |outline, _, _, cx| outline.toggle_folded(id, cx)))
+                    .trailing(self.rename_button(id, name, cx))
+                    .trailing(
+                        IconButton::new(("add-episode", id), Icon::new(IconName::Plus), "話を足す")
+                            .on_click(
+                                cx.listener(move |outline, _, _, cx| outline.add_episode(id, cx)),
+                            ),
+                    )
             })
             .into_any_element()
     }
@@ -430,75 +351,37 @@ impl Outline {
         &self,
         episode: &Episode,
         name: SharedString,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
+        let muted = cx.theme().text_muted;
         let id = episode.id;
         let selected = self.selected == Some(id);
         let renaming = self.rename.as_ref().is_some_and(|rename| rename.id == id);
-        let (focus, focused) = keyed_focus(format!("episode-{id}"), window, cx);
-        div()
-            .relative()
-            .flex_none()
-            .h(px(32.))
-            .flex()
-            .items_center()
-            .rounded(px(8.))
-            .map(|row| {
-                if selected {
-                    row.bg(theme.surface_hover)
-                } else {
-                    row.hover(|row| row.bg(theme.surface_hover.opacity(0.6)))
-                }
+        ListRow::new(("episode", id))
+            .selected(selected)
+            .pl(px(24.))
+            .when(!renaming, |row| {
+                row.on_click(cx.listener(move |outline, _, _, cx| outline.select(id, cx)))
+                    .on_press(cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                        cx.emit(Grabbed {
+                            id,
+                            position: event.position,
+                            moved: false,
+                        });
+                    }))
+                    .child(grab_by_touch(id, cx.entity()))
             })
-            .child(
-                div()
-                    .id(("episode", id))
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .pl(px(24.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .when(!selected, |row| row.text_color(theme.text_secondary))
-                    .when(!renaming, |row| {
-                        row.track_focus(&focus)
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |outline, _, _, cx| outline.select(id, cx)))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
-                                    cx.emit(Grabbed {
-                                        id,
-                                        position: event.position,
-                                        moved: false,
-                                    });
-                                }),
-                            )
-                            .child(grab_by_touch(id, cx.entity()))
-                    })
-                    .child(
-                        Icon::new(IconName::FileText)
-                            .size(px(14.))
-                            .color(theme.text_muted),
-                    )
-                    .child(self.label(id, name.clone(), cx)),
-            )
+            .child(Icon::new(IconName::FileText).size(px(14.)).color(muted))
+            .child(self.label(id, name.clone(), cx))
             // 指では重ねて出すことができないので、選んでいる話にいつも出す。
             .when(selected && !renaming, |row| {
-                row.child(self.rename_button(id, name, cx))
-            })
-            .when(focused, |row| {
-                row.child(egpui::focus::focus_ring(px(8.), theme.indicator_active))
+                row.trailing(self.rename_button(id, name, cx))
             })
             .into_any_element()
     }
 
     /// 検索に当たる行だけを並べる。章の名前が当たれば、その章の話をすべて出す。
-    fn rows(&self, query: &str, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn rows(&self, query: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let hit = |name: &str| fold(name).contains(query);
         let mut rows = Vec::new();
         let mut number = 0;
@@ -518,10 +401,10 @@ impl Outline {
             }
             // 検索している間は、畳んだ章の中も見せる。
             let folded = chapter.folded && query.is_empty();
-            rows.push(self.chapter_row(chapter, name, folded, window, cx));
+            rows.push(self.chapter_row(chapter, name, folded, cx));
             if !folded {
                 for (episode, name) in episodes {
-                    rows.push(self.episode_row(episode, name, window, cx));
+                    rows.push(self.episode_row(episode, name, cx));
                 }
             }
         }
@@ -554,10 +437,10 @@ fn grab_by_touch(id: Id, outline: Entity<Outline>) -> impl IntoElement {
 }
 
 impl Render for Outline {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let typed = self.search.read(cx).value().to_owned();
-        let rows = self.rows(&fold(&typed), window, cx);
+        let rows = self.rows(&fold(&typed), cx);
         let empty = rows.is_empty();
         let outline = cx.entity();
         let note = |text: SharedString| {
@@ -577,7 +460,7 @@ impl Render for Outline {
             .flex_col()
             .gap(px(8.))
             .text_size(px(13.))
-            .child(self.search_box(cx))
+            .child(SearchField::new(&self.search).clear_label("検索をやめる"))
             .child(
                 div()
                     .flex_none()
@@ -589,14 +472,12 @@ impl Render for Outline {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.text_secondary)
                     .child("目次")
-                    .child(row_button(
-                        "add-chapter",
-                        "章を足す",
-                        Icon::new(IconName::Plus),
-                        Rc::new(move |_, cx| {
-                            outline.update(cx, |outline, cx| outline.add_chapter(cx))
-                        }),
-                    )),
+                    .child(
+                        IconButton::new("add-chapter", Icon::new(IconName::Plus), "章を足す")
+                            .on_click(move |_, _, cx| {
+                                outline.update(cx, |outline, cx| outline.add_chapter(cx))
+                            }),
+                    ),
             )
             .child(
                 div()

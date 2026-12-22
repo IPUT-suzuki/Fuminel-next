@@ -1,15 +1,10 @@
 //! 設定。いまはプラグインのオン・オフだけ。
 
-use std::rc::Rc;
-
-use egpui::{ActiveTheme, Icon, IconName, StretchSwitch};
+use egpui::{ActiveTheme, Icon, IconButton, IconButtonSize, IconName, StretchSwitch, TooltipSide};
 use fuminel_plugin::{Access, Tier};
 use gpui::{Context, FontWeight, div, prelude::*, px};
 
-use crate::{
-    look::icon_button,
-    shell::{Entry, Shell, side_panel},
-};
+use crate::shell::{Entry, Shell, side_panel};
 
 impl Shell {
     pub(crate) fn settings(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -31,20 +26,20 @@ impl Shell {
                     .flex_none()
                     .pt(px(4.))
                     .pl(px(8.))
+                    .pr(px(1.))
                     .flex()
                     .items_center()
                     .justify_between()
                     .font_weight(FontWeight::MEDIUM)
                     .child("設定")
-                    .child(icon_button(
-                        "close-settings",
-                        "設定を閉じる",
-                        IconName::X,
-                        false,
-                        Rc::new(move |_, cx| {
-                            shell.update(cx, |shell, cx| shell.toggle_settings(cx))
-                        }),
-                    )),
+                    .child(
+                        IconButton::new("close-settings", Icon::new(IconName::X), "設定を閉じる")
+                            .size(IconButtonSize::Lg)
+                            .tooltip_side(TooltipSide::Right)
+                            .on_click(move |_, _, cx| {
+                                shell.update(cx, |shell, cx| shell.toggle_settings(cx))
+                            }),
+                    ),
             )
             .child(
                 div()

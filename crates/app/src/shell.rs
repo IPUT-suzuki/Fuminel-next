@@ -3,20 +3,18 @@
 //! 左の帯とサイドバーは同じ地に置き、執筆面だけを縁の付いた1枚の面にする。
 //! 窓の一番下には細い帯がある。
 
-use std::rc::Rc;
-
-use egpui::{ActiveTheme, Icon, IconName, TooltipSide};
+use egpui::{ActiveTheme, Icon, IconButton, IconButtonSize, IconName, TooltipSide};
 use fuminel_plugin::{Access, Contributions, Plan, Plugin, access};
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, FontWeight, Stateful, Subscription, Window, div,
-    prelude::*, px, relative,
+    App, Context, Div, ElementId, Entity, FocusHandle, FontWeight, SharedString, Stateful,
+    Subscription, Window, div, prelude::*, px, relative,
 };
 
 use crate::{
     EnabledPlugins,
     assets::PANEL_RIGHT,
     desk::{Desk, OpenRight},
-    look::{icon_button, row_button, theme},
+    look::theme,
     outline::{Grabbed, Outline, Selected},
 };
 
@@ -205,23 +203,28 @@ impl Shell {
         div()
             .flex_none()
             .h(px(TOP_HEIGHT))
+            // gpui はマウスが動くまで、窓の左上の角にあるとみなす。ボタンを角に触れさせない。
+            .pl(px(1.))
             .flex()
             .items_center()
-            .child(icon_button(
-                "side",
-                if open {
-                    "サイドバーを閉じる"
-                } else {
-                    "サイドバーを開く"
-                },
-                IconName::PanelLeft,
-                false,
-                Rc::new(move |_, cx| shell.update(cx, |shell, cx| shell.toggle_side(compact, cx))),
-            ))
+            .child(
+                rail_button(
+                    "side",
+                    IconName::PanelLeft,
+                    if open {
+                        "サイドバーを閉じる"
+                    } else {
+                        "サイドバーを開く"
+                    },
+                )
+                .on_click(move |_, _, cx| {
+                    shell.update(cx, |shell, cx| shell.toggle_side(compact, cx))
+                }),
+            )
             .when(open, |top| {
                 top.child(
                     div()
-                        .pl(px(16.))
+                        .pl(px(17.))
                         .font_weight(FontWeight::MEDIUM)
                         .child("Fuminel"),
                 )
@@ -236,17 +239,12 @@ impl Shell {
             entry.contributions.rail.iter().map(move |item| {
                 let on_click = item.on_click.clone();
                 let shell = shell.clone();
-                icon_button(
-                    format!("{plugin}/{}", item.id),
-                    item.label.clone(),
-                    item.icon,
-                    false,
-                    Rc::new(move |window, cx| {
-                        // プラグインの画面は、執筆面の上に出る。
-                        shell.update(cx, |shell, cx| shell.reveal_desk(window, cx));
-                        on_click(window, cx);
-                    }),
-                )
+                let id = SharedString::from(format!("{plugin}/{}", item.id));
+                rail_button(id, item.icon, item.label.clone()).on_click(move |_, window, cx| {
+                    // プラグインの画面は、執筆面の上に出る。
+                    shell.update(cx, |shell, cx| shell.reveal_desk(window, cx));
+                    on_click(window, cx);
+                })
             })
         });
         let sidebar = shell.clone();
@@ -260,22 +258,22 @@ impl Shell {
             .flex_col()
             .items_center()
             .gap(px(4.))
-            .child(icon_button(
-                "writing",
-                "執筆",
-                IconName::BookOpen,
-                self.sidebar_open(compact) && !self.settings_open,
-                Rc::new(move |_, cx| sidebar.update(cx, |shell, cx| shell.show_sidebar(cx))),
-            ))
+            .child(
+                rail_button("writing", IconName::BookOpen, "執筆")
+                    .selected(self.sidebar_open(compact) && !self.settings_open)
+                    .on_click(move |_, _, cx| {
+                        sidebar.update(cx, |shell, cx| shell.show_sidebar(cx))
+                    }),
+            )
             .children(items)
             .child(div().flex_1())
-            .child(icon_button(
-                "settings",
-                "設定",
-                IconName::Settings,
-                self.settings_open,
-                Rc::new(move |_, cx| settings.update(cx, |shell, cx| shell.toggle_settings(cx))),
-            ))
+            .child(
+                rail_button("settings", IconName::Settings, "設定")
+                    .selected(self.settings_open)
+                    .on_click(move |_, _, cx| {
+                        settings.update(cx, |shell, cx| shell.toggle_settings(cx))
+                    }),
+            )
     }
 
     /// 右のサイドバー。中身はまだ無い。
@@ -303,15 +301,15 @@ impl Shell {
                     .items_center()
                     .justify_end()
                     .child(
-                        row_button(
+                        IconButton::new(
                             "close-right",
-                            "右のサイドバーを閉じる",
                             Icon::path(PANEL_RIGHT),
-                            Rc::new(move |_, cx| {
-                                shell.update(cx, |shell, cx| shell.set_right_open(false, cx))
-                            }),
+                            "右のサイドバーを閉じる",
                         )
-                        .tip(TooltipSide::Left),
+                        .tooltip_side(TooltipSide::Left)
+                        .on_click(move |_, _, cx| {
+                            shell.update(cx, |shell, cx| shell.set_right_open(false, cx))
+                        }),
                     ),
             )
             .child(
@@ -427,6 +425,17 @@ impl Render for Shell {
             });
         egpui::focus::root(root, &self.focus, cx)
     }
+}
+
+/// 左の帯と、その上に置くボタン。
+fn rail_button(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+) -> IconButton {
+    IconButton::new(id, Icon::new(icon), label)
+        .size(IconButtonSize::Lg)
+        .tooltip_side(TooltipSide::Right)
 }
 
 pub(crate) fn is_compact(window: &Window) -> bool {

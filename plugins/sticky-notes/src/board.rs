@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use egpui::{
-    Icon, IconName, TextInput, TextInputEvent,
+    Icon, IconButton, IconName, TextInput, TextInputEvent,
     motion::{Spring, Transition, animate, animate_from},
 };
 use gpui::{
@@ -600,7 +600,7 @@ impl Board {
             .flex()
             .items_center()
             .justify_end()
-            .px(px(4.))
+            .px(px(2.))
             .when(self.editable, |header| {
                 header
                     .cursor_grab()
@@ -613,17 +613,14 @@ impl Board {
                     )
                     .child(
                         div()
-                            .id("remove")
-                            .size(px(24.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(|close| close.bg(ink().opacity(0.1)))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |board, _, _, cx| board.remove(id, cx)))
-                            .child(Icon::new(IconName::X).size(px(14.)).color(ink())),
+                            .child(
+                                IconButton::new("remove", Icon::new(IconName::X), "付箋を消す")
+                                    .color(ink())
+                                    .on_click(
+                                        cx.listener(move |board, _, _, cx| board.remove(id, cx)),
+                                    ),
+                            ),
                     )
             });
         let body = match self.fields.get(&id) {

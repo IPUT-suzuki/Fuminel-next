@@ -4,20 +4,20 @@
 //! タブを執筆面の左右の端へ引くと、そこに面を作って左右に分ける。タブが無くなった面は閉じる。
 //! 目次の話も、同じように引いて置ける。
 
-use std::rc::Rc;
-
-use egpui::{ActiveTheme, Icon, IconName, Theme, TooltipSide};
+use egpui::{
+    ActiveTheme, Icon, IconButton, IconName, TabStrip, TabStripHandle, TabStripItem, Theme,
+    TooltipSide,
+};
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, Hsla, LongPressEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point,
-    ScrollHandle, SharedString, Subscription, TouchDragEvent, TouchPhase, Window, canvas, div,
-    point, prelude::*, px, relative,
+    AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, LongPressEvent, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Subscription, TouchDragEvent,
+    TouchPhase, Window, canvas, div, prelude::*, px, relative,
 };
 
 use crate::{
     assets::{PANEL_RIGHT, TEXT_HORIZONTAL, TEXT_VERTICAL},
     editor::{Editor, Focused},
-    look::{keyed_focus, row_button, tab_close, tab_strip},
+    look::tab_strip,
     outline::{Grabbed, Id, Outline, Selected},
     shell::{TOP_HEIGHT, is_compact},
     typeset,
@@ -30,8 +30,6 @@ const GRIP: Pixels = px(4.);
 const TOUCH_GRIP: Pixels = px(14.);
 /// これより動いたら、タブを押しただけではなく引いた。
 const THRESHOLD: f64 = 6.;
-/// 出しているタブの裾が、左右に広がる幅。
-const TAB_FLARE: Pixels = px(10.);
 
 /// 面に開くもの。資料は、作るときにここへ足す。
 #[derive(Clone)]
@@ -69,10 +67,7 @@ struct Tab {
 struct Pane {
     tabs: Vec<Tab>,
     shown: usize,
-    /// タブの段の、横に送った位置。
-    scroll: ScrollHandle,
-    /// 次に描いたとき、出しているタブが見える所まで送る。
-    reveal: bool,
+    strip: TabStripHandle,
     /// 本文を縦書きで出す。
     vertical: bool,
 }
@@ -92,27 +87,7 @@ impl Pane {
 
     fn show(&mut self, tab: usize) {
         self.shown = tab;
-        self.reveal = true;
-    }
-
-    /// 出しているタブを、左右の裾まで見える所へ送る。動いたら `true`。
-    fn reveal(&mut self) -> bool {
-        if !std::mem::take(&mut self.reveal) {
-            return false;
-        }
-        let Some(tab) = self.tab_bounds(self.shown) else {
-            return false;
-        };
-        let view = self.scroll.bounds();
-        let mut offset = self.scroll.offset();
-        let before = offset.x;
-        if tab.right() + TAB_FLARE > view.right() {
-            offset.x -= tab.right() + TAB_FLARE - view.right();
-        } else if tab.left() - TAB_FLARE < view.left() {
-            offset.x += view.left() - (tab.left() - TAB_FLARE);
-        }
-        self.scroll.set_offset(offset);
-        offset.x != before
+        self.strip.reveal(tab);
     }
 
     /// 出しているタブを外したら、その右のタブを出す。無ければ左を出す。
@@ -129,13 +104,6 @@ impl Pane {
             let Page::Episode(editor) = &tab.page;
             editor.read(cx).episode() == id
         })
-    }
-
-    /// いま画面に出ている、タブの場所。
-    fn tab_bounds(&self, tab: usize) -> Option<Bounds<Pixels>> {
-        let mut bounds = self.scroll.bounds_for_item(tab)?;
-        bounds.origin += self.scroll.offset();
-        Some(bounds)
     }
 }
 
@@ -307,13 +275,8 @@ impl Desk {
     /// つかめるタブ。狭い窓で隠れている面のタブは数えない。
     fn tab_at(&self, position: Point<Pixels>, compact: bool) -> Option<(usize, usize)> {
         self.shown_panes(compact).find_map(|pane| {
-            let tabs = &self.panes[pane];
-            if !tabs.scroll.bounds().contains(&position) {
-                return None;
-            }
-            (0..tabs.tabs.len())
-                .find(|&tab| tabs.tab_bounds(tab).is_some_and(|b| b.contains(&position)))
-                .map(|tab| (pane, tab))
+            let tab = self.panes[pane].strip.tab_at(position)?;
+            (tab < self.panes[pane].tabs.len()).then_some((pane, tab))
         })
     }
 
@@ -330,10 +293,7 @@ impl Desk {
         };
         if at.y < px(0.) {
             let tabs = &self.panes[pane];
-            let before = (0..tabs.tabs.len())
-                .filter_map(|tab| tabs.tab_bounds(tab))
-                .filter(|bounds| bounds.center().x < drag.pointer.x)
-                .count();
+            let before = tabs.strip.gap_at(drag.pointer.x).min(tabs.tabs.len());
             // 今の場所の前と後ろでは、何も変わらない。
             let stays = matches!(drag.held, Held::Tab { pane: from, tab }
                 if from == pane && (tab..=tab + 1).contains(&before));
@@ -468,236 +428,66 @@ impl Desk {
         }
     }
 
-    /// 面のタブの段。出しているタブは、下の中身と同じ地でつなげる。
+    /// 面のタブの段。
     fn tabs(
         &self,
         index: usize,
         drop: Option<Drop>,
         compact: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
         let pane = &self.panes[index];
         let last = compact || index + 1 == self.panes.len();
-        // 置く所を示す線。
-        let mark = |before: usize| {
-            (drop
-                == Some(Drop::Tab {
-                    pane: index,
-                    before,
-                }))
-            .then(|| {
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(8.))
-                    .bottom(px(4.))
-                    .w(px(2.))
-                    .rounded(px(1.))
-                    .bg(theme.indicator_active)
+        let outline = self.outline.read(cx);
+        let tabs = pane.tabs.iter().map(|tab| {
+            let id = tab.page.view().entity_id();
+            TabStripItem::new(("tab", id), tab.page.name(outline, cx))
+                .icon(Icon::new(tab.page.icon()))
+        });
+        TabStrip::new(("tabs", index), &pane.strip)
+            .tabs(tabs)
+            .selected(pane.shown)
+            .active(index == self.active)
+            .close_label("閉じる")
+            .drop_marker(match drop {
+                Some(Drop::Tab { pane, before }) if pane == index => Some(before),
+                _ => None,
             })
-        };
-        let tabs: Vec<_> = (0..pane.tabs.len())
-            .map(|tab| self.tab(index, tab, mark(tab), window, cx))
-            .collect();
-        div()
-            .relative()
-            .size_full()
-            .flex()
-            // 段の下の線。出しているタブは、この上に重ねて下の中身につなげる。
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(1.))
-                    .bg(theme.border),
-            )
-            .child(
-                div()
-                    .id(("tabs", index))
-                    .min_w_0()
-                    .h_full()
-                    .px(TAB_FLARE)
-                    .flex()
-                    .overflow_x_scroll()
-                    .track_scroll(&pane.scroll)
-                    .children(tabs),
-            )
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .h_full()
-                    .ml(-TAB_FLARE)
-                    .min_w(TAB_FLARE)
-                    .children(mark(pane.tabs.len())),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .h_full()
-                    .pr(px(6.))
-                    .flex()
-                    .items_center()
-                    .when(!pane.tabs.is_empty() && typeset::available(cx), |buttons| {
-                        let desk = cx.entity();
-                        let (label, icon) = if pane.vertical {
-                            ("横書きにする", TEXT_HORIZONTAL)
-                        } else {
-                            ("縦書きにする", TEXT_VERTICAL)
-                        };
-                        buttons.child(
-                            row_button(
-                                format!("turn-{index}"),
-                                label,
-                                Icon::path(icon),
-                                Rc::new(move |window, cx| {
-                                    desk.update(cx, |desk, cx| desk.turn(index, window, cx));
-                                }),
-                            )
-                            .tip(TooltipSide::Left),
-                        )
-                    })
-                    .when(last && !self.right_open, |buttons| {
-                        let desk = cx.entity();
-                        buttons.child(
-                            row_button(
-                                "open-right",
-                                "右のサイドバーを開く",
-                                Icon::path(PANEL_RIGHT),
-                                Rc::new(move |_, cx| desk.update(cx, |_, cx| cx.emit(OpenRight))),
-                            )
-                            // 窓の右端にあるので、左に出す。
-                            .tip(TooltipSide::Left),
-                        )
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn tab(
-        &self,
-        pane: usize,
-        tab: usize,
-        mark: Option<gpui::Div>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let shown = tab == self.panes[pane].shown;
-        let page = &self.panes[pane].tabs[tab].page;
-        let id = page.view().entity_id();
-        let (focus, focused) = keyed_focus(format!("tab-{id}"), window, cx);
-        let group = SharedString::from(format!("tab-{id}/hover"));
-        let color = if shown && pane == self.active {
-            theme.text_primary
-        } else {
-            theme.text_secondary
-        };
-        let next_shown = tab + 1 == self.panes[pane].shown;
-        let desk = cx.entity();
-        // 出していないタブの、重ねたときの地と焦点の枠を置く所。
-        let inset = || {
-            div()
-                .absolute()
-                .top(px(7.))
-                .bottom(px(3.))
-                .left(px(4.))
-                .right(px(4.))
-                .rounded(px(8.))
-        };
-        div()
-            .id(SharedString::from(format!("tab-{id}")))
-            .group(group.clone())
-            .track_focus(&focus)
-            .relative()
-            .flex_none()
-            .h_full()
-            .min_w(px(116.))
-            .max_w(px(200.))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |desk, event: &MouseDownEvent, _, cx| {
-                    desk.grab(Held::Tab { pane, tab }, event.position, false, cx);
-                }),
-            )
-            .on_click(cx.listener(move |desk, _, _, cx| desk.show_tab(pane, tab, cx)))
-            .map(|cell| {
-                if shown {
-                    let (face, line) = (theme.bg, theme.border);
-                    cell.child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, _| paint_tab(bounds, face, line, window),
-                        )
-                        .absolute()
-                        .size_full(),
-                    )
-                } else {
-                    cell.child(
-                        inset()
-                            .group_hover(group, |face| face.bg(theme.surface_hover.opacity(0.6))),
-                    )
-                    // 出していないタブどうしの間の線。
-                    .when(!next_shown, |cell| {
-                        cell.child(
-                            div()
-                                .absolute()
-                                .right_0()
-                                .top(px(12.))
-                                .h(px(16.))
-                                .w(px(1.))
-                                .bg(theme.border),
-                        )
-                    })
+            .on_press({
+                let desk = cx.entity();
+                move |&tab, event, _, cx| {
+                    let held = Held::Tab { pane: index, tab };
+                    desk.update(cx, |desk, cx| desk.grab(held, event.position, false, cx));
                 }
             })
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .pt(px(4.))
-                    .pl(px(12.))
-                    .pr(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(13.))
-                    .text_color(color)
-                    .child(
-                        Icon::new(page.icon())
-                            .size(px(14.))
-                            .color(theme.text_secondary),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(page.name(self.outline.read(cx), cx)),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            // 閉じるボタンからは、タブをつかまない。
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(tab_close(
-                                format!("close-{id}"),
-                                Rc::new(move |_, cx| {
-                                    desk.update(cx, |desk, cx| desk.close_tab(pane, tab, cx))
-                                }),
-                            )),
-                    ),
-            )
-            .when(focused, |cell| {
-                cell.child(
-                    inset().child(egpui::focus::focus_visible(px(8.), theme.indicator_active)),
+            .on_select(cx.listener(move |desk, tab: &usize, _, cx| desk.show_tab(index, *tab, cx)))
+            .on_close(cx.listener(move |desk, tab: &usize, _, cx| desk.close_tab(index, *tab, cx)))
+            .when(!pane.tabs.is_empty() && typeset::available(cx), |strip| {
+                let (label, icon) = if pane.vertical {
+                    ("横書きにする", TEXT_HORIZONTAL)
+                } else {
+                    ("縦書きにする", TEXT_VERTICAL)
+                };
+                strip.trailing(
+                    IconButton::new(("turn", index), Icon::path(icon), label)
+                        .tooltip_side(TooltipSide::Left)
+                        .on_click(
+                            cx.listener(move |desk, _, window, cx| desk.turn(index, window, cx)),
+                        ),
                 )
             })
-            .children(mark)
+            .when(last && !self.right_open, |strip| {
+                strip.trailing(
+                    IconButton::new(
+                        "open-right",
+                        Icon::path(PANEL_RIGHT),
+                        "右のサイドバーを開く",
+                    )
+                    // 窓の右端にあるので、左に出す。
+                    .tooltip_side(TooltipSide::Left)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenRight))),
+                )
+            })
             .into_any_element()
     }
 
@@ -799,17 +589,7 @@ impl Desk {
                 let desk = desk.clone();
                 move |bounds, _, cx| desk.update(cx, |desk, _| desk.area = bounds)
             },
-            move |_, _, window, cx| {
-                let moved = desk.update(cx, |desk, _| {
-                    let mut moved = false;
-                    for pane in desk.shown_panes(compact) {
-                        moved |= desk.panes[pane].reveal();
-                    }
-                    moved
-                });
-                if moved {
-                    window.on_next_frame(|window, _| window.refresh());
-                }
+            move |_, _, window, _| {
                 // 指では、長押ししてからタブをつかむ。すぐ動かすと、タブの段を送る。
                 let pressed = desk.clone();
                 window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
@@ -915,7 +695,7 @@ impl Render for Desk {
         };
         let tabs: Vec<_> = shown
             .clone()
-            .map(|index| column(index, self.tabs(index, drop, compact, window, cx)))
+            .map(|index| column(index, self.tabs(index, drop, compact, cx)))
             .collect();
         let pages: Vec<_> = shown
             .map(|index| {
@@ -962,36 +742,6 @@ impl Render for Desk {
             )
             .children(drop.and_then(|drop| self.landing(drop, split, cx)))
             .children(drag.map(|drag| self.lifted(drag, cx)))
-    }
-}
-
-/// 出しているタブの形。上の角を丸め、裾は外へ広げて段の下の線になめらかにつなぐ。
-fn paint_tab(bounds: Bounds<Pixels>, face: Hsla, line: Hsla, window: &mut Window) {
-    const ROUND: Pixels = px(10.);
-    // 1px の線がにじまないよう、画素の真ん中を通す。
-    let half = px(0.5);
-    let (left, right) = (bounds.left() + half, bounds.right() - half);
-    let (top, bottom) = (bounds.top() + px(5.) + half, bounds.bottom() - half);
-    let outline = |mut path: PathBuilder| {
-        path.move_to(point(left - TAB_FLARE, bottom));
-        path.curve_to(point(left, bottom - TAB_FLARE), point(left, bottom));
-        path.line_to(point(left, top + ROUND));
-        path.curve_to(point(left + ROUND, top), point(left, top));
-        path.line_to(point(right - ROUND, top));
-        path.curve_to(point(right, top + ROUND), point(right, top));
-        path.line_to(point(right, bottom - TAB_FLARE));
-        path.curve_to(point(right + TAB_FLARE, bottom), point(right, bottom));
-        path
-    };
-    let mut fill = outline(PathBuilder::fill());
-    // 段の下の線を隠す。
-    fill.line_to(point(right + TAB_FLARE, bottom + half));
-    fill.line_to(point(left - TAB_FLARE, bottom + half));
-    fill.close();
-    for (path, color) in [(fill, face), (outline(PathBuilder::stroke(px(1.))), line)] {
-        if let Ok(path) = path.build() {
-            window.paint_path(path, color);
-        }
     }
 }
 

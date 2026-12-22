@@ -8,6 +8,8 @@
 
 fuminel-gpui と fuminel-jlreq は非公開。使う版は `Cargo.toml` の `rev` で固定する。
 
+ボタン、一覧の行、検索欄、タブなどの部品は fuminel-egpui のものを使い、足りなければそこに足す。
+
 ## 構成
 
 - `crates/plugin`：プラグインと画面の枠の間の約束

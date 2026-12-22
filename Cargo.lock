@@ -1013,7 +1013,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 [[package]]
 name = "egpui"
 version = "0.3.5"
-source = "git+https://github.com/IPUT-suzuki/fuminel-egpui?rev=97b8bfb314f416e21999da2d154358b80251f04b#97b8bfb314f416e21999da2d154358b80251f04b"
+source = "git+https://github.com/IPUT-suzuki/fuminel-egpui?rev=b4812406a75f13c680ede379f3eef6f3b4c3384e#b4812406a75f13c680ede379f3eef6f3b4c3384e"
 dependencies = [
  "gpui",
  "image",
