@@ -1,11 +1,11 @@
 //! 執筆画面の枠。
 //!
 //! 左の帯とサイドバーは同じ地に置き、執筆面だけを縁の付いた1枚の面にする。
-//! 執筆面の上にはタブの段、窓の一番下には細い帯がある。
+//! 窓の一番下には細い帯がある。
 
 use std::rc::Rc;
 
-use egpui::{ActiveTheme, Icon, IconName};
+use egpui::{ActiveTheme, Icon, IconName, TooltipSide};
 use fuminel_plugin::{Access, Contributions, Plan, Plugin, access};
 use gpui::{
     App, Context, Div, Entity, FocusHandle, FontWeight, Stateful, Subscription, Window, div,
@@ -14,14 +14,19 @@ use gpui::{
 
 use crate::{
     EnabledPlugins,
-    look::{icon_button, tab_strip, theme},
-    outline::{Outline, Selected},
+    assets::PANEL_RIGHT,
+    desk::{Desk, OpenRight},
+    look::{icon_button, row_button, theme},
+    outline::{Grabbed, Outline, Selected},
 };
 
 const RAIL_WIDTH: f32 = 40.;
 const PANEL_WIDTH: f32 = 220.;
-/// 左上の段と、タブの段の高さ。
-const TOP_HEIGHT: f32 = 36.;
+const RIGHT_WIDTH: f32 = 260.;
+/// 執筆面がこれより狭くなるなら、右のサイドバーを執筆面の代わりに出す。
+const DESK_WIDTH: f32 = 320.;
+/// 左上の段と、執筆面のタブの段の高さ。
+pub(crate) const TOP_HEIGHT: f32 = 36.;
 const STATUS_HEIGHT: f32 = 24.;
 /// これより狭い窓では、サイドバーと設定を執筆面の代わりに出す。
 const COMPACT_WIDTH: f32 = 640.;
@@ -42,8 +47,11 @@ pub(crate) struct Shell {
     sidebar_open: Option<bool>,
     /// 設定はサイドバーと同じ場所に出し、閉じるとサイドバーに戻す。
     settings_open: bool,
+    right_open: bool,
     outline: Entity<Outline>,
     _outline: [Subscription; 2],
+    desk: Entity<Desk>,
+    _desk: Subscription,
     focus: FocusHandle,
     _appearance: Subscription,
 }
@@ -62,17 +70,23 @@ impl Shell {
             cx.refresh_windows();
         });
         let outline = cx.new(|cx| Outline::new(window, cx));
-        let outline_events = [
-            // タブに出す話の名前を合わせる。
-            cx.observe(&outline, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&outline, window, |shell, _, _: &Selected, window, cx| {
-                // 狭い窓では、サイドバーが執筆面を隠している。
-                if is_compact(window) {
-                    shell.sidebar_open = Some(false);
-                    cx.notify();
+        let selected = cx.subscribe_in(&outline, window, |shell, _, _: &Selected, window, cx| {
+            shell.reveal_desk(window, cx);
+        });
+        let grabbed = cx.subscribe_in(
+            &outline,
+            window,
+            |shell, _, grabbed: &Grabbed, window, cx| {
+                // 長押しした話を置けるように、隠れている執筆面を出す。
+                if grabbed.moved {
+                    shell.reveal_desk(window, cx);
                 }
-            }),
-        ];
+            },
+        );
+        let desk = cx.new(|cx| Desk::new(outline.clone(), window, cx));
+        let open_right = cx.subscribe(&desk, |shell, _, _: &OpenRight, cx| {
+            shell.set_right_open(true, cx);
+        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut shell = Self {
@@ -90,8 +104,11 @@ impl Shell {
             save,
             sidebar_open: None,
             settings_open: false,
+            right_open: false,
             outline,
-            _outline: outline_events,
+            _outline: [selected, grabbed],
+            desk,
+            _desk: open_right,
             focus,
             _appearance: appearance,
         };
@@ -153,6 +170,36 @@ impl Shell {
         cx.notify();
     }
 
+    fn set_right_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.right_open = open;
+        self.desk
+            .update(cx, |desk, cx| desk.set_right_open(open, cx));
+        cx.notify();
+    }
+
+    /// 右のサイドバーを、執筆面と並べる幅が無いか。
+    fn right_covers(&self, window: &Window) -> bool {
+        let compact = is_compact(window);
+        let left = if self.settings_open || self.sidebar_open(compact) {
+            RAIL_WIDTH + PANEL_WIDTH
+        } else {
+            RAIL_WIDTH
+        };
+        window.viewport_size().width < px(left + DESK_WIDTH + RIGHT_WIDTH)
+    }
+
+    /// サイドバーや設定が執筆面を隠していれば、閉じる。
+    fn reveal_desk(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if is_compact(window) {
+            self.sidebar_open = Some(false);
+            self.settings_open = false;
+        }
+        if self.right_covers(window) {
+            self.set_right_open(false, cx);
+        }
+        cx.notify();
+    }
+
     fn top_left(&self, compact: bool, open: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = cx.entity();
         div()
@@ -195,14 +242,8 @@ impl Shell {
                     item.icon,
                     false,
                     Rc::new(move |window, cx| {
-                        // 狭い窓では、サイドバーと設定がプラグインの画面を隠している。
-                        if compact {
-                            shell.update(cx, |shell, cx| {
-                                shell.sidebar_open = Some(false);
-                                shell.settings_open = false;
-                                cx.notify();
-                            });
-                        }
+                        // プラグインの画面は、執筆面の上に出る。
+                        shell.update(cx, |shell, cx| shell.reveal_desk(window, cx));
                         on_click(window, cx);
                     }),
                 )
@@ -237,73 +278,49 @@ impl Shell {
             ))
     }
 
-    /// 執筆面。上にタブの段を持つ。
-    fn desk(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// 右のサイドバー。中身はまだ無い。
+    fn right(&self, compact: bool, covers: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let overlays: Vec<_> = self
-            .entries
-            .iter()
-            .filter_map(|entry| entry.contributions.overlay.clone())
-            .map(|overlay| div().absolute().inset_0().child(overlay))
-            .collect();
-        // gpui は角の丸みで子を切らないので、上下の子にも同じ丸みを付ける。
-        let radius = px(if compact { 0. } else { 8. });
-        let inner = px(if compact { 0. } else { 7. });
+        let shell = cx.entity();
         div()
-            .flex_1()
-            .min_w_0()
             .h_full()
             .flex()
             .flex_col()
-            .border_l_1()
-            .border_color(theme.border)
-            .rounded(radius)
-            .when(!compact, |desk| desk.mr(px(6.)).border_r_1().border_b_1())
+            .map(|right| {
+                if covers {
+                    right.flex_1().min_w_0()
+                } else {
+                    right.flex_none().w(px(RIGHT_WIDTH))
+                }
+            })
             .child(
                 div()
                     .flex_none()
                     .h(px(TOP_HEIGHT))
-                    .px(px(6.))
+                    // 執筆面にある開くボタンと、同じ場所に置く。
+                    .pr(px(if compact { 6. } else { 13. }))
                     .flex()
                     .items_center()
-                    .rounded_t(inner)
-                    .bg(tab_strip(&theme))
-                    .border_b_1()
-                    .border_color(theme.border)
+                    .justify_end()
                     .child(
-                        div()
-                            .h(px(26.))
-                            .max_w(px(220.))
-                            .px(px(10.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .rounded(px(8.))
-                            .bg(theme.surface_hover)
-                            .text_size(px(13.))
-                            .child(
-                                Icon::new(IconName::FileText)
-                                    .size(px(14.))
-                                    .color(theme.text_secondary),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(self.outline.read(cx).selected_name()),
-                            ),
+                        row_button(
+                            "close-right",
+                            "右のサイドバーを閉じる",
+                            Icon::path(PANEL_RIGHT),
+                            Rc::new(move |_, cx| {
+                                shell.update(cx, |shell, cx| shell.set_right_open(false, cx))
+                            }),
+                        )
+                        .tip(TooltipSide::Left),
                     ),
             )
             .child(
-                // 本文の編集は、次の区切りでここに入れる。
                 div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .rounded_b(inner)
-                    .bg(theme.bg)
-                    .children(overlays),
+                    .px(px(16.))
+                    .pt(px(12.))
+                    .text_size(px(12.))
+                    .text_color(theme.text_secondary)
+                    .child("まだ何もありません。"),
             )
     }
 }
@@ -321,6 +338,7 @@ impl Render for Shell {
         };
         let open = side.is_some();
         let covered = compact && open;
+        let right_covers = self.right_covers(window);
         let left = div()
             .h_full()
             .flex()
@@ -354,6 +372,22 @@ impl Render for Shell {
                             .child(side)
                     })),
             );
+        // 右のサイドバーを開閉しても動かないよう、画面の右端まで重ねる。
+        let overlays: Vec<_> = self
+            .entries
+            .iter()
+            .filter_map(|entry| entry.contributions.overlay.clone())
+            .map(|overlay| {
+                div()
+                    .absolute()
+                    .top(px(TOP_HEIGHT))
+                    .bottom_0()
+                    // 執筆面の縁の分。
+                    .left(px(1.))
+                    .right_0()
+                    .child(overlay)
+            })
+            .collect();
         let root = div()
             .size_full()
             .flex()
@@ -369,9 +403,25 @@ impl Render for Shell {
                     .min_h_0()
                     .flex()
                     .child(left)
-                    .when(!covered, |body| body.child(self.desk(compact, cx))),
+                    .when(!covered, |body| {
+                        body.child(
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .flex()
+                                .when(!(self.right_open && right_covers), |work| {
+                                    work.child(self.desk.clone())
+                                })
+                                .when(self.right_open, |work| {
+                                    work.child(self.right(compact, right_covers, cx))
+                                })
+                                .children(overlays),
+                        )
+                    }),
             )
-            // 字数と保存の状態は、本文の編集を作るときにここへ出す。
+            // 字数と保存の状態は、作るときにここへ出す。
             .when(!compact, |root| {
                 root.child(div().flex_none().h(px(STATUS_HEIGHT)))
             });

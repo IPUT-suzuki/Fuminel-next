@@ -60,7 +60,7 @@ pub(crate) fn row_button(
     label: impl Into<SharedString>,
     icon: Icon,
     on_click: Handler,
-) -> impl IntoElement {
+) -> IconButton {
     IconButton {
         id: id.into(),
         label: label.into(),
@@ -69,6 +69,20 @@ pub(crate) fn row_button(
         selected: false,
         area: size(px(28.), px(32.)),
         face: px(24.),
+        on_click,
+    }
+}
+
+/// タブの中に置く、閉じるボタン。
+pub(crate) fn tab_close(id: impl Into<SharedString>, on_click: Handler) -> IconButton {
+    IconButton {
+        id: id.into(),
+        label: "閉じる".into(),
+        tip: TooltipSide::Bottom,
+        icon: Icon::new(IconName::X).size(px(12.)),
+        selected: false,
+        area: size(px(24.), px(30.)),
+        face: px(18.),
         on_click,
     }
 }
@@ -96,7 +110,7 @@ pub(crate) fn icon_button(
 }
 
 #[derive(IntoElement)]
-struct IconButton {
+pub(crate) struct IconButton {
     id: SharedString,
     label: SharedString,
     /// 名前の吹き出しを出す側。
@@ -108,6 +122,13 @@ struct IconButton {
     /// 地の色が付く四角の一辺。
     face: Pixels,
     on_click: Handler,
+}
+
+impl IconButton {
+    pub fn tip(mut self, side: TooltipSide) -> Self {
+        self.tip = side;
+        self
+    }
 }
 
 impl RenderOnce for IconButton {

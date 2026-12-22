@@ -11,7 +11,7 @@ fuminel-gpui と fuminel-jlreq は非公開。使う版は `Cargo.toml` の `rev
 ## 構成
 
 - `crates/plugin`：プラグインと画面の枠の間の約束
-- `crates/app`：執筆画面の枠（左の帯、目次のサイドバー、執筆面）。OS にもブラウザにも依存させない。同梱するプラグインは `src/lib.rs` の `plugins()` に並べる
+- `crates/app`：執筆画面の枠（左の帯、目次のサイドバー、執筆面、右のサイドバー）。OS にもブラウザにも依存させない。同梱するプラグインは `src/lib.rs` の `plugins()` に並べる
 - `plugins/*`：公式プラグイン。1つを1つの crate にする
 - `apps/web`：Web 版の入口
 - `apps/server`：サーバー（axum）。いまは Web 版を配信するだけ

@@ -3,6 +3,8 @@
 //! 端末ごとの入口（`apps/*`）が、gpui を起動して [`open`] を呼ぶ。
 
 mod assets;
+mod desk;
+mod editor;
 mod look;
 mod outline;
 mod settings;

@@ -1,4 +1,4 @@
-//! 目次：章と話の一覧と、名前の検索。
+//! 目次：章と話の一覧と、名前の検索。話の本文もここに持つ。
 //!
 //! 中身はまだ保存しない。原稿の保存を作るときに、原稿の側へ移す。
 
@@ -6,8 +6,9 @@ use std::rc::Rc;
 
 use egpui::{ActiveTheme, Icon, IconName, TextInput, TextInputEvent};
 use gpui::{
-    AnyElement, Context, Entity, EventEmitter, FontWeight, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Entity, EventEmitter, FontWeight, HitboxBehavior, LongPressEvent,
+    MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription, TouchPhase, Window,
+    canvas, div, prelude::*, px,
 };
 
 use crate::{
@@ -16,7 +17,7 @@ use crate::{
 };
 
 /// 章と話で重ならない番号。
-type Id = usize;
+pub(crate) type Id = usize;
 
 struct Chapter {
     id: Id,
@@ -28,6 +29,7 @@ struct Chapter {
 struct Episode {
     id: Id,
     title: String,
+    text: SharedString,
 }
 
 /// 名前を付けていなければ、並び順の番号で呼ぶ。
@@ -67,12 +69,21 @@ struct Rename {
     _events: Subscription,
 }
 
-/// 利用者が話を選んだ。
-pub(crate) struct Selected;
+/// 利用者が一覧で話を選んだ。
+pub(crate) struct Selected(pub Id);
+
+/// 利用者が一覧の話をつかんだ。動かして置くのは、執筆面の側で行う。
+pub(crate) struct Grabbed {
+    pub id: Id,
+    pub position: Point<Pixels>,
+    /// 長押しでつかんだので、動かす前から引いているとみなす。
+    pub moved: bool,
+}
 
 pub(crate) struct Outline {
     chapters: Vec<Chapter>,
-    selected: Id,
+    /// 執筆面にタブが無いときは `None`。
+    selected: Option<Id>,
     next: Id,
     search: Entity<TextInput>,
     rename: Option<Rename>,
@@ -80,6 +91,7 @@ pub(crate) struct Outline {
 }
 
 impl EventEmitter<Selected> for Outline {}
+impl EventEmitter<Grabbed> for Outline {}
 
 impl Outline {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -104,9 +116,10 @@ impl Outline {
                 episodes: vec![Episode {
                     id: 1,
                     title: String::new(),
+                    text: SharedString::default(),
                 }],
             }],
-            selected: 1,
+            selected: Some(1),
             next: 2,
             search,
             rename: None,
@@ -114,15 +127,46 @@ impl Outline {
         }
     }
 
-    /// 開いている話の名前。
-    pub fn selected_name(&self) -> SharedString {
+    /// 一覧で選んでいる話。いま書いている面に開いている話と同じ。
+    pub fn selected(&self) -> Option<Id> {
+        self.selected
+    }
+
+    /// 書く面が替わったので、選んでいる話を合わせる。
+    pub fn show(&mut self, id: Option<Id>, cx: &mut Context<Self>) {
+        self.selected = id;
+        cx.notify();
+    }
+
+    pub fn name(&self, id: Id) -> SharedString {
         self.chapters
             .iter()
             .flat_map(|chapter| &chapter.episodes)
             .enumerate()
-            .find(|(_, episode)| episode.id == self.selected)
+            .find(|(_, episode)| episode.id == id)
             .map(|(index, episode)| episode_name(index, episode))
             .unwrap_or_default()
+    }
+
+    pub fn text(&self, id: Id) -> SharedString {
+        self.chapters
+            .iter()
+            .flat_map(|chapter| &chapter.episodes)
+            .find(|episode| episode.id == id)
+            .map(|episode| episode.text.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn write(&mut self, id: Id, text: SharedString, cx: &mut Context<Self>) {
+        let episode = self
+            .chapters
+            .iter_mut()
+            .flat_map(|chapter| &mut chapter.episodes)
+            .find(|episode| episode.id == id);
+        if let Some(episode) = episode {
+            episode.text = text;
+            cx.notify();
+        }
     }
 
     fn new_id(&mut self) -> Id {
@@ -154,6 +198,7 @@ impl Outline {
             chapter.episodes.push(Episode {
                 id,
                 title: String::new(),
+                text: SharedString::default(),
             });
             self.clear_search(cx);
             self.select(id, cx);
@@ -161,8 +206,8 @@ impl Outline {
     }
 
     fn select(&mut self, id: Id, cx: &mut Context<Self>) {
-        self.selected = id;
-        cx.emit(Selected);
+        self.selected = Some(id);
+        cx.emit(Selected(id));
         cx.notify();
     }
 
@@ -390,7 +435,7 @@ impl Outline {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let id = episode.id;
-        let selected = id == self.selected;
+        let selected = self.selected == Some(id);
         let renaming = self.rename.as_ref().is_some_and(|rename| rename.id == id);
         let (focus, focused) = keyed_focus(format!("episode-{id}"), window, cx);
         div()
@@ -410,6 +455,7 @@ impl Outline {
             .child(
                 div()
                     .id(("episode", id))
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -422,6 +468,17 @@ impl Outline {
                         row.track_focus(&focus)
                             .cursor_pointer()
                             .on_click(cx.listener(move |outline, _, _, cx| outline.select(id, cx)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                                    cx.emit(Grabbed {
+                                        id,
+                                        position: event.position,
+                                        moved: false,
+                                    });
+                                }),
+                            )
+                            .child(grab_by_touch(id, cx.entity()))
                     })
                     .child(
                         Icon::new(IconName::FileText)
@@ -470,6 +527,30 @@ impl Outline {
         }
         rows
     }
+}
+
+/// 指では、長押ししてから話をつかむ。すぐ動かすと、一覧を送る。
+fn grab_by_touch(id: Id, outline: Entity<Outline>) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+                if phase.bubble() && event.phase == TouchPhase::Started && hitbox.is_hovered(window)
+                {
+                    window.prevent_default();
+                    outline.update(cx, |_, cx| {
+                        cx.emit(Grabbed {
+                            id,
+                            position: event.position,
+                            moved: true,
+                        });
+                    });
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
 impl Render for Outline {
