@@ -1,6 +1,6 @@
-//! 執筆画面の枠。
+//! 画面の枠。本棚か、開いた作品の執筆画面を出す。
 //!
-//! 左の帯とサイドバーは同じ地に置き、執筆面だけを縁の付いた1枚の面にする。
+//! 左の帯とサイドバーは同じ地に置き、本棚と執筆面だけを縁の付いた1枚の面にする。
 //! 窓の一番下には細い帯がある。
 
 use egpui::{
@@ -17,6 +17,7 @@ use crate::{
     EnabledPlugins,
     assets::PANEL_RIGHT,
     desk::{Desk, OpenRight},
+    library::{self, Library, OpenWork, WorkId},
     look::theme,
     outline::{self, Grabbed, Outline, Selected},
     status::{Online, Status},
@@ -68,6 +69,14 @@ struct Widths {
     right: Option<f32>,
 }
 
+/// 一度開いた作品の執筆面。本棚に戻っても、開いていたタブを残す。
+struct Writing {
+    work: WorkId,
+    outline: Entity<Outline>,
+    desk: Entity<Desk>,
+    _events: [Subscription; 4],
+}
+
 pub(crate) struct Shell {
     pub entries: Vec<Entry>,
     /// 知らない id も残す。新しい版で足したプラグインの設定を、古い版で消さないため。
@@ -82,10 +91,11 @@ pub(crate) struct Shell {
     /// 利用者が決めた幅。窓が狭ければ、これより狭く出す。
     left_width: f32,
     right_width: f32,
-    outline: Entity<Outline>,
-    _outline: [Subscription; 3],
-    desk: Entity<Desk>,
-    _desk: Subscription,
+    library: Entity<Library>,
+    _library: [Subscription; 2],
+    writings: Vec<Writing>,
+    /// 開いている作品。`None` なら本棚を出す。
+    open: Option<WorkId>,
     focus: FocusHandle,
     _appearance: Subscription,
     _online: Subscription,
@@ -105,24 +115,10 @@ impl Shell {
             cx.set_global(theme(window.appearance()));
             cx.refresh_windows();
         });
-        let outline = cx.new(|cx| Outline::new(window, cx));
-        let selected = cx.subscribe_in(&outline, window, |shell, _, _: &Selected, window, cx| {
-            shell.reveal_desk(window, cx);
-        });
-        let grabbed = cx.subscribe_in(
-            &outline,
-            window,
-            |shell, _, grabbed: &Grabbed, window, cx| {
-                // 長押しした話を置けるように、隠れている執筆面を出す。
-                if grabbed.moved {
-                    shell.reveal_desk(window, cx);
-                }
-            },
-        );
-        let changed = cx.observe(&outline, |_, _, cx| cx.notify());
-        let desk = cx.new(|cx| Desk::new(outline.clone(), window, cx));
-        let open_right = cx.subscribe(&desk, |shell, _, _: &OpenRight, cx| {
-            shell.set_right_open(true, cx);
+        let library = cx.new(|cx| Library::new(window, cx));
+        let changed = cx.observe(&library, |_, _, cx| cx.notify());
+        let opened = cx.subscribe_in(&library, window, |shell, _, work: &OpenWork, window, cx| {
+            shell.open_work(work.id, work.write, window, cx);
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -144,16 +140,97 @@ impl Shell {
             right_open: false,
             left_width: PANEL_WIDTH,
             right_width: RIGHT_WIDTH,
-            outline,
-            _outline: [selected, grabbed, changed],
-            desk,
-            _desk: open_right,
+            library,
+            _library: [changed, opened],
+            writings: Vec::new(),
+            open: None,
             focus,
             _appearance: appearance,
             _online: cx.observe_global::<Online>(|_, cx| cx.notify()),
         };
         shell.refresh_plugins(window, cx);
         shell
+    }
+
+    fn writing(&self) -> Option<&Writing> {
+        let open = self.open?;
+        self.writings.iter().find(|writing| writing.work == open)
+    }
+
+    /// 作品を開く。`write` なら、すぐ書けるようにする。
+    fn open_work(&mut self, id: WorkId, write: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(outline) = self.library.read(cx).outline(id) else {
+            return;
+        };
+        if self.writings.iter().all(|writing| writing.work != id) {
+            self.writings
+                .push(Self::start_writing(id, outline, window, cx));
+        }
+        self.library
+            .update(cx, |library, cx| library.note_opened(id, cx));
+        self.open = Some(id);
+        self.panel = None;
+        self.reveal_desk(window, cx);
+        // 右のサイドバーは、作品が替わっても開いたままにする。
+        self.set_right_open(self.right_open, cx);
+        // 本棚の欄や行は消えるので、焦点を残さない。
+        window.focus(&self.focus, cx);
+        if write && let Some(writing) = self.writing() {
+            writing
+                .desk
+                .clone()
+                .update(cx, |desk, cx| desk.write(window, cx));
+        }
+    }
+
+    fn start_writing(
+        work: WorkId,
+        outline: Entity<Outline>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Writing {
+        let selected = cx.subscribe_in(&outline, window, |shell, _, _: &Selected, window, cx| {
+            shell.reveal_desk(window, cx);
+        });
+        let grabbed = cx.subscribe_in(
+            &outline,
+            window,
+            |shell, _, grabbed: &Grabbed, window, cx| {
+                // 長押しした話を置けるように、隠れている執筆面を出す。
+                if grabbed.moved {
+                    shell.reveal_desk(window, cx);
+                }
+            },
+        );
+        let changed = cx.observe(&outline, |_, _, cx| cx.notify());
+        let desk = cx.new(|cx| Desk::new(outline.clone(), window, cx));
+        let open_right = cx.subscribe(&desk, |shell, _, _: &OpenRight, cx| {
+            shell.set_right_open(true, cx);
+        });
+        Writing {
+            work,
+            outline,
+            desk,
+            _events: [selected, grabbed, changed, open_right],
+        }
+    }
+
+    /// 本棚に戻る。もう本棚なら、サイドバーを出す。
+    fn show_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open.take().is_none() {
+            return self.show_sidebar(cx);
+        }
+        window.focus(&self.focus, cx);
+        self.panel = None;
+        if is_compact(window) {
+            self.sidebar_open = Some(false);
+        }
+        cx.notify();
+    }
+
+    /// 右のサイドバーは、執筆画面にだけ出す。
+    fn right_shown(&self) -> bool {
+        self.right_open && self.open.is_some()
     }
 
     /// 許されることが変わったプラグインだけ、差し込むものを作り直す。
@@ -197,7 +274,7 @@ impl Shell {
         let online = cx.try_global::<Online>().is_none_or(|online| online.0);
         if !online {
             Status::Offline
-        } else if self.outline.read(cx).saved() {
+        } else if self.library.read(cx).saved(cx) {
             Status::Saved
         } else {
             Status::Unsaved
@@ -223,8 +300,12 @@ impl Shell {
 
     fn set_right_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.right_open = open;
-        self.desk
-            .update(cx, |desk, cx| desk.set_right_open(open, cx));
+        if let Some(writing) = self.writing() {
+            writing
+                .desk
+                .clone()
+                .update(cx, |desk, cx| desk.set_right_open(open, cx));
+        }
         cx.notify();
     }
 
@@ -245,7 +326,7 @@ impl Shell {
         let compact = is_compact(window);
         let room = f32::from(window.viewport_size().width) - RAIL_WIDTH - DESK_WIDTH;
         let open = !compact && (self.panel.is_some() || self.sidebar_open(compact));
-        let beside = self.right_open && !self.right_covers(window);
+        let beside = self.right_shown() && !self.right_covers(window);
         let right = beside.then(|| {
             let left = if open {
                 self.left_width.min(PANEL_WIDTH)
@@ -314,6 +395,10 @@ impl Shell {
 
     fn top_left(&self, compact: bool, open: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = cx.entity();
+        let title = match self.open {
+            Some(work) => self.library.read(cx).name(work),
+            None => "Fuminel".into(),
+        };
         div()
             .flex_none()
             .h(px(TOP_HEIGHT))
@@ -338,16 +423,23 @@ impl Shell {
             .when(open, |top| {
                 top.child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .pl(px(17.))
+                        .pr(px(8.))
+                        .truncate()
                         .font_weight(FontWeight::MEDIUM)
-                        .child("Fuminel"),
+                        .child(title),
                 )
             })
     }
 
     fn rail(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let shell = cx.entity();
-        let items = self.entries.iter().flat_map(|entry| {
+        let writing = self.open.is_some();
+        // プラグインは執筆画面で使う。
+        let used = if writing { &self.entries[..] } else { &[] };
+        let items = used.iter().flat_map(|entry| {
             let plugin = entry.plugin.manifest().id;
             let shell = shell.clone();
             entry.contributions.rail.iter().map(move |item| {
@@ -364,6 +456,7 @@ impl Shell {
                     })
             })
         });
+        let library = shell.clone();
         let sidebar = shell.clone();
         let trash = shell.clone();
         let settings = shell.clone();
@@ -376,13 +469,15 @@ impl Shell {
             .flex_col()
             .items_center()
             .gap(px(4.))
-            .child(
-                rail_button("writing", IconName::BookOpen, "執筆")
-                    .selected(self.sidebar_open(compact) && self.panel.is_none())
-                    .on_click(move |_, _, cx| {
-                        sidebar.update(cx, |shell, cx| shell.show_sidebar(cx))
-                    }),
-            )
+            .when(writing, |rail| {
+                rail.child(
+                    rail_button("writing", IconName::BookOpen, "執筆")
+                        .selected(self.sidebar_open(compact) && self.panel.is_none())
+                        .on_click(move |_, _, cx| {
+                            sidebar.update(cx, |shell, cx| shell.show_sidebar(cx))
+                        }),
+                )
+            })
             .children(items)
             .child(
                 canvas(
@@ -392,6 +487,14 @@ impl Shell {
                     |_, _, _, _| (),
                 )
                 .flex_1(),
+            )
+            // 上は作品の中の切り替え、下は作品の外のもの。
+            .child(
+                rail_button("library", IconName::Library, "本棚")
+                    .selected(!writing && self.panel.is_none())
+                    .on_click(move |_, window, cx| {
+                        library.update(cx, |shell, cx| shell.show_library(window, cx))
+                    }),
             )
             .child(
                 rail_button("trash", IconName::Trash2, "ゴミ箱")
@@ -409,23 +512,29 @@ impl Shell {
             )
     }
 
-    /// ゴミ箱。章と話のあとに、プラグインの中身を並べる。
+    /// ゴミ箱。本棚では作品を、執筆画面では章と話のあとにプラグインの中身を並べる。
     fn trash(&self, cx: &App) -> impl IntoElement + use<> {
-        let outline = outline::trash(&self.outline, cx).into_any_element();
-        let plugins = self.entries.iter().filter_map(|entry| {
-            let list = entry.contributions.trash.clone()?;
-            Some((entry.plugin.manifest().name, list.into_any_element()))
+        let lists = match self.writing() {
+            None => vec![("作品", library::trash(&self.library, cx).into_any_element())],
+            Some(writing) => {
+                let outline = outline::trash(&writing.outline, cx).into_any_element();
+                let plugins = self.entries.iter().filter_map(|entry| {
+                    let list = entry.contributions.trash.clone()?;
+                    Some((entry.plugin.manifest().name, list.into_any_element()))
+                });
+                std::iter::once(("章と話", outline))
+                    .chain(plugins)
+                    .collect()
+            }
+        };
+        let sections = lists.into_iter().map(|(name, list)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(PanelHeading::new(name))
+                .child(list)
         });
-        let sections = std::iter::once(("章と話", outline))
-            .chain(plugins)
-            .map(|(name, list)| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .child(PanelHeading::new(name))
-                    .child(list)
-            });
         side_panel("trash-panel")
             .px(px(8.))
             .pt(px(4.))
@@ -506,13 +615,15 @@ impl Render for Shell {
             Some(Panel::Settings) => Some(self.settings(cx).into_any_element()),
             Some(Panel::Trash) => Some(self.trash(cx).into_any_element()),
             Some(Panel::Plugin { plugin, item }) => self.plugin_panel(plugin, item),
-            None => self
-                .sidebar_open(compact)
-                .then(|| self.outline.clone().into_any_element()),
+            None => self.sidebar_open(compact).then(|| match self.writing() {
+                Some(writing) => writing.outline.clone().into_any_element(),
+                None => library::side(&self.library, cx).into_any_element(),
+            }),
         };
         let open = side.is_some();
         let covered = compact && open;
-        let right_covers = self.right_covers(window);
+        let right_shown = self.right_shown();
+        let right_covers = right_shown && self.right_covers(window);
         let widths = self.widths(window);
         let left_width = px(RAIL_WIDTH + widths.left.unwrap_or(0.));
         let status = px(if compact { 0. } else { STATUS_HEIGHT });
@@ -554,21 +665,29 @@ impl Render for Shell {
                             .child(side)
                     })),
             );
+        let writing = self.open.is_some();
         let overlays: Vec<_> = self
             .entries
             .iter()
+            .filter(|_| writing)
             .filter_map(|entry| entry.contributions.overlay.clone())
             .map(|overlay| div().absolute().inset_0().child(overlay))
             .collect();
+        let page = match self.writing() {
+            Some(writing) => writing.desk.clone().into_any_element(),
+            None => {
+                let width = f32::from(window.viewport_size().width - left_width);
+                self.library.update(cx, |library, _| library.width = width);
+                self.library.clone().into_any_element()
+            }
+        };
         let work = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
-            .when(!(self.right_open && right_covers), |work| {
-                work.child(self.desk.clone())
-            })
-            .when(self.right_open, |work| {
+            .when(!right_covers, |work| work.child(page))
+            .when(right_shown, |work| {
                 work.child(self.right(compact, widths.right, cx))
             });
         let root = div()

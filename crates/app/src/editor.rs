@@ -33,7 +33,7 @@ pub(crate) struct Editor {
 
 enum Body {
     Horizontal(Horizontal),
-    Vertical(Entity<VerticalText>, #[expect(dead_code)] Subscription),
+    Vertical(Entity<VerticalText>, #[expect(dead_code)] [Subscription; 2]),
 }
 
 struct Horizontal {
@@ -43,7 +43,7 @@ struct Horizontal {
     seen: (usize, Size<Pixels>),
     /// 書いていなくても、カーソルが見える所まで一度だけ送る。
     reveal: bool,
-    _subscription: Subscription,
+    _events: [Subscription; 2],
 }
 
 impl EventEmitter<Focused> for Editor {}
@@ -123,12 +123,13 @@ impl Editor {
             TextInputEvent::Focus => cx.emit(Focused),
             _ => {}
         });
+        let settled = cx.observe(&input, |editor, _, cx| editor.count(cx));
         Body::Horizontal(Horizontal {
             input,
             scroll: ScrollHandle::new(),
             seen: Default::default(),
             reveal: false,
-            _subscription: subscription,
+            _events: [subscription, settled],
         })
     }
 
@@ -145,13 +146,26 @@ impl Editor {
             }
             VerticalEvent::Focus => cx.emit(Focused),
         });
-        Body::Vertical(input, subscription)
+        let settled = cx.observe(&input, |editor, _, cx| editor.count(cx));
+        Body::Vertical(input, [subscription, settled])
     }
 
     fn write(&mut self, text: String, cx: &mut Context<Self>) {
         let episode = self.episode;
         self.outline
             .update(cx, |outline, cx| outline.write(episode, text.into(), cx));
+        self.count(cx);
+    }
+
+    /// 変換の途中でなければ、書いた字数を数える。
+    fn count(&self, cx: &mut Context<Self>) {
+        let composing = match &self.body {
+            Body::Horizontal(body) => body.input.read(cx).is_composing(),
+            Body::Vertical(input, _) => input.read(cx).is_composing(),
+        };
+        if !composing {
+            self.outline.update(cx, |outline, cx| outline.count(cx));
+        }
     }
 
     fn value<'a>(&self, cx: &'a App) -> &'a str {

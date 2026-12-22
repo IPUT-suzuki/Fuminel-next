@@ -173,6 +173,11 @@ impl VerticalText {
         &self.text
     }
 
+    /// かな漢字変換の途中か。
+    pub fn is_composing(&self) -> bool {
+        self.marked.is_some()
+    }
+
     pub fn cursor(&self) -> usize {
         if self.reversed {
             self.selection.start

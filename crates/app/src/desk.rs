@@ -510,6 +510,11 @@ impl Desk {
         self.write_shown(pane, window, cx);
     }
 
+    /// 最後に触った面の話を、すぐ書けるようにする。
+    pub fn write(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_shown(self.active, window, cx);
+    }
+
     /// 出している話を、すぐ書けるようにする。指では、書き始めるまでキーボードを出さない。
     fn write_shown(&self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !window.last_input_was_touch()

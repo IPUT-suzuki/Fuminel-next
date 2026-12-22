@@ -11,6 +11,8 @@ fuminel-jlreq.workspace = true
 fuminel-plugin.workspace = true
 fuminel-sticky-notes.workspace = true
 gpui.workspace = true
+# gpui が使っているものと同じ版。Web 版では、時刻と時間帯をブラウザから取る
+jiff = "0.2"
 web-time = "1.1"
 
 [lints]

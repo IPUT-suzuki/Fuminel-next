@@ -8,12 +8,14 @@ use egpui::{
 };
 use fuminel_plugin::fold;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, FontWeight,
-    HitboxBehavior, LongPressEvent, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString,
-    Subscription, TouchPhase, Window, canvas, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FontWeight, HitboxBehavior,
+    LongPressEvent, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription,
+    TouchPhase, Window, canvas, div, prelude::*, px,
 };
 
-use crate::{assets::PENCIL, shell::is_compact};
+use jiff::Zoned;
+
+use crate::{activity::added, assets::PENCIL, rename::Rename, shell::is_compact};
 
 /// 章と話で重ならない番号。
 pub(crate) type Id = usize;
@@ -136,16 +138,6 @@ struct Menu {
     at: Point<Pixels>,
 }
 
-/// 行の下に出す、名前を変える欄。
-struct Rename {
-    id: Id,
-    place: Place,
-    input: Entity<TextInput>,
-    /// 欄を開く前に焦点があった所。
-    before: Option<FocusHandle>,
-    _events: Subscription,
-}
-
 /// 利用者が一覧で話を選んだか、足した。
 pub(crate) struct Selected {
     pub id: Id,
@@ -167,6 +159,9 @@ pub(crate) struct Grabbed {
     pub moved: bool,
 }
 
+/// 本文に書いた字数。
+pub(crate) struct Wrote(pub usize);
+
 pub(crate) struct Outline {
     chapters: Vec<Chapter>,
     /// 執筆面にタブが無いときは `None`。
@@ -176,8 +171,13 @@ pub(crate) struct Outline {
     next: Id,
     /// 章と話に、保存していない変更が無い。保存する仕組みを作ったら、保存できたときに `true` に戻す。
     saved: bool,
+    /// 最後に変えた日時。
+    edited: Zoned,
+    /// 書いた字数をまだ数えていない話と、その変える前の本文。
+    uncounted: Option<(Id, SharedString)>,
     search: Entity<TextInput>,
-    rename: Option<Rename>,
+    /// 行の下に出す、名前を変える欄。
+    rename: Option<Rename<(Id, Place)>>,
     menu: Option<Menu>,
     scroll: ScrollHandle,
     /// 次に描くとき、足した章か話の行が見える所まで送る。
@@ -188,6 +188,7 @@ pub(crate) struct Outline {
 impl EventEmitter<Selected> for Outline {}
 impl EventEmitter<Grabbed> for Outline {}
 impl EventEmitter<Sent> for Outline {}
+impl EventEmitter<Wrote> for Outline {}
 
 impl Outline {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -210,6 +211,8 @@ impl Outline {
             chapter: None,
             next: 2,
             saved: true,
+            edited: Zoned::now(),
+            uncounted: None,
             search,
             rename: None,
             menu: None,
@@ -290,6 +293,30 @@ impl Outline {
         self.saved
     }
 
+    /// 最後に変えた日時。
+    pub fn edited(&self) -> &Zoned {
+        &self.edited
+    }
+
+    fn change(&mut self) {
+        self.saved = false;
+        self.edited = Zoned::now();
+    }
+
+    /// ゴミ箱に入れていない話の、名前と本文。
+    pub fn episodes(&self) -> impl Iterator<Item = (Id, SharedString, &SharedString)> {
+        self.listed()
+            .flat_map(Chapter::listed)
+            .enumerate()
+            .map(|(index, episode)| {
+                (
+                    episode.entry.id,
+                    episode_name(index, episode),
+                    &episode.text,
+                )
+            })
+    }
+
     pub fn write(&mut self, id: Id, text: SharedString, cx: &mut Context<Self>) {
         let episode = self
             .chapters
@@ -297,9 +324,23 @@ impl Outline {
             .flat_map(|chapter| &mut chapter.episodes)
             .find(|episode| episode.entry.id == id);
         if let Some(episode) = episode {
-            episode.text = text;
-            self.saved = false;
+            let before = std::mem::replace(&mut episode.text, text);
+            if self.uncounted.as_ref().is_none_or(|(of, _)| *of != id) {
+                self.count(cx);
+                self.uncounted = Some((id, before));
+            }
+            self.change();
             cx.notify();
+        }
+    }
+
+    /// 書いた字数を数える。変換の途中の読みを数えないように、変換が終わってから呼ぶ。
+    pub fn count(&mut self, cx: &mut Context<Self>) {
+        if let Some((id, before)) = self.uncounted.take() {
+            let count = added(&before, &self.text(id));
+            if count > 0 {
+                cx.emit(Wrote(count));
+            }
         }
     }
 
@@ -318,7 +359,7 @@ impl Outline {
         self.chapters.push(Chapter::new(id, Vec::new()));
         self.chapter = Some(id);
         self.reveal = Some(id);
-        self.saved = false;
+        self.change();
         self.clear_search(cx);
         cx.notify();
         id
@@ -331,7 +372,7 @@ impl Outline {
         chapter.folded = false;
         chapter.episodes.push(Episode::new(id));
         self.reveal = Some(id);
-        self.saved = false;
+        self.change();
         self.clear_search(cx);
         cx.notify();
         Some(id)
@@ -374,7 +415,7 @@ impl Outline {
         if let Some(entry) = self.entry_mut(id) {
             let marked = entry.mark(mark);
             *marked = !*marked;
-            self.saved = false;
+            self.change();
             cx.notify();
         }
     }
@@ -384,7 +425,7 @@ impl Outline {
         let name = self.name(id);
         if let Some(entry) = self.entry_mut(id) {
             entry.trashed = Some(name);
-            self.saved = false;
+            self.change();
             cx.notify();
         }
     }
@@ -401,7 +442,7 @@ impl Outline {
             }
             chapter.entry.trashed = None;
         }
-        self.saved = false;
+        self.change();
         cx.notify();
     }
 
@@ -410,32 +451,14 @@ impl Outline {
         let Some(title) = self.entry_mut(id).map(|entry| entry.title.clone()) else {
             return;
         };
-        let before = window.focused(cx);
-        let input = cx.new(|cx| {
-            let mut input = TextInput::new(window, cx)
-                .default_value(title)
-                .placeholder(shown)
-                .text_size(px(13.));
-            input.select_all(cx);
-            input.focus(window, cx);
-            input
-        });
-        let events = cx.subscribe_in(&input, window, |outline, _, event, window, cx| {
-            let (keep, back) = match event {
-                TextInputEvent::Enter => (true, true),
-                TextInputEvent::Blur => (true, false),
-                TextInputEvent::Escape => (false, true),
-                _ => return,
-            };
-            outline.end_rename(keep, back, window, cx);
-        });
-        self.rename = Some(Rename {
-            id,
-            place,
-            input,
-            before,
-            _events: events,
-        });
+        self.rename = Some(Rename::start(
+            (id, place),
+            title,
+            shown,
+            Self::end_rename,
+            window,
+            cx,
+        ));
         cx.notify();
     }
 
@@ -445,19 +468,16 @@ impl Outline {
         let Some(rename) = self.rename.take() else {
             return;
         };
-        let title = rename.input.read(cx).value().trim().to_owned();
+        let title = rename.title(cx);
         if keep
-            && let Some(entry) = self.entry_mut(rename.id)
+            && let Some(entry) = self.entry_mut(rename.target.0)
             && entry.title != title
         {
             entry.title = title;
-            self.saved = false;
+            self.change();
         }
         if back {
-            match rename.before {
-                Some(before) => window.focus(&before, cx),
-                None => egpui::focus::leave(window, cx),
-            }
+            rename.give_back(window, cx);
         }
         cx.notify();
     }
@@ -465,7 +485,7 @@ impl Outline {
     /// 名前を変えている行なら、その下に欄を出す。
     fn with_field(&self, id: Id, place: Place, row: ListRow) -> AnyElement {
         match &self.rename {
-            Some(rename) if rename.id == id && rename.place == place => div()
+            Some(rename) if rename.target == (id, place) => div()
                 .relative()
                 .flex_none()
                 .child(row)

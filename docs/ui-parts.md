@@ -25,6 +25,27 @@
 | 設定の見出しと説明 | `settings.rs` `settings` | 対応済み | `PanelHeading`・`PanelNote` |
 | 帯・サイドバー・執筆面・下のバーの配置 | `shell.rs` `render`・`side_panel` | 対象外 | このアプリだけの配置 |
 
+## 本棚（`crates/app/src/library.rs`）
+
+| 場所 | コード | 状態 | egpui の部品・理由 |
+|---|---|---|---|
+| 作品のフォルダ | `folder` | 対応済み | `PaperFolder`・`IconButton` |
+| 一覧の作品の行 | `row` | 対応済み | `ListRow`・`PaperFolderSwatch`・`IconButton` |
+| 作品のメニューと、並べ替えのメニュー | `work_menu`・`menu` | 対応済み | `PopupMenu` |
+| 題名を変える欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
+| 検索欄、表示の切り替え、並べ替えのボタン | `tools` | 対応済み | `SearchField`・`IconButton`・`Button` |
+| 「続きから」の札 | `resume` | 対応済み | `ResumeCard` |
+| 書いた字数の、ヒートマップとグラフ、長さの切り替え | `activity.rs` `card` | 対応済み | `ActivityHeatmap`・`BarChart`・`chart::SegmentedControl` |
+| 書いた字数の札の縁と見出し | `activity.rs` `card` | 対象外 | このアプリだけの配置 |
+| 先頭の「新しい作品」 | `add_tile` | 対応済み | `AddTile` |
+| 作品が無いときの、名作の書き出しのフォルダ | `openings.rs` | 対応済み | `PaperFolder` |
+| 作品が無いときのボタン | `empty` | 対応済み | `Button` |
+| 当たりが無いとき・保存されないことの文 | `render` | 対応済み | `PanelNote` |
+| 本棚の面のスクロールバー | `render` | 対応済み | `Scrollbar` |
+| 隣の面の「新しい作品」・絞り込み・最近の作品 | `side` | 対応済み | `ListRow`・`PanelHeading`・`PaperFolderSwatch` |
+| ゴミ箱の作品の行と、戻すボタン、空のときの文 | `trash` | 対応済み | `ListRow`・`IconButton`・`PanelNote` |
+| 本棚の見出しと、フォルダの並べ方 | `heading`・`render` | 対象外 | このアプリだけの配置 |
+
 ## 目次（`crates/app/src/outline.rs`）
 
 | 場所 | コード | 状態 | egpui の部品・理由 |
