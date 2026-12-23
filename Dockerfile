@@ -39,7 +39,8 @@ cargo fetch --locked
 PROFILE=release ./apps/web/build.sh
 cargo build --locked --release -p fuminel-server
 mkdir /out
-cp -r target/site target/release/fuminel-server /out/
+# target/site はリンクなので、指す先の中身を写す。
+cp -rL target/site target/release/fuminel-server /out/
 SH
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979

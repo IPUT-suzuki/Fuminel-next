@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Web 版を target/site/ に作る。配信用は PROFILE=release で、小さく作ってよく圧縮する。
-# 途中で止まっても前のものが残るように、別の所に作り、できてから入れ替える。
+# いつ止まっても配信するものが残るように、target/site はリンクにし、別のフォルダに作ってから指す先を替える。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 profile="${PROFILE:-fast}"
 target="${CARGO_TARGET_DIR:-target}"
-site=target/site.new
 
 cargo build --locked --profile "$profile" --target wasm32-unknown-unknown -p fuminel-web
-rm -rf "$site"
-mkdir -p "$site/app" "$site/fonts"
+mkdir -p target
+site=$(mktemp -d target/site-XXXXXX)
+chmod 755 "$site"
+mkdir "$site/app" "$site/fonts"
 wasm-bindgen --target web --no-typescript --remove-name-section --out-dir "$site/app" \
   "$target/wasm32-unknown-unknown/$profile/fuminel_web.wasm"
 cp apps/web/www/* "$site/"
@@ -99,5 +100,11 @@ PROFILE="$profile" SITE="$site" node -e '
       fs.writeFileSync(path.join(SITE, `${file}.gz`), zlib.gzipSync(bytes, { level: 9 }))
   }'
 
-rm -rf target/site
-mv "$site" target/site
+# 前の build.sh が作ったものは、リンクではなくフォルダになっている。
+if [[ -d target/site && ! -L target/site ]]; then mv target/site target/site-old; fi
+ln -s "${site#target/}" "$site/link"
+# mv は、リンクの指すフォルダの中に移してしまう。
+SITE="$site" node -e 'require("node:fs").renameSync(`${process.env.SITE}/link`, "target/site")'
+for old in target/site-*; do
+  if [[ "$old" != "$site" ]]; then rm -rf "$old"; fi
+done
