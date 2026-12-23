@@ -120,10 +120,11 @@ impl Editor {
             input.move_to(cursor, cx);
             input
         });
-        let subscription = cx.subscribe(&input, |_, _, event, cx| {
-            if let TextInputEvent::Focus = event {
-                cx.emit(Focused);
-            }
+        let subscription = cx.subscribe(&input, |editor, _, event, cx| match event {
+            TextInputEvent::Focus => cx.emit(Focused),
+            // 焦点が外れて確定した変換は、欄の知らせでは届かない。
+            TextInputEvent::Blur => editor.sync(cx),
+            _ => {}
         });
         let changed = cx.observe(&input, |editor, _, cx| editor.sync(cx));
         Body::Horizontal(Horizontal {

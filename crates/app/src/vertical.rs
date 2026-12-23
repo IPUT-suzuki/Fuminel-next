@@ -117,7 +117,9 @@ impl VerticalText {
                 this.selecting = false;
                 this.marked = None;
                 this.record();
-                cx.notify();
+                // 描いている間の知らせは届かないので、描き終えてから、確定した変換を知らせる。
+                let this = cx.entity();
+                cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
             }),
         ];
         let mut this = Self {

@@ -8,7 +8,7 @@ use std::{
 
 use egpui::{
     Icon, IconButton, IconName, StickyNote, StickyNotePile, StickyNotePileEdge,
-    StickyNoteSide as Side, StickyNoteTab, StickyNoteTone, TextInput,
+    StickyNoteSide as Side, StickyNoteTab, StickyNoteTone, TextInput, TextInputEvent,
 };
 use fuminel_plugin::{Frame, ItemText, Items};
 use gpui::{
@@ -33,7 +33,7 @@ const THRESHOLD: f64 = 4.;
 struct Field {
     input: Entity<TextInput>,
     text: Box<dyn ItemText>,
-    _change: Subscription,
+    _changes: [Subscription; 2],
 }
 
 /// つかんでいるもの。
@@ -183,14 +183,22 @@ impl Board {
                 .placeholder_color(StickyNoteTone::ink().opacity(0.6))
                 .selection_color(StickyNoteTone::ink().opacity(0.2))
         });
-        let change = cx.observe(&input, move |board, _, cx| board.sync(id, cx));
+        let changes = [
+            cx.observe(&input, move |board, _, cx| board.sync(id, cx)),
+            // 焦点が外れて確定した変換は、欄の知らせでは届かない。
+            cx.subscribe(&input, move |board, _, event, cx| {
+                if let TextInputEvent::Blur = event {
+                    board.sync(id, cx);
+                }
+            }),
+        ];
         let text = self.items.text(id, cx);
         self.fields.insert(
             id,
             Field {
                 input,
                 text,
-                _change: change,
+                _changes: changes,
             },
         );
     }
