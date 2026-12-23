@@ -98,9 +98,15 @@ impl Settings {
             _ if online => "つながっています。".into(),
             _ => "つながっていません。書いたものは、つながったときに送ります。".into(),
         };
+        let sending = state.sending();
         let usage = state.usage.map(|usage| {
             let (used, limit) = (megabytes(usage.used), megabytes(usage.limit));
-            format!("{limit} のうち {used} を使用中")
+            // 0.1MB に届かないものは、すぐに送り終わる。
+            let sending = match sending >= 100_000 {
+                true => format!("（ほかに {} を送信待ち）", megabytes(sending)),
+                false => String::new(),
+            };
+            format!("{limit} のうち {used} を使用中{sending}")
         });
         let again = (state.halt() == Some(Halt::Login)).then(|| {
             button("log-in-again", "ログイン", ButtonVariant::Primary)

@@ -234,7 +234,10 @@ pub(crate) struct Cloud {
     erasing: BTreeSet<Doc>,
     /// ほかの画面が送らずに閉じた変更が無いかを、しばらくして確かめる。
     looking: Option<Task<()>>,
+    /// クラウドに残ったと分かっている分だけを数える。
     pub usage: Option<Usage>,
+    /// 送って、残ったという返事を待っているものの大きさ。
+    sending: HashMap<Doc, u64>,
     pub devices: Vec<Device>,
     recovery: Option<[u8; 32]>,
     pub asks: Vec<(Request, String)>,
@@ -292,6 +295,7 @@ impl Cloud {
                     erasing: BTreeSet::new(),
                     looking: None,
                     usage: None,
+                    sending: HashMap::new(),
                     devices: Vec::new(),
                     recovery: None,
                     asks: Vec::new(),
@@ -360,6 +364,11 @@ impl Cloud {
         self.watched.keys().find_map(|doc| self.docs.trouble(*doc))
     }
 
+    /// 送って、返事を待っているものの大きさ。
+    pub fn sending(&self) -> u64 {
+        self.sending.values().sum()
+    }
+
     /// 端末の名前。もう無い端末なら `None`。
     pub fn device_name(&self, id: u64) -> Option<&str> {
         let device = self.devices.iter().find(|device| device.id == id);
@@ -400,6 +409,7 @@ impl Cloud {
         self.docs.disconnect();
         self.fetching = None;
         self.behind.clear();
+        self.sending.clear();
         for watched in self.watched.values_mut() {
             watched.push = None;
             watched.staging = false;
@@ -669,7 +679,32 @@ impl Cloud {
         }
     }
 
+    /// 届いたものから、クラウドの使用量を進める。いくつもの理由で、同じものがもう一度届くことがある。
+    fn count(&mut self, doc: Doc, message: &ToClient) {
+        let (seq, size) = match message {
+            ToClient::Kept { seq, .. } => (*seq, self.sending.remove(&doc).unwrap_or_default()),
+            ToClient::Batch { sealed, .. } => (sealed.seq, sealed.bytes.len() as u64),
+            ToClient::Opened { opened, .. } => {
+                self.sending.remove(&doc);
+                (opened.head, 0)
+            }
+            ToClient::Full { .. } | ToClient::Stale { .. } | ToClient::Erased { .. } => {
+                self.sending.remove(&doc);
+                return;
+            }
+            _ => return,
+        };
+        let head = self.heads.entry(doc).or_default();
+        if seq > *head {
+            *head = seq;
+            if let Some(usage) = &mut self.usage {
+                usage.used += size;
+            }
+        }
+    }
+
     fn hear_doc(&mut self, doc: Doc, message: ToClient, cx: &mut Context<Self>) {
+        self.count(doc, &message);
         // 閉じたあとに、行き違いで届いたもの。
         let Some(document) = self.document(doc) else {
             return;
@@ -933,8 +968,8 @@ impl Cloud {
                 (push, docs.compact(doc, replica))
             })
         });
-        if let (Some(ToServer::Push { bytes, .. }), Some(usage)) = (&push, &mut self.usage) {
-            usage.used += bytes.len() as u64;
+        if let Some(ToServer::Push { bytes, .. }) = &push {
+            self.sending.insert(doc, bytes.len() as u64);
         }
         for message in [push, compact].into_iter().flatten() {
             self.send(&message);
