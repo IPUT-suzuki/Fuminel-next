@@ -6,9 +6,11 @@
 
 | 環境 | アドレス | ブランチ | 見られる人 |
 |---|---|---|---|
-| dev | `https://fuminel-dev.mobula-labs.dev` | `dev` | オーナーだけ（Cloudflare Access） |
+| dev | `https://dev.fuminel.app` | `dev` | オーナーだけ（Cloudflare Access） |
 
-本番は、まだ作っていない。
+前のアドレス `https://fuminel-dev.mobula-labs.dev` も、同じものを同じ守りの内側で出している。
+
+本番は、まだ作っていない。アドレスは `https://fuminel.app` にする。
 
 ## 新しくなる仕組み
 
@@ -42,9 +44,9 @@ Supabase の3つは、そろえて入れる。1つも無ければ、ログイン
 | 場所 | 値 |
 |---|---|
 | Data API | 無効 |
-| URL Configuration の Site URL / Redirect URLs | `https://fuminel-dev.mobula-labs.dev/` / `https://fuminel-dev.mobula-labs.dev/**` |
+| URL Configuration の Site URL / Redirect URLs | `https://dev.fuminel.app/` / `https://dev.fuminel.app/**` |
 | Sign In / Providers | Google と Email だけ。Email の番号は6桁、期限は600秒 |
-| SMTP | Amazon SES 東京（`email-smtp.ap-northeast-1.amazonaws.com`、587） |
+| SMTP | Amazon SES 東京（`email-smtp.ap-northeast-1.amazonaws.com`、587）。送信元は `noreply@fuminel.app` |
 | メールの文面（Magic link or OTP と Confirm sign up） | リンクを入れず、`{{ .Token }}` を入れる |
 
 サーバーの証明書を確かめるための Supabase の証明書は、`apps/server/supabase-ca.crt` に置き、イメージに入れている（2031年4月まで）。
