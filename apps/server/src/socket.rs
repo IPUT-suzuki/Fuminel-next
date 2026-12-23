@@ -186,7 +186,7 @@ async fn talk(
                 }
                 due = more.then(|| Instant::now() + NEXT);
                 if more || !held.is_empty() {
-                    let space = seat.budget.take(chunk.len());
+                    let space = seat.coming.take(chunk.len());
                     held.push(space.ok_or(Leave::Refused(Refusal::TooMany))?);
                 }
                 if let Some(message) = joiner.join(&chunk, limit).map_err(Leave::Refused)? {

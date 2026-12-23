@@ -336,7 +336,7 @@ impl Store {
     pub async fn size(&self, account: &Account, doc: Doc, seq: u64) -> Result<Option<u64>> {
         let sql = "
             select case when d.erased then -1 else (octet_length(d.manifest)
-                + (select coalesce(sum(octet_length(p.bytes) + 32), 0) from fuminel.parts p
+                + (select coalesce(sum(coalesce(octet_length(p.bytes), 0) + 32), 0) from fuminel.parts p
                     where p.account = $1 and p.doc = $2 and p.seq > $3 and d.base > $3)
                 + (select coalesce(sum(octet_length(b.bytes) + 32), 0) from fuminel.batches b
                     where b.account = $1 and b.doc = $2 and b.seq > $3))::bigint end

@@ -31,12 +31,17 @@ use crate::{
 
 /// 1つのアカウントで、同時につなげる数。
 const LINKS: usize = 30;
-/// そのうち、まだ承認されていない端末の数。別に数え、ログインだけを持つ人が正規の端末を締め出せないようにする。
-const STRANGERS: usize = 5;
-/// 1つのアカウントと、全体で、送りかけか受け取りかけにしてよい大きさ（KiB）。受け取らない端末や、
-/// 送り終えない端末に、メモリを使わせない。
-const SPACE: usize = 128 << 10;
-const WHOLE_SPACE: usize = 512 << 10;
+/// これとは別の、まだ承認されていない端末の数。ログインだけを持つ人が正規の端末を締め出せないようにする。
+/// 席を奪い合うには、これより多くのログインが要る。
+const STRANGERS: usize = 30;
+/// 1つのアカウントと、全体で、端末が送りかけにしてよい大きさ（KiB）。いちばん大きいもの（32MiB）を、
+/// 2台が同時に送れる。
+const COMING: usize = 64 << 10;
+const WHOLE_COMING: usize = 192 << 10;
+/// 1つのアカウントと、全体で、端末が受け取りかけにしてよい大きさ（KiB）。送りかけとは分け、
+/// 片方が埋まっても、もう片方は使えるようにする。
+const GOING: usize = 128 << 10;
+const WHOLE_GOING: usize = 320 << 10;
 /// これより小さいものは、大きさの枠を使わない。ためられる数は [`WAITING`] で限る。
 const TINY: usize = 1 << 10;
 /// 1つの接続に、ためておける数。
@@ -53,14 +58,17 @@ const WRAPPED: usize = 1024;
 const CLAIM: usize = 2048;
 /// 部分の目録の大きさの上限。
 const MANIFEST: usize = 4 << 20;
+/// 一度に替えられる部分の数の上限。目録は1つに18バイトより多く使うので、これより多くは目録に載らない。
+const PARTS: usize = MANIFEST / 18;
 
 pub struct Hub {
     pub store: Store,
     pub login: Login,
     rooms: Mutex<HashMap<Account, Arc<Mutex<Room>>>>,
     next: AtomicU64,
-    /// 全体で使える、残りの大きさ。
-    space: Arc<Semaphore>,
+    /// 全体で使える、残りの大きさ。送りかけと、受け取りかけ。
+    coming: Arc<Semaphore>,
+    going: Arc<Semaphore>,
 }
 
 /// 使ってよい大きさの枠。
@@ -68,17 +76,33 @@ pub struct Hub {
 pub struct Budget {
     account: Arc<Semaphore>,
     whole: Arc<Semaphore>,
+    /// 1つのアカウントの枠。
+    most: usize,
 }
 
 /// 使っている枠。手放すと返す。
 pub type Space = [OwnedSemaphorePermit; 2];
 
 impl Budget {
+    fn new(most: usize, whole: &Arc<Semaphore>) -> Self {
+        Self {
+            account: Arc::new(Semaphore::new(most)),
+            whole: whole.clone(),
+            most,
+        }
+    }
+
     /// `size` バイトの枠を取る。もう無ければ `None`。
     pub fn take(&self, size: usize) -> Option<Space> {
         // 枠より大きいものも、ほかに何も無ければ通す。
-        let size = size.div_ceil(1 << 10).min(SPACE) as u32;
-        let take = |from: &Arc<Semaphore>| from.clone().try_acquire_many_owned(size).ok();
+        let size = size.div_ceil(1 << 10).min(self.most);
+        // 1つのアカウントは、全体の残りの半分までしか使えない。いくつかのアカウントが枠を埋めても、
+        // ほかの人が小さいものを送り、受け取る分は残る。
+        let used = self.most - self.account.available_permits();
+        if used + size > self.whole.available_permits() {
+            return None;
+        }
+        let take = |from: &Arc<Semaphore>| from.clone().try_acquire_many_owned(size as u32).ok();
         Some([take(&self.account)?, take(&self.whole)?])
     }
 }
@@ -97,7 +121,8 @@ struct Room {
     asks: Vec<Ask>,
     /// 最近、承認を頼まれた時刻と、頼んだログイン。
     asked: VecDeque<(Instant, String)>,
-    budget: Budget,
+    coming: Budget,
+    going: Budget,
 }
 
 struct Link {
@@ -133,7 +158,8 @@ pub struct Seat {
     id: u64,
     pub device: Option<u64>,
     pub login: Arc<Session>,
-    pub budget: Budget,
+    /// 送りかけのものの枠。
+    pub coming: Budget,
     token: String,
     nonce: [u8; 32],
     pub out: mpsc::Receiver<Parcel>,
@@ -194,7 +220,7 @@ impl Room {
             return;
         }
         let bytes = Bytes::from(encode(message));
-        let space = (bytes.len() > TINY).then(|| self.budget.take(bytes.len()).map(Arc::new));
+        let space = (bytes.len() > TINY).then(|| self.going.take(bytes.len()).map(Arc::new));
         for link in links {
             match &space {
                 None => link.send_parcel(Parcel {
@@ -282,9 +308,12 @@ impl Room {
 
     /// まだ承認されていない端末の席を1つ空ける。いちばん多く使っているログインの、いちばん古い席にする。
     /// 新しい人を断ると、ログインだけを持つ人が席を埋めて、持ち主が復元コードで戻るのをふさげる。
-    fn make_seat(&mut self) {
+    /// `login` でつないでくる席も数え、同じログインでつなぎ直すだけでは、ほかのログインの席を奪えないようにする。
+    fn make_seat(&mut self, login: &str) {
         let strangers = || self.links.iter().filter(|link| link.device.is_none());
-        let used = |login: &str| strangers().filter(|link| link.login == login).count();
+        let used = |each: &str| {
+            strangers().filter(|link| link.login == each).count() + usize::from(each == login)
+        };
         let old = strangers().max_by_key(|link| (used(&link.login), std::cmp::Reverse(link.id)));
         if let Some(link) = old {
             link.send(&ToClient::Refused(Refusal::TooMany));
@@ -329,7 +358,8 @@ impl Hub {
             login,
             rooms: Mutex::default(),
             next: AtomicU64::new(1),
-            space: Arc::new(Semaphore::new(WHOLE_SPACE)),
+            coming: Arc::new(Semaphore::new(WHOLE_COMING)),
+            going: Arc::new(Semaphore::new(WHOLE_GOING)),
         }
     }
 
@@ -354,10 +384,8 @@ impl Hub {
                     links: Vec::new(),
                     asks: Vec::new(),
                     asked: VecDeque::new(),
-                    budget: Budget {
-                        account: Arc::new(Semaphore::new(SPACE)),
-                        whole: self.space.clone(),
-                    },
+                    coming: Budget::new(COMING, &self.coming),
+                    going: Budget::new(GOING, &self.going),
                 }))
             };
             rooms.entry(account).or_insert_with(new).clone()
@@ -366,7 +394,7 @@ impl Hub {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let close = Arc::new(Notify::new());
         let cut = Arc::new(AtomicBool::new(false));
-        let budget = {
+        let coming = {
             let mut inside = room.lock().await;
             // 部屋の中で確かめ、断るのと行き違いに入れないようにする。
             if self.store.is_denied(&account, &login.id).await? {
@@ -378,7 +406,7 @@ impl Hub {
                 return Err(Leave::Refused(Refusal::TooMany));
             }
             if device.is_none() && count >= STRANGERS {
-                inside.make_seat();
+                inside.make_seat(&login.id);
             }
             let link = Link {
                 id,
@@ -416,11 +444,11 @@ impl Hub {
                 }
             }
             inside.links.push(link);
-            inside.budget.clone()
+            inside.coming.clone()
         };
         Ok(Seat {
             login: Arc::new(login),
-            budget,
+            coming,
             account,
             room,
             id,
@@ -464,9 +492,7 @@ impl Hub {
                     reply(&room, &ToClient::Erased { doc });
                     return Ok(());
                 };
-                let space = room
-                    .budget
-                    .take(usize::try_from(size).unwrap_or(usize::MAX));
+                let space = room.going.take(usize::try_from(size).unwrap_or(usize::MAX));
                 let space = space.ok_or(Leave::Refused(Refusal::TooMany))?;
                 let opened = self.store.read(account, doc, seq).await?;
                 let bytes = encode(&ToClient::Opened { doc, opened }).into();
@@ -818,8 +844,9 @@ fn check_public(public: &[u8]) -> Result<(), Leave> {
 }
 
 fn check_parts(parts: &[(Tag, Option<Vec<u8>>)], manifest: &[u8]) -> Result<(), Leave> {
+    let few = parts.len() <= PARTS && manifest.len() <= MANIFEST;
     let mut parts = parts.iter().filter_map(|(_, bytes)| bytes.as_ref());
-    match manifest.len() <= MANIFEST && parts.all(|bytes| bytes.len() >= SMALLEST) {
+    match few && parts.all(|bytes| bytes.len() >= SMALLEST) {
         true => Ok(()),
         false => Err(Leave::Refused(Refusal::Broken)),
     }
@@ -876,6 +903,22 @@ fn is_format(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// いくつかのアカウントが使えるだけ使っても、ほかの人の分が残る。
+    #[test]
+    fn a_few_accounts_cannot_take_all_the_space() {
+        for (most, whole) in [(COMING, WHOLE_COMING), (GOING, WHOLE_GOING)] {
+            let whole = Arc::new(Semaphore::new(whole));
+            let mut held = Vec::new();
+            for _ in 0..8 {
+                let budget = Budget::new(most, &whole);
+                while let Some(space) = budget.take(64 << 10) {
+                    held.push(space);
+                }
+            }
+            assert!(Budget::new(most, &whole).take(200_000).is_some());
+        }
+    }
 
     #[test]
     fn a_label_keeps_only_what_is_seen() {
