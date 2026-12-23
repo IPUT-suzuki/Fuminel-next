@@ -296,10 +296,8 @@ impl Cloud {
         cx: &AsyncApp,
     ) -> Result<Entity<Self>, String> {
         let name = login::account_name(&identity.account);
-        cx.update(|cx| {
-            host::use_shelf(&name, cx);
-            document::set_device(identity.device, cx);
-        });
+        host::use_shelf(&name, cx).await?;
+        cx.update(|cx| document::set_device(identity.device, cx));
         let synced = read_synced(cx).await?;
         Ok(cx.update(|cx| {
             cx.set_global(synced);

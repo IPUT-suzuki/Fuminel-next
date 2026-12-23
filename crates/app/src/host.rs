@@ -99,8 +99,12 @@ struct Shelf(String);
 
 impl Global for Shelf {}
 
-/// この端末で初めに使ったアカウントを残す名前。
-pub(crate) const OWNER: &str = "owner";
+/// 名前の頭の無い本棚の持ち主（この端末で初めに使ったアカウント）を残す名前。
+const OWNER: &str = "owner";
+/// もうだれも引き継がない本棚の持ち主。
+pub(crate) const NOBODY: &str = "-";
+/// 持ち主のある本棚が残っている端末で、クラウドを使わないときの中身に付ける、名前の頭。
+const LOCAL: &str = "local/";
 /// 2つ目からのアカウントの中身に付ける、名前の頭の初め。
 pub(crate) const OTHERS: &str = "at-";
 
@@ -129,18 +133,58 @@ pub(crate) fn is_lasting(cx: &App) -> bool {
     cx.has_global::<Lasting>()
 }
 
-/// 中身を残す場所を、このアカウントのものにする。初めのアカウントは、ログインする前からの中身を引き継ぐ。
-pub(crate) fn use_shelf(account: &str, cx: &mut App) {
-    let host = get(cx);
-    let owner = host.load(OWNER);
-    if owner.is_none() {
-        host.save(OWNER, account);
+/// 中身と同じ所に残してある、名前の頭の無い本棚の持ち主。
+pub(crate) async fn kept_owner(cx: &AsyncApp) -> Result<Option<String>, String> {
+    let kept = cx.update(|cx| get(cx).read(OWNER)).await?;
+    let owner = kept.into_iter().find(|(name, _)| name == OWNER);
+    Ok(owner.map(|(_, owner)| String::from_utf8_lossy(&owner).into_owned()))
+}
+
+/// 名前の頭の無い本棚の持ち主。まだだれのものでもなければ `None`。
+///
+/// 設定だけが消えても、ほかの人に渡さないように、中身と同じ所に残す。前の Fuminel は、設定にだけ残していた。
+pub(crate) async fn owner(cx: &AsyncApp) -> Result<Option<String>, String> {
+    let kept = kept_owner(cx).await?;
+    Ok(kept.or_else(|| cx.update(|cx| get(cx).load(OWNER))))
+}
+
+/// 持ち主を残す。`before` は、いまの持ち主。ほかの画面が先に決めていれば、それを返す。
+pub(crate) async fn set_owner(
+    owner: &str,
+    before: Option<String>,
+    cx: &AsyncApp,
+) -> Result<String, String> {
+    let bytes = |owner: &str| Some(owner.as_bytes().to_vec());
+    let part = |owner| (OWNER.to_owned(), owner);
+    let before = part(before.as_deref().and_then(bytes));
+    let writing = cx.update(|cx| get(cx).write(vec![part(bytes(owner))], before));
+    if writing.await == Ok(false)
+        && let Some(first) = kept_owner(cx).await?
+    {
+        return Ok(first);
     }
-    let first = owner.is_none_or(|owner| owner == account);
-    let shelf = match first {
+    // 空きが無くて残せなくても、開けるようにする。次に起動するときに、設定から写す。
+    cx.update(|cx| get(cx).save(OWNER, owner));
+    Ok(owner.to_owned())
+}
+
+/// 中身を残す場所を、このアカウントのものにする。初めのアカウントは、ログインする前からの中身を引き継ぐ。
+pub(crate) async fn use_shelf(account: &str, cx: &AsyncApp) -> Result<(), String> {
+    let owner = match owner(cx).await? {
+        Some(owner) => owner,
+        None => set_owner(account, None, cx).await?,
+    };
+    let shelf = match owner == account {
         true => String::new(),
         false => format!("{OTHERS}{account}/"),
     };
+    cx.update(|cx| cx.set_global(Shelf(shelf)));
+    Ok(())
+}
+
+/// クラウドを使わないときの、中身を残す場所を決める。持ち主のある本棚は、本人か確かめられないので開かない。
+pub(crate) fn use_local_shelf(owner: Option<String>, cx: &mut App) {
+    let shelf = owner.map_or_else(String::new, |_| LOCAL.to_owned());
     cx.set_global(Shelf(shelf));
 }
 

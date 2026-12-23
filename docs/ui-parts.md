@@ -34,6 +34,7 @@
 | メールの番号のカード | `gate.rs` `body` | 対応済み | `OTPCard` |
 | うまくいかなかった理由と、この画面に戻ったわけ | `recovery.rs` `message`、`gate.rs` `card` | 対応済み | `Alert`。`form::FormMessage` は長い文を折り返せない |
 | ログインを切り替えられなかったわけと、開き直すボタン | `root.rs` `render` | 対応済み | `Alert`・`Button` |
+| アカウントの削除を待っている間と、届かなかったときの画面 | `root.rs` `deletion` | 対応済み | `Button` |
 | 承認してもらう QR | `qr.rs` | 仮実装 | 未作成 |
 | 24語のコピーとダウンロード、確かめる欄、入力する欄 | `recovery.rs` `NewWords`・`OldWords` | 対応済み | `form::Input`・`form::Textarea`・`Button` |
 | 札の中の、Fuminel の印 | `gate.rs` `heading`・`body`、`logo.rs` `mark` | 対象外 | このアプリだけの絵 |

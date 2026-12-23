@@ -21,7 +21,7 @@ use crate::{
     login::{self, Kept},
     look::paint,
     recovery::{actions, message, note},
-    remains::Remains,
+    remains::{self, Remains},
     shell::Shell,
 };
 
@@ -45,7 +45,9 @@ impl Start {
             arrival,
             ready: false,
         };
+        let owner = remains::find_owner(cx).await?;
         let Some(config) = &start.config else {
+            cx.update(|cx| host::use_local_shelf(owner, cx));
             return Ok(start);
         };
         let mut kept = Kept::read(cx).await?;
@@ -445,7 +447,8 @@ impl Root {
                             .child(title),
                     )
                     .child(note(text, cx))
-                    .child(actions().children(back).children(again)),
+                    // 「作品に戻る」を押そうとしたときに画面が変わっても、削除を押させないように、同じ所に置く。
+                    .child(actions().children(again).children(back)),
             )
     }
 }

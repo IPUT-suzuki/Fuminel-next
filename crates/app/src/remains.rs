@@ -10,7 +10,7 @@ use gpui::AsyncApp;
 
 use crate::{
     cloud::{self, SYNCED},
-    host::{self, OTHERS, OWNER},
+    host::{self, NOBODY, OTHERS},
     login::{self, Kept},
 };
 
@@ -43,6 +43,34 @@ fn split(name: &str) -> Option<(&str, &str)> {
     let (shelf, rest) = name.split_at(at);
     let ours = PREFIXES.iter().any(|prefix| rest.starts_with(prefix));
     ours.then_some((shelf, rest))
+}
+
+/// 名前の頭の無い本棚の持ち主を、起動するときに確かめ、中身と同じ所に残す。だれのものでもなければ `None`。
+pub(crate) async fn find_owner(cx: &AsyncApp) -> Result<Option<String>, String> {
+    if let Some(owner) = host::kept_owner(cx).await? {
+        return Ok(Some(owner));
+    }
+    let owner = match host::owner(cx).await? {
+        Some(owner) => owner,
+        None => {
+            let names = cx.update(|cx| host::get(cx).names()).await?;
+            let has = |prefix: &str| names.iter().any(|name| name.starts_with(prefix));
+            if !has(SYNCED) {
+                return Ok(None);
+            }
+            // 同期した本棚なのに、持ち主の記録だけが消えている。鍵があって、自分の本棚がほかに無いアカウントが
+            // 1つだけなら、その人のもの。分からなければ、だれにも渡さない。
+            let kept = Kept::read(cx).await?;
+            let mut mine = kept
+                .accounts()
+                .filter(|name| !has(&format!("{OTHERS}{name}/")));
+            match (mine.next(), mine.next()) {
+                (Some(owner), None) => owner.to_owned(),
+                _ => NOBODY.to_owned(),
+            }
+        }
+    };
+    host::set_owner(&owner, None, cx).await.map(Some)
 }
 
 /// 残っている写しを、すべて調べる。
@@ -88,7 +116,7 @@ impl Remains {
         cx: &AsyncApp,
     ) -> Result<Option<Self>, String> {
         let kept = Kept::read(cx).await?;
-        let owner = cx.update(|cx| host::get(cx).load(OWNER));
+        let owner = host::owner(cx).await?;
         let mut shelves = scan(cx).await?;
         shelves.retain(|shelf, _| {
             let account = match shelf.strip_prefix(OTHERS) {
@@ -121,7 +149,8 @@ impl Remains {
             if left.is_empty() {
                 if self.shelves.iter().any(String::is_empty) {
                     // ほかのアカウントが、消した所を自分のものとして使い始めないようにする。
-                    cx.update(|cx| host::get(cx).save(OWNER, "-"));
+                    let owner = host::owner(cx).await.map_err(failed)?;
+                    host::set_owner(NOBODY, owner, cx).await.map_err(failed)?;
                 }
                 let forgetting = login::forget_others(&self.accounts, cx).await;
                 return forgetting.map_err(|_| "この端末から、鍵を消せませんでした".into());

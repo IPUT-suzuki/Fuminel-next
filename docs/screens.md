@@ -39,7 +39,7 @@ flowchart TD
 
 「止まりました」は「読み直す」で、「切り替えられなかったわけ」は「開き直す」で、初めから開き直す。どちらも、ログインの画面からも出ることがある。
 
-「設定」を閉じると、開く前の画面（本棚か執筆面）に戻る。アカウントを切り替えている間は、何も無い画面が一瞬出る（`root.rs` `Page::Blank`）。
+「設定」を閉じると、開く前の画面（本棚か執筆面）に戻る。アカウントを切り替えている間は、何も無い画面が一瞬出る（`root.rs` `Page::Blank`）。アカウントの削除を頼んでから済んだと分かるまでは、ふだんの画面の代わりに、下の「アカウントを削除しています」が出る。
 
 ## 入口
 
@@ -89,7 +89,7 @@ flowchart TD
   start -->|あとでログインする| back([前の画面])
 ```
 
-「戻る」は、「ほかの方法にする」を押した、承認されなかった、時間がたちすぎた、のどれか。メールアドレスが下に出ている画面では、「別のアカウント」で初めの画面に戻る。
+「戻る」は、「ほかの方法にする」を押した、承認されなかった、時間がたちすぎた、のどれか。メールアドレスが下に出ている画面では、「別のアカウント」で初めの画面に戻る。待っている間と、残すか消すかを選ぶ画面（加わり終えている）では、このボタンは出ない。
 
 | 写真 | 画面と、そこからの行き先 |
 |---|---|
@@ -97,7 +97,7 @@ flowchart TD
 | <img src="screens/login-busy.png" width="420" alt="待っています"> | **待っています**（`login-busy`）<br>コード：`gate.rs` `Step::Busy`<br><br>文は「番号を送っています」「Google に移っています」「ログインしています」「確かめています」「アカウントを作っています」「頼んでいます」「鍵を受け取っています」「消しています」「開いています」のどれか。終わると次へ、失敗すると元の画面に戻ってわけを出す。 |
 | <img src="screens/login-code.png" width="420" alt="番号を入力"> | **番号を入力**（`login-code`）<br>コード：`gate.rs` `Step::Code`<br><br>6桁を入力すると、そのまま確かめる。「もう一度送る」は60秒たつと押せる。「メールアドレスを変える」で初めの画面へ。 |
 | <img src="screens/login-code-wrong.png" width="420" alt="番号が違う"> | **番号が違う**（`login-code-wrong`）<br>コード：`gate.rs` `enter_code`<br><br>同じ札が赤くなり、もう一度入力できる。 |
-| <img src="screens/login-retry.png" width="420" alt="つながらなかった"> | **つながらなかった**（`login-retry`）<br>コード：`gate.rs` `Step::Retry`<br><br>ログインは済んだが、同期のサーバーにつながらない。「もう一度試す」。 |
+| <img src="screens/login-retry.png" width="420" alt="つながらなかった"> | **つながらなかった**（`login-retry`）<br>コード：`gate.rs` `Step::Retry`<br><br>ログインは済んだが、同期のサーバーにつながらない。加わったあとでログインを端末に残せなかったときと、前のアカウントのものを調べられなかったときも、ここに戻ってわけを出す。「もう一度試す」。 |
 | <img src="screens/login-words.png" width="420" alt="24語を控える"> | **24語を控える**（`login-words`）<br>コード：`gate.rs` `Step::Create`、`recovery.rs` `NewWords`<br><br>コピーかダウンロードをすると「控えました」を押せる。 |
 | <img src="screens/login-words-check.png" width="420" alt="3語を確かめる"> | **3語を確かめる**（`login-words-check`）<br>コード：`recovery.rs` `NewWords`<br><br>合っていればアカウントを作り、本棚へ。違えば同じ画面でわけを出す。 |
 | <img src="screens/login-join.png" width="420" alt="この端末を加える"> | **この端末を加える**（`login-join`）<br>コード：`gate.rs` `Step::Join`<br><br>QR、番号、復元コードのどれかへ。 |
@@ -106,9 +106,9 @@ flowchart TD
 | <img src="screens/login-number.png" width="420" alt="番号"> | **番号**（`login-number`）<br>コード：`gate.rs` `Step::Number`<br><br>この番号を、ログイン済みの端末の窓（`notice-approve-code`）に入力する。承認されたあとに「「承認しました」と出た」を押せる。 |
 | <img src="screens/login-recovery.png" width="420" alt="復元コードで入る"> | **復元コードで入る**（`login-recovery`）<br>コード：`gate.rs` `Step::Words`、`recovery.rs` `OldWords`<br><br>正しければ本棚へ。ほかの端末には `notice-joined` が出る。 |
 | <img src="screens/login-switch.png" width="420" alt="前のアカウントのものが残っている"> | **前のアカウントのものが残っている**（`login-switch`）<br>コード：`gate.rs` `Step::Switch`<br><br>別のアカウントで入ったとき。残しても消しても、新しいアカウントの本棚へ。 |
-| <img src="screens/login-remains.png" width="420" alt="ログアウトしたあと"> | **ログアウトしたあと**（`login-remains`）<br>コード：`root.rs` `leave`、`gate.rs` `find_remains`<br><br>作品の写しが端末に残っていると、下に出る。「消す」で `login-erase` へ。 |
+| <img src="screens/login-remains.png" width="420" alt="ログアウトしたあと"> | **ログアウトしたあと**（`login-remains`）<br>コード：`root.rs` `leave`、`gate.rs` `find_remains`<br><br>作品の写しが端末に残っていると、下に出る。いま開けるアカウントが無ければ、残した前のアカウントの鍵も出る。「消す」で `login-erase` へ。 |
 | <img src="screens/login-removed.png" width="420" alt="ほかの端末から外された"> | **ほかの端末から外された**（`login-removed`）<br>コード：`root.rs` `leave`<br><br>使っている途中でも、この画面に戻る。青い札の文は、下の表のとおり。 |
-| <img src="screens/login-erase.png" width="420" alt="写しを消す"> | **写しを消す**（`login-erase`）<br>コード：`gate.rs` `Step::Erase`<br><br>「やめる」で戻る。「この端末から消す」で消して、初めの画面へ。 |
+| <img src="screens/login-erase.png" width="420" alt="写しを消す"> | **写しを消す**（`login-erase`）<br>コード：`gate.rs` `Step::Erase`<br><br>鍵も残っていれば、消したあとに要るものも書く。「やめる」で戻る。「この端末から消す」で消して、初めの画面へ。 |
 | <img src="screens/login-again.png" width="420" alt="ログインし直す"> | **ログインし直す**（`login-again`）<br>コード：`root.rs` `log_in_again`、`gate.rs` `later`<br><br>お知らせの「ログイン」から、または、端末の作品を開けるまま Google のログインをやめたとき。「あとでログインする」で、作品をそのまま開く。 |
 
 初めの画面に戻ったわけは、青い札で出る。
@@ -120,6 +120,7 @@ flowchart TD
 | ほかの端末から外された | ほかの端末から、この端末が外されました |
 | ほかの端末でアカウントを削除した | ほかの端末から、アカウントが削除されました |
 | この端末でアカウントを削除した | アカウントを削除しました |
+| 削除を頼んだが、済んだかを確かめられない | アカウントを削除できたかを、確かめられませんでした。この端末の鍵と作品は、残してあります。もう一度ログインして、前の作品が開けば、削除されていません。 |
 | 写しを消した | この端末から、作品の写しを消しました |
 
 ## 本棚・執筆面・設定
@@ -209,7 +210,10 @@ flowchart LR
   signout -->|ほかの端末で読めた| login([ログイン])
   signwords --> login
   account -->|端末の登録が無いときのログアウト| giveup[鍵を消してログアウト] --> login
-  account -->|削除| delete[アカウントを削除しますか] -->|すべて削除する| login
+  account -->|削除| delete[アカウントを削除しますか] -->|すべて削除する| deleting[削除しています]
+  deleting -->|削除できた・確かめられない・外されていた| login
+  deleting -->|届いていなかった| undone[削除されていません] -->|もう一度削除する| deleting
+  deleting & undone -->|作品に戻る| account
 ```
 
 どの窓も、「やめる」か Esc で閉じる。
@@ -222,7 +226,7 @@ flowchart LR
 | <img src="screens/account-renew.png" width="420" alt="復元コードを作り直す"> | **復元コードを作り直す**（`account-renew`）<br>コード：`Ask::RenewWords`<br><br>控えて3語を確かめると替わる。ほかの端末には、作り直されたお知らせが出る。 |
 | <img src="screens/account-sign-out.png" width="420" alt="ログアウトしますか"> | **ログアウトしますか**（`account-sign-out`）<br>コード：`Ask::SignOut`<br><br>「ほかの端末で読めたので、ログアウト」で `login-remains` へ。「復元コードで確かめる」で次の窓へ。 |
 | <img src="screens/account-sign-out-words.png" width="420" alt="復元コードで確かめてログアウト"> | **復元コードで確かめてログアウト**（`account-sign-out-words`）<br>コード：`Ask::SignOutWords`<br><br>24語が正しければログアウトする。 |
-| <img src="screens/account-delete.png" width="420" alt="アカウントを削除しますか"> | **アカウントを削除しますか**（`account-delete`）<br>コード：`Ask::Delete`<br><br>サーバーの返事が届いてから、ログインの画面へ。 |
+| <img src="screens/account-delete.png" width="420" alt="アカウントを削除しますか"> | **アカウントを削除しますか**（`account-delete`）<br>コード：`Ask::Delete`<br><br>「すべて削除する」で「アカウントを削除しています」へ。サーバーの返事が届いてから、ログインの画面へ。 |
 
 ## お知らせと、そこから開く窓
 
@@ -285,6 +289,9 @@ sequenceDiagram
 | 状態 | 出る条件 | 出方と行き先 | コード |
 |---|---|---|---|
 | 切り替えられなかった | 鍵を消せない、前のアカウントの作品を消せない、始め直せない | 全面にわけと「開き直す」 | `root.rs` `Page::Failed` |
+| アカウントを削除しています | 削除を頼んで、サーバーの返事を待っている | 作品の代わりに、わけだけを出す。返事が届くとログインの画面へ | `root.rs` `deletion` |
+| アカウントを削除できたか、まだ分かりません | 返事が届く前に切れた | 同じ画面。つながると確かめる。「作品に戻る」で、頼んだことを取りやめる | `root.rs` `deletion` |
+| アカウントは、削除されていません | つなぎ直すと、アカウントが残っていた | 同じ画面。「作品に戻る」「もう一度削除する」 | `root.rs` `deletion` |
 | ログインが切れました | ログインの印が効かなくなった | お知らせの「ログイン」で `login-again` へ | `cloud.rs` `Halt::Login` |
 | Fuminel が新しくなりました | サーバーと画面の版が違う | お知らせ。画面を読み直す | `cloud.rs` `Halt::Outdated` |
 | この端末の登録がありません | サーバーが端末を知らない | お知らせ。設定のログアウトは「鍵を消してログアウト」になる | `cloud.rs` `Halt::Unknown` |
