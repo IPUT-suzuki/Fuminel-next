@@ -12,9 +12,10 @@ use egpui::{
 };
 use fuminel_plugin::{Frame, ItemText, Items};
 use gpui::{
-    AnyElement, App, Bounds, Context, CursorStyle, Entity, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, Subscription,
-    TouchDragEvent, TouchPhase, Window, canvas, div, point, prelude::*, px, size,
+    AnyElement, App, Bounds, Context, CursorStyle, Entity, HitboxBehavior, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
+    Size, Subscription, TouchDragEvent, TouchPhase, Window, canvas, div, point, prelude::*, px,
+    size,
 };
 
 use crate::{
@@ -683,15 +684,17 @@ impl Render for Board {
                             });
                         });
                     }
+                    window.insert_hitbox(bounds, HitboxBehavior::Normal)
                 }
             },
-            move |_, _, window, _| {
+            move |_, layer, window, _| {
                 let touched = board.clone();
                 window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
-                    // 束が先に受け取っていれば、つかまない。
+                    // 束が先に受け取っているか、手前にメニューや窓があれば、つかまない。
                     if phase.capture()
                         && event.phase == TouchPhase::Started
                         && !window.default_prevented()
+                        && layer.is_hovered_at(event.position, window)
                         && touched.update(cx, |board, cx| board.grab_by_touch(event.position, cx))
                     {
                         window.prevent_default();
