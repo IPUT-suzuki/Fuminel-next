@@ -503,7 +503,8 @@ impl VerticalText {
         let (slot, laid) = self.laid(index, cx);
         match laid.next_boundary(at - slot.start) {
             Some(next) => slot.start + next,
-            None => (at + 1).min(self.text.len()),
+            // 段落の終わりか、組めなかった段落。
+            None => self.text.ceil_char_boundary(at + 1),
         }
     }
 
@@ -512,7 +513,7 @@ impl VerticalText {
         let (slot, laid) = self.laid(index, cx);
         match laid.previous_boundary(at - slot.start) {
             Some(previous) => slot.start + previous,
-            None => at.saturating_sub(1),
+            None => self.text.floor_char_boundary(at.saturating_sub(1)),
         }
     }
 
@@ -640,6 +641,7 @@ impl VerticalText {
             window.request_virtual_keyboard();
         }
         self.marked = None;
+        self.record();
         let (at, end) = self.offset_at(event.position, cx);
         match event.click_count {
             2 => {
