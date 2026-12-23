@@ -56,6 +56,11 @@ services:
       GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://text/code.html
       GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://text/code.html
       GOTRUE_RATE_LIMIT_EMAIL_SENT: 1000
+    # 利用者の表（auth.users）を作り終えるまで待つ。サーバーの表は、それを指している。
+    healthcheck:
+      test: wget -q --spider http://127.0.0.1:9999/health
+      interval: 1s
+      retries: 60
 configs:
   schema:
     content: create schema auth;

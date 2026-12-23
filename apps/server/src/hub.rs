@@ -675,9 +675,14 @@ impl Hub {
                 let device = check_device(device)?;
                 check_sizes(&recovery, &wrapped)?;
                 let made = self.store.create(account, &device, &recovery, &wrapped);
-                match made.await? {
-                    true => ToClient::Joined { wrapped },
-                    false => ToClient::Refused(Refusal::Exists),
+                match made.await {
+                    Ok(true) => ToClient::Joined { wrapped },
+                    Ok(false) => ToClient::Refused(Refusal::Exists),
+                    // ログインの利用者が、もう消えている。
+                    Err(sqlx::Error::Database(error)) if error.is_foreign_key_violation() => {
+                        ToClient::Refused(Refusal::Login)
+                    }
+                    Err(error) => return Err(error.into()),
                 }
             }
             ToServer::Recover { device, signature } => {

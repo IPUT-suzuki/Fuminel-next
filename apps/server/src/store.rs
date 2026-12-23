@@ -125,7 +125,7 @@ impl Store {
             .await
     }
 
-    /// アカウントを作る。もうあれば `false`。
+    /// アカウントを作る。もうあれば `false`。ログインの利用者が消えていれば、外部キーの誤りになる。
     pub async fn create(
         &self,
         account: &Account,
