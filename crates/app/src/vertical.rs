@@ -558,11 +558,22 @@ impl VerticalText {
         self.goal = Some(along);
     }
 
+    /// 行の始まりか終わりへ移る。
+    fn move_to_edge(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
+        let (line, _) = self.place(self.cursor(), self.at_end, cx);
+        let index = self.slot_with_line(line);
+        let (slot, laid) = self.laid(index, cx);
+        let range = &laid.lines[line - slot.line].range;
+        let at = slot.start + if forward { range.end } else { range.start };
+        self.move_to(at, forward, extend, cx);
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let (shift, secondary) = (modifiers.shift, modifiers.secondary(cx));
-        let by_word = if cfg!(target_os = "macos") {
+        let mac = cx.platform_info().is_mac();
+        let by_word = if mac {
             modifiers.alt
         } else {
             modifiers.control
@@ -577,6 +588,7 @@ impl VerticalText {
                 return;
             }
             "enter" if !secondary => self.insert("\n", cx),
+            "up" | "down" if mac && secondary => self.move_to_edge(key == "down", shift, cx),
             "up" | "down" => {
                 let forward = key == "down";
                 let at = match (shift || self.selection.is_empty(), forward) {
@@ -589,12 +601,7 @@ impl VerticalText {
             "left" | "right" => self.move_line(key == "left", shift, cx),
             "home" if secondary => self.move_to(0, false, shift, cx),
             "end" if secondary => self.move_to(self.text.len(), false, shift, cx),
-            "home" | "end" => {
-                let (line, _) = self.place(self.cursor(), self.at_end, cx);
-                let along = if key == "home" { 0. } else { f32::MAX };
-                let (at, end) = self.offset_on(line, along, cx);
-                self.move_to(at, end && key == "end", shift, cx);
-            }
+            "home" | "end" => self.move_to_edge(key == "end", shift, cx),
             "backspace" | "delete" => {
                 let mut range = self.selection.clone();
                 if range.is_empty() {
@@ -604,7 +611,7 @@ impl VerticalText {
                 self.replace(range, "", cx);
             }
             "z" if secondary => self.undo(shift, cx),
-            "y" if secondary && !cfg!(target_os = "macos") => self.undo(true, cx),
+            "y" if secondary && !mac => self.undo(true, cx),
             "a" if secondary => self.select(0, self.text.len(), cx),
             "c" | "x" if secondary => {
                 if !self.selection.is_empty() && !(key == "x" && self.read_only) {
