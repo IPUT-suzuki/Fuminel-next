@@ -1,8 +1,8 @@
 // オフラインでも Fuminel を開けるように、画面のファイルを端末に残す。
 // VERSION と FILES は build.sh が書き込む。
 const VERSION = 'fuminel-{{version}}'
-/** このアプリの、これまでのキャッシュの名前。初めの頃は、版だけを名前にしていた。 */
-const OURS = /^(fuminel-)?[0-9a-f]{16}$/
+/** 画面を開くアドレス。 */
+const ENTRY = new URL('./', location.href).pathname
 const FILES = {{files}}
 /** つながりが遅いとき、これだけ待ったら残してあるページを開く。 */
 const PATIENCE = 1500
@@ -17,11 +17,19 @@ addEventListener('install', (event) => {
   )
 })
 
+/** このアプリのキャッシュか。初めの頃は、版だけを名前にしていたので、中のファイルも見る。 */
+async function isOurs(name) {
+  if (/^fuminel-[0-9a-f]{16}$/.test(name)) return true
+  if (!/^[0-9a-f]{16}$/.test(name)) return false
+  const files = await (await caches.open(name)).keys()
+  return files.some(({ url }) => /\/app-[0-9a-f]{16}\/fuminel_web\.js$/.test(url))
+}
+
 addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      const old = (await caches.keys()).filter((name) => OURS.test(name) && name !== VERSION)
-      await Promise.all(old.map((name) => caches.delete(name)))
+      const old = (await caches.keys()).filter((name) => name !== VERSION)
+      await Promise.all(old.map(async (name) => (await isOurs(name)) && caches.delete(name)))
       await clients.claim()
     })(),
   )
@@ -53,6 +61,8 @@ addEventListener('fetch', (event) => {
   const { request } = event
   const url = new URL(request.url)
   if (request.method !== 'GET' || url.origin !== location.origin) return
-  if (request.mode === 'navigate') event.respondWith(page(request))
-  else if (/^\/(app|fonts)-/.test(url.pathname)) event.respondWith(file(request))
+  if (request.mode === 'navigate') {
+    // 残したページのファイルは、入口から見た場所で書いてある。
+    if (url.pathname === ENTRY) event.respondWith(page(request))
+  } else if (/^\/(app|fonts)-/.test(url.pathname)) event.respondWith(file(request))
 })
