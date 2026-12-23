@@ -173,6 +173,8 @@ impl Outline {
         if self.revision != replica.revision() {
             self.revision = replica.revision();
             if self.contents.update(replica) {
+                // ほかの画面で捨てられたら、メニューを閉じる。
+                self.menu = self.menu.filter(|menu| self.shows(menu.id));
                 cx.notify();
             }
             cx.emit(Revised);
@@ -233,6 +235,11 @@ impl Outline {
     /// 話が、ゴミ箱に入らずに一覧にある。
     pub fn has(&self, id: Id) -> bool {
         self.contents.has(id)
+    }
+
+    /// 章か話が、ゴミ箱に入らずに一覧にある。
+    fn shows(&self, id: Id) -> bool {
+        self.listed().any(|chapter| chapter.entry.id == id) || self.has(id)
     }
 
     /// 話の本文を書き換えられない。
@@ -334,6 +341,9 @@ impl Outline {
 
     /// ゴミ箱に入れる。章は、中の話ごと入れる。開いているタブは、執筆面の側で閉じる。
     fn trash(&mut self, id: Id, cx: &mut Context<Self>) {
+        if !self.shows(id) {
+            return;
+        }
         let name = Value::Text(self.name(id).into());
         self.change(cx, |document, cx| {
             document.set(id, Field::Trashed, Some(name), cx)

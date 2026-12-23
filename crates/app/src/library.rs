@@ -256,6 +256,11 @@ impl Library {
             });
         }
         self.record = Record::new(state.wrote());
+        // ほかの画面で捨てられたら、メニューを閉じる。
+        self.menu = self.menu.filter(|menu| match menu {
+            Menu::Work(id, _) => self.listed().any(|work| work.id == *id),
+            Menu::Sort(_) => true,
+        });
         let gone = before.iter().map(|work| work.id);
         let gone = gone.filter(|id| state.erased(*id)).collect();
         self.clear(gone, cx);
@@ -641,8 +646,10 @@ impl Library {
                         .icon(Icon::new(IconName::Trash2))
                         .on_select(move |_, cx| {
                             trash.update(cx, |library, cx| {
-                                let trashed = Some(Value::Text(library.name(id).into()));
-                                library.set(id, Field::Trashed, trashed, cx)
+                                if library.listed().any(|work| work.id == id) {
+                                    let trashed = Some(Value::Text(library.name(id).into()));
+                                    library.set(id, Field::Trashed, trashed, cx)
+                                }
                             })
                         }),
                 ),
