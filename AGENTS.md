@@ -75,6 +75,8 @@ cargo run -p fuminel-server   # http://127.0.0.1:8080
 
 このままだと、ログイン無しで、端末の中だけに残す。クラウドも使うときの環境変数は `apps/server/src/main.rs` の初めにある。
 
+`dev` に push すると、自宅の Coolify が `Dockerfile` で組み立てて公開する。設定と戻し方は [docs/operations.md](docs/operations.md) にある。
+
 検査は、パソコン用と Web 用の両方で行う。
 
 ```sh

@@ -1,0 +1,54 @@
+# 運用・公開
+
+自宅のサーバー（Proxmox・Coolify・Cloudflare）全体の正本は、my-home リポジトリ。
+
+## 公開先
+
+| 環境 | アドレス | ブランチ | 見られる人 |
+|---|---|---|---|
+| dev | `https://fuminel-dev.mobula-labs.dev` | `dev` | オーナーだけ（Cloudflare Access） |
+
+本番は、まだ作っていない。
+
+## 新しくなる仕組み
+
+`dev` に push すると、Coolify が `Dockerfile` で Web 版とサーバーを組み立て、`/healthz` が返るのを待って入れ替える。組み立てに失敗したら、前の版が動き続ける。
+
+## Coolify の設定
+
+| 項目 | 値 |
+|---|---|
+| プロジェクト / 環境 | `fuminel` / `dev` |
+| アプリ（uuid） | `fuminel-next-dev`（`cweolsdmcjuwoj5gaba450fz`） |
+| ソース | GitHub App `mochi-coolify`（`IPUT-suzuki/Fuminel-next`、ブランチ `dev`）、Auto Deploy オン |
+| ポート / 確認先 | 80 / `/healthz` |
+| Traefik のラベル | 手で書いたもの。`Host` だけで、ミドルウェアなし。画面でドメインを変えると作り直されるので、変えない |
+
+環境変数は次のとおり。秘密は Coolify の中だけに置く。それぞれの意味は `apps/server/src/main.rs` の初めにある。
+
+| 名前 | 使うとき | 秘密 |
+|---|---|---|
+| `FUMINEL_GPUI_DEPLOY_KEY`・`FUMINEL_JLREQ_DEPLOY_KEY` | 組み立て（Build Secrets）。読み取り専用の鍵を base64 にしたもの | はい |
+| `FUMINEL_CLIENT_IP_HEADER` | 実行。`CF-Connecting-IP` | いいえ |
+| `FUMINEL_SUPABASE_URL`・`FUMINEL_SUPABASE_KEY` | 実行。公開してよい鍵（`sb_publishable_…`）だけを入れる | いいえ |
+| `FUMINEL_DATABASE_URL` | 実行。Supabase の Session pooler（5432 番）の接続文字列 | はい |
+
+Supabase の3つは、そろえて入れる。1つも無ければ、ログイン無しで、端末の中だけに残す。
+
+## Supabase（dev）
+
+認証とデータは、クラウドの Supabase のプロジェクト `fuminel-dev`（東京）に置く。無料プランは、1週間使わないと止まる。
+
+| 場所 | 値 |
+|---|---|
+| Data API | 無効 |
+| URL Configuration の Site URL / Redirect URLs | `https://fuminel-dev.mobula-labs.dev/` / `https://fuminel-dev.mobula-labs.dev/**` |
+| Sign In / Providers | Google と Email だけ。Email の番号は6桁、期限は600秒 |
+| SMTP | Amazon SES 東京（`email-smtp.ap-northeast-1.amazonaws.com`、587） |
+| メールの文面（Magic link or OTP と Confirm sign up） | リンクを入れず、`{{ .Token }}` を入れる |
+
+サーバーの証明書を確かめるための Supabase の証明書は、`apps/server/supabase-ca.crt` に置き、イメージに入れている（2031年4月まで）。
+
+## 戻し方
+
+Coolify の Rollback で前のイメージに戻し、必ず `git revert` で `dev` もそろえる。`apps/server/migrations` を足した版より前には、戻せない。
