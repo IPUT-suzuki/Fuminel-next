@@ -342,8 +342,14 @@ impl Gate {
         self.approved = None;
         if let Some(session) = self.session.take() {
             let config = self.config.clone();
-            cx.spawn(async move |_, cx| {
-                login::drop_session(&session, cx).await;
+            // 前から開けるアカウントなら、印を残し、そのまま開けるようにする。
+            let keep = self.current == Some(session.account);
+            cx.spawn(async move |gate, cx| {
+                if !keep {
+                    login::drop_session(&session, cx).await;
+                    // 加わったあとでやめたら、鍵が残っている。
+                    let _ = gate.update(cx, |gate, cx| gate.find_remains(cx));
+                }
                 let _ = login::ask(config.sign_out(&session), cx).await;
             })
             .detach();

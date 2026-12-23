@@ -192,14 +192,14 @@ pub(crate) async fn keep_session(session: Option<&Session>, cx: &AsyncApp) -> Re
     keep(SESSION, session.map(Session::to_bytes), cx).await
 }
 
-/// 加わらずにやめたログインの印を、端末から消す。この端末で開けるアカウントの印は残す。
+/// やめたログインの印を、端末から消す。ほかのアカウントの印は残す。
 pub(crate) async fn drop_session(session: &Session, cx: &AsyncApp) {
     let Ok(kept) = Kept::read(cx).await else {
         return;
     };
     let same = kept.session.as_ref();
     let same = same.is_some_and(|kept| kept.account == session.account);
-    if same && !kept.can_open() {
+    if same {
         let _ = keep_session(None, cx).await;
     }
 }
