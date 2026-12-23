@@ -8,8 +8,6 @@
 |---|---|---|---|
 | dev | `https://dev.fuminel.app` | `dev` | オーナーだけ（Cloudflare Access） |
 
-前のアドレス `https://fuminel-dev.mobula-labs.dev` も、同じものを同じ守りの内側で出している。
-
 本番は、まだ作っていない。アドレスは `https://fuminel.app` にする。
 
 ## 新しくなる仕組み
