@@ -49,6 +49,7 @@
 | 設定の面のスクロールバー | `render` | 対応済み | `Scrollbar` |
 | プラグインの一覧とスイッチ | `plugins.rs` `plugins_page`・`plugin_card` | 対応済み | `PluginCard`・`StretchSwitch`・`Badge` |
 | プラグインの絞り込みと検索欄、当たりが無いときの文 | `plugins.rs` `plugins_page` | 対応済み | `chart::SegmentedControl`・`SearchField`・`PanelNote` |
+| クラウドを使わない設定のときの、アカウントの文 | `account.rs` `account_page` | 対応済み | `PanelNote` |
 | アカウントの項目とボタン | `account.rs` `account_page` | 対応済み | `SettingGroup`・`SettingRow`・`Button` |
 | 端末を外す・復元コード・ログアウト・削除の窓 | `account.rs` `account_dialog` | 対応済み | `Dialog`・`Button`・`form::Checkbox` |
 | 明るさ・書体・はじめの向きの項目 | `display.rs` `page`・`choice` | 対応済み | `SettingGroup`・`SettingRow`・`chart::SegmentedControl`。書体は `form::Select` |
@@ -108,6 +109,7 @@
 | 左右の面の境目 | `desk.rs` `handle` | 対応済み | `ResizeHandle` |
 | タブが無いときの文 | `desk.rs` `render` | 対応済み | `PanelEmpty` |
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
+| 縦書きの書体を読み込んでいる間と、読み込めなかったときの文 | `vertical.rs` `render` | 対応済み | `PanelNote` |
 | 縦書きの本文 | `vertical.rs` `VerticalText` | 対象外 | 非公開の fuminel-jlreq に依存する。スクロールバーは `Scrollbar`、「元に戻す」は `TextHistory` |
 
 ## 付箋（`plugins/sticky-notes`）
@@ -133,4 +135,4 @@
 
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
-| 読み込み中と、起動に失敗したとき・途中で止まったときの表示 | `www/index.html`・`www/main.js` | 対象外 | gpui が動いていないときに出す |
+| 読み込み中と、起動に失敗したとき・途中で止まったときの表示 | `www/index.html`・`www/theme.js`・`www/main.js` | 対象外 | gpui が動いていないときに出す |
