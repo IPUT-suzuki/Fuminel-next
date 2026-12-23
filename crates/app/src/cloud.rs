@@ -14,7 +14,7 @@ use fuminel_crypto::{
     pairing::{Answer, Approver, Request, Route, Scanned},
     sha256,
 };
-use fuminel_protocol::{Device, Doc, Refusal, ToClient, ToServer, Usage};
+use fuminel_protocol::{Device, Doc, Mark, Refusal, ToClient, ToServer, Usage};
 use fuminel_sync::{
     Docs, Identity, LIBRARY, Trouble, doc_of,
     login::{Config, LoginError, Session},
@@ -57,9 +57,28 @@ pub(crate) const KNOWN: &str = "devices-";
 /// 文書ごとに、どこまで同期したかを残す名前。
 pub(crate) const SYNCED: &str = "synced/";
 
-/// 文書ごとの、この端末にある番号と、まだ送っていない変更があるか。
+/// 文書を、どこまで同期したか。
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Reach {
+    /// この端末にある番号。
+    seq: u64,
+    /// まだ送っていない変更がある。
+    pub pending: bool,
+    /// その番号のまとまりの照合値。前の Fuminel が残した記録と、送っていない変更があるときの記録には無い。
+    mark: Option<Mark>,
+}
+
+impl Reach {
+    fn of(replica: &Replica) -> Self {
+        let (seq, pending) = (replica.seq(), replica.is_pending());
+        let mark = replica.trace(seq).filter(|_| !pending);
+        Self { seq, pending, mark }
+    }
+}
+
+/// 文書ごとの、どこまで同期したか。
 #[derive(Default)]
-pub(crate) struct Synced(HashMap<Doc, (u64, bool)>);
+pub(crate) struct Synced(HashMap<Doc, Reach>);
 
 impl Global for Synced {}
 
@@ -100,11 +119,12 @@ pub(crate) fn is_done(name: &str, replica: &Replica, cx: &App) -> bool {
 
 /// 文書と一緒に残す、どこまで同期したかの記録。
 pub(crate) fn note(name: &str, replica: &Replica, cx: &mut App) -> (String, Option<Vec<u8>>) {
-    let at = (replica.seq(), replica.is_pending());
+    let at = Reach::of(replica);
     if let Some(doc) = doc_of(name) {
         cx.default_global::<Synced>().0.insert(doc, at);
     }
-    let bytes = [&at.0.to_be_bytes()[..], &[u8::from(at.1)]].concat();
+    let mark = at.mark.as_ref().map_or(&[][..], |mark| mark);
+    let bytes = [&at.seq.to_be_bytes()[..], &[u8::from(at.pending)], mark].concat();
     (format!("{SYNCED}{name}"), Some(bytes))
 }
 
@@ -117,9 +137,14 @@ async fn read_synced(cx: &AsyncApp) -> Result<Synced, String> {
 }
 
 /// 文書の番号と、記録の中身。
-pub(crate) fn read_note(name: &str, bytes: &[u8]) -> Option<(Doc, (u64, bool))> {
-    let (seq, pending) = bytes.split_first_chunk()?;
-    let at = (u64::from_be_bytes(*seq), pending == [1]);
+pub(crate) fn read_note(name: &str, bytes: &[u8]) -> Option<(Doc, Reach)> {
+    let (seq, rest) = bytes.split_first_chunk()?;
+    let (pending, mark) = rest.split_first()?;
+    let at = Reach {
+        seq: u64::from_be_bytes(*seq),
+        pending: *pending == 1,
+        mark: mark.try_into().ok(),
+    };
     Some((doc_of(name.strip_prefix(SYNCED)?)?, at))
 }
 
@@ -245,7 +270,8 @@ pub(crate) struct Cloud {
     halt: Option<Halt>,
     hidden: Option<(Instant, Task<()>)>,
     /// クラウドにある文書の、つないだときの番号。
-    heads: HashMap<Doc, u64>,
+    /// 番号と、分かっていれば、その番号のまとまりの照合値。
+    heads: HashMap<Doc, (u64, Option<Mark>)>,
     /// これから追いつかせる作品と、いま追いつかせているもの。
     behind: VecDeque<Id>,
     fetching: Option<Id>,
@@ -417,7 +443,7 @@ impl Cloud {
                 .is_none_or(|document| self.docs.is_settled(*doc, document.read(cx).replica()))
         });
         let drafted = !document::drafted(cx).is_empty() || !host::jotted("library/", cx).is_empty();
-        let done = caught_up && sent && !drafted && kept.into_iter().all(|(_, pending)| !pending);
+        let done = caught_up && sent && !drafted && kept.into_iter().all(|at| !at.pending);
         (!done).then_some("まだクラウドに送っていない文があります。送り終えると、選べます。")
     }
 
@@ -624,7 +650,10 @@ impl Cloud {
                 asks,
                 recovery,
             } => {
-                self.heads = docs.into_iter().map(|(doc, head, _)| (doc, head)).collect();
+                self.heads = docs
+                    .into_iter()
+                    .map(|(doc, head, mark)| (doc, (head, mark)))
+                    .collect();
                 self.usage = Some(usage);
                 self.hear_devices(devices, cx);
                 self.asks = asks;
@@ -746,7 +775,13 @@ impl Cloud {
     /// 届いたものから、クラウドの使用量を進める。いくつもの理由で、同じものがもう一度届くことがある。
     fn count(&mut self, doc: Doc, message: &ToClient) {
         let (seq, size) = match message {
-            ToClient::Kept { seq, .. } => (*seq, self.sending.remove(&doc).unwrap_or_default()),
+            ToClient::Kept { seq, used, .. } => {
+                self.sending.remove(&doc);
+                if let Some(usage) = &mut self.usage {
+                    usage.used = *used;
+                }
+                (*seq, 0)
+            }
             ToClient::Batch { sealed, .. } => (sealed.seq, sealed.bytes.len() as u64 + ROW),
             ToClient::Opened { opened, .. } => {
                 self.sending.remove(&doc);
@@ -759,8 +794,8 @@ impl Cloud {
             _ => return,
         };
         let head = self.heads.entry(doc).or_default();
-        if seq > *head {
-            *head = seq;
+        if seq > head.0 {
+            *head = (seq, None);
             if let Some(usage) = &mut self.usage {
                 usage.used += size;
             }
@@ -817,6 +852,13 @@ impl Cloud {
             return;
         }
         watched.settled = true;
+        // 照合値の無い記録は、確かめ終えたので書き直す。
+        document.update(cx, |document, cx| {
+            let at = Reach::of(document.replica());
+            if at.mark.is_some() && cx.global::<Synced>().0.get(&doc) != Some(&at) {
+                document.save_later(cx);
+            }
+        });
         cx.emit(CloudEvent::Settled);
         if doc == LIBRARY {
             self.find_behind(&document, cx);
@@ -876,8 +918,11 @@ impl Cloud {
                 return false;
             }
             // クラウドにも手元にも無い作品は、まだだれも送っていない。
-            let head = self.heads.get(doc).copied();
-            synced.get(doc) == Some(&(head.unwrap_or_default(), false))
+            let (head, mark) = self.heads.get(doc).copied().unwrap_or_default();
+            // 番号が同じでも、クラウドが控えから戻されたあとで、ほかの端末が書いていることがある。
+            synced.get(doc).is_some_and(|at| {
+                at.seq == head && !at.pending && (mark.is_none() || at.mark == mark)
+            })
         };
         self.behind = all
             .into_iter()
@@ -896,7 +941,7 @@ impl Cloud {
                     return;
                 }
                 let synced = &cx.global::<Synced>().0;
-                let left = synced.iter().filter(|(_, (_, pending))| *pending);
+                let left = synced.iter().filter(|(_, at)| at.pending);
                 let left = left
                     .map(|(doc, _)| *doc)
                     .filter(|doc| !cloud.watched.contains_key(doc) && !cloud.behind.contains(doc));

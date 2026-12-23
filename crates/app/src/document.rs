@@ -657,7 +657,7 @@ impl Document {
         })
     }
 
-    fn save_later(&mut self, cx: &mut Context<Self>) {
+    pub fn save_later(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         let first = self.unsaved.map_or(now, |(first, _)| first);
         self.unsaved = Some((first, now));

@@ -405,6 +405,13 @@ impl Link {
             replica.restart();
             return Err(Problem::Gap);
         }
+        // 照合値を覚えていなければ、ここから覚える。
+        if let (None, Some(mark)) = (known, opened.mark)
+            && opened.base <= self.asked
+            && self.asked == replica.seq()
+        {
+            replica.set_trace(mark);
+        }
         self.manifest = Manifest::open(&self.key, opened.base, &opened.manifest)?;
         if opened.base > replica.seq() {
             if !self.manifest.matches(self.asked, &opened.parts) {

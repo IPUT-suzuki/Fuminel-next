@@ -91,7 +91,9 @@ async fn scan(cx: &AsyncApp) -> Result<Shelves, String> {
         let prefix = format!("{shelf}{SYNCED}");
         let notes = cx.update(|cx| host::get(cx).read(&prefix)).await?;
         for (name, bytes) in notes {
-            if let Some((doc, (_, false))) = cloud::read_note(&name[shelf.len()..], &bytes) {
+            if let Some((doc, at)) = cloud::read_note(&name[shelf.len()..], &bytes)
+                && !at.pending
+            {
                 docs.remove(&doc);
             }
         }
