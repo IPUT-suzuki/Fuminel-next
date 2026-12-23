@@ -185,8 +185,17 @@ impl Shell {
             _log_in: log_in,
             _online: cx.observe_global::<Online>(|_, cx| cx.notify()),
             // 焦点のある欄が、サイドバーごと閉じるなどして消えても、キーを受けられるようにする。
-            _focus_lost: cx
-                .on_focus_lost(window, |shell, window, cx| window.focus(&shell.focus, cx)),
+            _focus_lost: cx.on_focus_lost(window, |shell, window, cx| {
+                // 窓の中の欄だけが消えたのなら、その窓に残す。
+                let near = window.focus_lost_restore_target(cx);
+                window.focus(near.as_ref().unwrap_or(&shell.focus), cx);
+                // 閉じた窓は、開いたボタンに焦点を返す。そのボタンも消えていれば、ここで受け取る。
+                cx.on_next_frame(window, |shell, window, cx| {
+                    if !shell.focus.contains_focused(window, cx) {
+                        window.focus(&shell.focus, cx);
+                    }
+                });
+            }),
         }
     }
 

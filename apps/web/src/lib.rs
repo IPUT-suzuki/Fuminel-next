@@ -457,8 +457,11 @@ fn parts(reading: Promise) -> ReadRequest {
 /// JavaScript のエラーの説明。
 fn message(error: JsValue) -> String {
     match error.dyn_ref::<js_sys::Error>() {
-        // 説明の無いエラーもある。
-        Some(error) => String::from(error.to_string()),
+        // 説明の無いエラーもある。画面に出すので、種類の無いものの「Error: 」は外す。
+        Some(error) => {
+            let text = String::from(error.to_string());
+            text.strip_prefix("Error: ").unwrap_or(&text).to_owned()
+        }
         None => format!("{error:?}"),
     }
 }
