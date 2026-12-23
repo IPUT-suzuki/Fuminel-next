@@ -1878,6 +1878,7 @@ dependencies = [
  "p256",
  "serde",
  "serde_json",
+ "socket2",
  "sqlx",
  "tokio",
  "tokio-tungstenite 0.30.0",

@@ -39,6 +39,12 @@ use turn::turned;
 
 /// 同時につなげる数。
 const CONNECTIONS: usize = 10_000;
+/// 同時に開いておく HTTP の接続の数。同期に移ったものは数えない。超えた分は、空くまで待たせる。
+/// 1本がソケットとファイルを1つずつ開いても、よくある上限の1024に、同期の分を残す。
+const REQUESTS: usize = 400;
+/// 送ったものを相手が少しも受け取らないときに、切るまで待つ長さ。遅くても、進んでいれば切らない。
+#[cfg(target_os = "linux")]
+const STALLED: Duration = Duration::from_secs(30);
 /// 頼みの見出しを送り終えるまでと、次の頼みまで待つ長さ。
 const HEADER: Duration = Duration::from_secs(30);
 /// 終わるときに待つ長さ。
@@ -134,14 +140,25 @@ impl Server {
 }
 
 async fn accept(listener: TcpListener, app: Router, mut ended: watch::Receiver<bool>) {
+    let requests = Arc::new(Semaphore::new(REQUESTS));
     loop {
-        let accepted = tokio::select! {
+        let accepting = async {
+            let request = requests.clone().acquire_owned().await;
+            (request, listener.accept().await)
+        };
+        let (request, accepted) = tokio::select! {
             () = turned(&mut ended, true) => return,
-            accepted = listener.accept() => accepted,
+            accepting = accepting => accepting,
         };
         match accepted {
             Ok((stream, peer)) => {
-                tokio::spawn(answer(stream, peer, app.clone(), ended.clone()));
+                #[cfg(target_os = "linux")]
+                let _ = socket2::SockRef::from(&stream).set_tcp_user_timeout(Some(STALLED));
+                let answering = answer(stream, peer, app.clone(), ended.clone());
+                tokio::spawn(async move {
+                    answering.await;
+                    drop(request);
+                });
             }
             // 開けるファイルの数を使い切ったときなど。少し待てば空く。
             Err(_) => sleep(Duration::from_secs(1)).await,
