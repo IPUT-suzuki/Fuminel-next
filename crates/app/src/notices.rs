@@ -260,7 +260,7 @@ impl Notices {
             "心当たりが無ければ、承認しないでください。承認した端末は、すべての作品を読めます。";
         let title = match stage {
             Stage::Approved => "承認しました",
-            Stage::Failed => "承認できませんでした",
+            Stage::Failed | Stage::Taken => "承認できませんでした",
             _ => "新しい端末の承認",
         };
         let body = div()
@@ -325,6 +325,12 @@ impl Notices {
                 .child(actions().child(close)),
             Stage::Failed => body
                 .child(note("新しい端末で、もう一度初めからお試しください。", cx))
+                .child(actions().child(close)),
+            Stage::Taken => body
+                .child(note(
+                    "新しい端末の前の登録が残っています。設定で外してから、もう一度お試しください。",
+                    cx,
+                ))
                 .child(actions().child(close)),
         };
         Some(body.into_any_element())

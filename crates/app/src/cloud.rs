@@ -192,6 +192,8 @@ pub(crate) enum Stage {
     Sent,
     Approved,
     Failed,
+    /// 同じ番号の端末が、もう登録されている。
+    Taken,
 }
 
 /// ボタンを押したときに、クラウドにすること。
@@ -571,6 +573,12 @@ impl Cloud {
                         true => Stage::Approved,
                         false => Stage::Failed,
                     };
+                }
+            }
+            ToClient::AskTaken { id } => {
+                self.asks.retain(|(request, _)| request.id != id);
+                if let Some(approving) = self.approving_mut(id) {
+                    approving.stage = Stage::Taken;
                 }
             }
             ToClient::Refused(Refusal::Removed) => {

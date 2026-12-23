@@ -598,7 +598,15 @@ impl Hub {
                     reply(&room, &ToClient::AskEnded { id, approved });
                     return Ok(());
                 };
-                self.add(account, &ask).await?;
+                if !self.add(account, &ask).await? {
+                    if let Some(link) = room.link(ask.from) {
+                        link.send(&ToClient::Refused(Refusal::Taken));
+                    }
+                    room.end_ask(&ask, false);
+                    // 承認した端末には、わけも伝える。
+                    reply(&room, &ToClient::AskTaken { id });
+                    return Ok(());
+                }
                 if let Some(link) = room.link(ask.from) {
                     link.send(&ToClient::Approved { claim, wrapped });
                 }
@@ -622,7 +630,7 @@ impl Hub {
         Ok(())
     }
 
-    async fn add(&self, account: &Account, ask: &Ask) -> Result<(), Leave> {
+    async fn add(&self, account: &Account, ask: &Ask) -> Result<bool, Leave> {
         let device = NewDevice {
             id: ask.request.device,
             public: ask.request.public.clone(),
@@ -660,10 +668,13 @@ impl Hub {
                     Some((public, wrapped))
                         if verify(&public, SIGN_RECOVER, &message, &signature) =>
                     {
-                        self.store.add_device(account, &device).await?;
-                        let devices = self.store.devices(account).await?;
-                        room.tell_known(&ToClient::Devices(devices));
-                        ToClient::Joined { wrapped }
+                        if self.store.add_device(account, &device).await? {
+                            let devices = self.store.devices(account).await?;
+                            room.tell_known(&ToClient::Devices(devices));
+                            ToClient::Joined { wrapped }
+                        } else {
+                            ToClient::Refused(Refusal::Taken)
+                        }
                     }
                     _ => ToClient::Refused(Refusal::Recovery),
                 }

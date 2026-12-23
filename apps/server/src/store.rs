@@ -151,7 +151,8 @@ impl Store {
         Ok(true)
     }
 
-    pub async fn add_device(&self, account: &Account, device: &NewDevice) -> Result<()> {
+    /// 端末を加える。同じ番号で鍵の違う端末がもうあれば、加えずに `false`。
+    pub async fn add_device(&self, account: &Account, device: &NewDevice) -> Result<bool> {
         add_device(&self.0, account, device).await
     }
 
@@ -422,7 +423,7 @@ async fn add_device(
     to: impl sqlx::PgExecutor<'_>,
     account: &Account,
     device: &NewDevice,
-) -> Result<()> {
+) -> Result<bool> {
     // 番号は端末が決める。ほかの端末の鍵を、上から書き替えさせない。
     let added = sqlx::query(
         "with back as (delete from fuminel.removed where account = $1 and id = $2) \
@@ -436,8 +437,17 @@ async fn add_device(
     .bind(&device.label)
     .execute(to)
     .await?;
-    match added.rows_affected() {
-        0 => Err(sqlx::Error::RowNotFound),
-        _ => Ok(()),
+    Ok(added.rows_affected() > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_transaction_pooler_is_refused() {
+        let url = |port| format!("postgres://u:p@db.example.com:{port}/postgres");
+        assert!(options(&url(6543), None).is_err());
+        assert!(options(&url(5432), None).is_ok());
     }
 }

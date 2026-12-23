@@ -168,6 +168,10 @@ fn refused(refusal: Refusal) -> Stuck {
         Refusal::Exists => "もうアカウントがあります。初めからやり直してください".into(),
         Refusal::TooMany => "しばらく待ってから、もう一度お試しください".into(),
         Refusal::Deleted => "アカウントが削除されました。初めからやり直してください".into(),
+        Refusal::Taken => {
+            "この端末の前の登録が残っています。ほかの端末の設定で外してから、もう一度お試しください"
+                .into()
+        }
         Refusal::Removed | Refusal::Unknown | Refusal::Broken => LoginError::Other.to_string(),
     })
 }
