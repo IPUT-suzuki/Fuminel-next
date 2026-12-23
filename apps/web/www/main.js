@@ -3,16 +3,18 @@ import { Keys } from './keys.js'
 import * as net from './net.js'
 
 const status = document.querySelector('#status')
+// 開いたときのアドレスのまま読み直す。
+status.querySelector('#again').onclick = (event) => {
+  event.preventDefault()
+  location.reload()
+}
 
-/** 画面の代わりに、`title` と `lines` を出す。 */
-function show(title, ...lines) {
-  const elements = [title, ...lines].map((text, at) => {
-    const element = document.createElement(at ? 'p' : 'h1')
-    element.textContent = text
-    return element
-  })
+/** 画面の代わりに、わけと、再読み込みのボタンを出す。 */
+function show(title, advice, reason = '') {
+  const texts = { title, advice, reason }
+  for (const [id, text] of Object.entries(texts)) status.querySelector(`#${id}`).textContent = text
   status.className = 'failed'
-  status.replaceChildren(...elements)
+  delete document.documentElement.dataset.loading
   document.body.append(status)
 }
 
@@ -37,12 +39,9 @@ function fail(error) {
 
 /** 開いたあとに Rust が panic するか、描けなくなった。書いても残らないか、見えないので、書かせない。 */
 function stop() {
-  show('Fuminel が止まりました', '読み直すと、この端末に残した所から続けられます。')
-  const again = document.createElement('button')
-  again.textContent = '読み直す'
-  again.onclick = () => location.reload()
-  status.append(again)
-  again.focus()
+  show('Fuminel が止まりました', '再読み込みすると、この端末に残した所から続けられます。')
+  // 書いている欄から、焦点を外す。
+  status.querySelector('#again').focus({ focusVisible: false })
 }
 
 let opened = false

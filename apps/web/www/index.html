@@ -19,7 +19,7 @@
     <link rel="license" href="./licenses.txt" />
     <script src="./{{app}}/theme.js"></script>
     <style>
-      /* 色は crates/app/src/look.rs、書体は本体と同じものにする。 */
+      /* 色は crates/app/src/look.rs、書体は本体と、札の形はログインの札（gate.rs の card）と同じものにする。 */
       @font-face {
         font-family: Fuminel;
         src: url('./{{fonts}}/NotoSansCJKjp-Regular-Subset.otf');
@@ -27,9 +27,11 @@
       :root {
         color-scheme: light dark;
         --ground: light-dark(#f8f9fa, #151618);
+        --card: light-dark(#fcfcfc, #1c1d20);
         --line: light-dark(#e7eaed, #2b2d31);
         --text: light-dark(#0a0a0a, #f2f2f3);
         --quiet: light-dark(#52525b, #a1a1a6);
+        --cursor: light-dark(#2563eb, #5b8cff);
       }
       :root[data-theme='light'] {
         color-scheme: light;
@@ -49,88 +51,192 @@
         inset: 0;
         z-index: 1;
         display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        padding: 24px;
-        text-align: center;
+        padding: 16px;
+        overflow-y: auto;
+        background: var(--ground);
         font: 14px/1.7 Fuminel, system-ui;
         color: var(--text);
       }
-      /* すぐに開けたときは、何も出さない。 */
-      :root[data-loading] #status.loading {
-        font-size: 0;
-        opacity: 0;
-        animation: appear 0.3s 0.8s forwards;
+      #card {
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 400px;
+        margin: auto;
+        padding: 36px 24px 24px;
+        border: 1px solid var(--line);
+        border-radius: 16px;
+        background: var(--card);
+        text-align: center;
       }
-      :root[data-loading] #status.loading::before {
-        content: '';
-        width: 24px;
-        height: 24px;
-        border: 2.5px solid var(--line);
-        border-top-color: var(--text);
-        border-radius: 50%;
-        animation: turn 0.9s linear infinite;
+      #mark {
+        display: block;
+        width: 64px;
+        margin: 0 auto 20px;
+        fill: none;
+        stroke: var(--text);
+        stroke-width: 34;
+        stroke-linecap: round;
       }
-      :root[data-loading] #unread,
-      :root:not([data-loading]) #opening {
-        display: none;
-      }
-      #unread {
-        display: contents;
-      }
-      #status.failed {
-        background: var(--ground);
+      #mark .cursor {
+        stroke: var(--cursor);
+        stroke-width: 20;
       }
       #status h1 {
         margin: 0;
         font-size: 20px;
+        line-height: 1.5;
         font-weight: 400;
       }
       #status p {
-        margin: 0;
+        margin: 8px 0 0;
         color: var(--quiet);
+        text-wrap: pretty;
+        word-break: auto-phrase;
+      }
+      #status #reason {
+        margin-top: 16px;
+        padding: 8px 12px;
+        border-radius: 10px;
+        background: var(--ground);
+        font-size: 12px;
         overflow-wrap: anywhere;
       }
-      #status button,
-      #status a {
-        margin-top: 8px;
-        padding: 8px 20px;
-        border: 1px solid var(--line);
-        border-radius: 8px;
-        background: none;
-        font: inherit;
-        color: inherit;
+      #reason:empty {
+        display: none;
+      }
+      #again {
+        display: block;
+        margin-top: 24px;
+        padding: 8px 16px;
+        border-radius: 14px;
+        background: var(--text);
+        color: var(--card);
         text-decoration: none;
       }
+      #again:hover {
+        opacity: 0.88;
+      }
+      #again:focus-visible {
+        outline: 2px solid var(--cursor);
+        outline-offset: 2px;
+      }
+      #opening {
+        display: none;
+      }
+
+      /* 開くのを待つ間は、印だけを出し、縦の行を書いていく。すぐに開けたときは、何も出さない。 */
+      :root[data-loading] #card {
+        border-color: transparent;
+        background: none;
+        opacity: 0;
+        animation: appear 0.3s 0.8s forwards;
+      }
+      :root[data-loading] #card > :not(#mark, #opening) {
+        display: none;
+      }
+      :root[data-loading] #opening {
+        display: block;
+      }
+      :root[data-loading] #mark path {
+        stroke-dasharray: 1;
+        animation: write 2.8s 0.8s cubic-bezier(0.4, 0, 0.2, 1) infinite both;
+      }
+      :root[data-loading] #mark .second {
+        animation-name: write-second;
+      }
+      :root[data-loading] #mark .third {
+        animation-name: write-third;
+      }
+      :root[data-loading] #mark .cursor {
+        stroke-dasharray: none;
+        animation: blink 1.4s 0.8s ease-in-out infinite;
+      }
       @keyframes appear {
-        from {
-          opacity: 0;
-        }
         to {
           opacity: 1;
         }
       }
-      @keyframes turn {
-        to {
-          rotate: 1turn;
+      /* 線の端は丸いので、長さを0にしても点が残る。書き始めるまでは見せない。 */
+      @keyframes write {
+        0% {
+          stroke-dashoffset: 1;
+        }
+        22%,
+        88% {
+          stroke-dashoffset: 0;
+          opacity: 1;
+        }
+        100% {
+          stroke-dashoffset: 0;
+          opacity: 0;
+        }
+      }
+      @keyframes write-second {
+        0%,
+        22% {
+          stroke-dashoffset: 1;
+          opacity: 0;
+        }
+        23% {
+          opacity: 1;
+        }
+        44%,
+        88% {
+          stroke-dashoffset: 0;
+          opacity: 1;
+        }
+        100% {
+          stroke-dashoffset: 0;
+          opacity: 0;
+        }
+      }
+      @keyframes write-third {
+        0%,
+        44% {
+          stroke-dashoffset: 1;
+          opacity: 0;
+        }
+        45% {
+          opacity: 1;
+        }
+        58%,
+        88% {
+          stroke-dashoffset: 0;
+          opacity: 1;
+        }
+        100% {
+          stroke-dashoffset: 0;
+          opacity: 0;
+        }
+      }
+      @keyframes blink {
+        50% {
+          opacity: 0.2;
         }
       }
       @media (prefers-reduced-motion: reduce) {
-        :root[data-loading] #status.loading::before {
-          animation-duration: 4s;
+        :root[data-loading] #mark path:not(.cursor) {
+          animation: none;
+          stroke-dasharray: none;
         }
       }
     </style>
   </head>
   <body>
-    <div id="status" class="loading" role="status">
-      <span id="opening">Fuminel を開いています…</span>
-      <div id="unread">
-        <h1>Fuminel を開けませんでした</h1>
-        <p>接続を確認して、再読み込みしてください。</p>
-        <a href="./">再読み込み</a>
+    <!-- 開くのを待つ間、開けなかったとき、止まったときに出す。文は main.js が替える。 -->
+    <div id="status" role="status">
+      <div id="card">
+        <svg id="mark" viewBox="106 106 300 300" aria-hidden="true">
+          <path d="M352 132V380" pathLength="1" />
+          <path class="second" d="M256 132V380" pathLength="1" />
+          <path class="third" d="M160 132V240" pathLength="1" />
+          <path class="cursor" d="M136 300H184" />
+        </svg>
+        <p id="opening">Fuminel を開いています…</p>
+        <h1 id="title">Fuminel を開けませんでした</h1>
+        <p id="advice">接続を確認して、再読み込みしてください。</p>
+        <p id="reason"></p>
+        <a id="again" href="./">再読み込み</a>
       </div>
     </div>
     <script type="module" src="./{{app}}/main.js"></script>
