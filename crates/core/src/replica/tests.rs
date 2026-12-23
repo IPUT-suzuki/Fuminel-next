@@ -922,6 +922,119 @@ fn versions_with_the_same_text_become_one() {
 }
 
 /// 容量のために断られたあとで消した文は、順番を待つまとまりがあっても送らない。
+#[test]
+fn what_was_refused_shrinks_even_with_a_queue() {
+    let long = "長い文".repeat(100);
+    let (mut server, mut a, mut b) = pair("海\n川");
+    type_text(&mut a, &format!("海\n川\n{long}\n{long}"));
+    a.outgoing();
+    type_text(&mut a, &format!("青い海\n川\n{long}\n{long}"));
+    // 変換の途中だった欄が、前に見せていた文を書き替える。
+    let old = Line {
+        text: "海".into(),
+        ..a.lines(EPISODE)[0].clone()
+    };
+    a.write_line(EPISODE, &old, Some("赤い海".into()));
+    assert!(a.has_queue());
+    let shown = a.lines(EPISODE);
+    a.write_line(EPISODE, &shown[2], None);
+    a.write_line(EPISODE, &shown[3], Some("短い文".into()));
+    let before: Vec<Vec<String>> = versions(&a)
+        .iter()
+        .map(|versions| versions.iter().map(|text| text.to_string()).collect())
+        .collect();
+    a.unsend();
+    assert_eq!(versions(&a), before);
+    assert!(a.outgoing().unwrap().1.to_bytes().len() < 200);
+    while a.is_pending() {
+        server.take(&mut a);
+    }
+    server.give(&mut b);
+    assert_eq!(versions(&b), before);
+    assert_eq!(a.state(), b.state());
+}
+
+/// 3台が同じような文を書き、断られ、戻しても、端末どうしで食い違わない。順番を待つまとまりがあるときに
+/// 断られたものを直しても、見え方は変わらない。
+#[test]
+fn refused_batches_and_the_same_texts_end_in_the_same_state() {
+    let mut shrunk = 0;
+    for seed in 0..1500_u64 {
+        let mut state = seed;
+        let mut random = move |below: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % below
+        };
+        let mut server = Server::default();
+        let mut replicas: Vec<Replica> = (1..=3).map(Replica::new).collect();
+        replicas[0].add(EPISODE, Parent::Root);
+        let mut shown: Vec<Vec<Line>> = vec![Vec::new(); 3];
+        for _ in 0..80 {
+            let who = random(3);
+            let replica = &mut replicas[who];
+            match random(12) {
+                0..=4 => {
+                    // ときどき、前に見せていた文から書く。
+                    if random(2) > 0 {
+                        shown[who] = replica.lines(EPISODE);
+                    }
+                    let lines = shown[who].iter().map(|line| line.text.to_string());
+                    let mut lines: Vec<String> = lines.collect();
+                    let at = random(lines.len() + 1);
+                    let text = "文".repeat(random(9) + 1);
+                    match random(3) {
+                        0 => lines.insert(at, text),
+                        1 if at < lines.len() => drop(lines.remove(at)),
+                        _ if at < lines.len() => lines[at] = text,
+                        _ => {}
+                    }
+                    let lines = lines.join("\n");
+                    replica.edit(EPISODE, &shown[who], &lines);
+                }
+                5 => {
+                    let split = replica.split().next();
+                    if let Some((id, keep)) =
+                        split.map(|(id, p)| (id, p.versions[random(p.versions.len())].seq))
+                    {
+                        replica.choose(id, keep);
+                    }
+                }
+                6 if random(20) == 0 => {
+                    let locked = replica.state().locked(EPISODE);
+                    replica.set(EPISODE, Field::Locked, Some(Value::Flag(!locked)));
+                }
+                7 => drop(replica.outgoing()),
+                8 => {
+                    // 断られた。受け取られていたのに、返事が届いていないこともある。
+                    let look = |replica: &Replica| {
+                        let versions = versions(replica).into_iter();
+                        let own = |versions: Vec<&str>| versions.concat() + &versions.join("、");
+                        versions.map(own).collect::<Vec<_>>()
+                    };
+                    let (before, queued) = (look(replica), replica.has_queue());
+                    let size = replica.sent.as_ref().map_or(0, Batch::len);
+                    replica.unsend();
+                    assert!(!queued || look(replica) == before, "種 {seed}");
+                    let left = replica.sent.as_ref().map_or(0, Batch::len);
+                    shrunk += usize::from(queued && left < size);
+                }
+                9 => drop(server.give_one(replica)),
+                _ => server.push(replica),
+            }
+        }
+        for _ in 0..12 {
+            replicas.iter_mut().for_each(|replica| server.take(replica));
+        }
+        replicas.iter_mut().for_each(|replica| server.give(replica));
+        for replica in &replicas {
+            assert!(!replica.is_pending(), "種 {seed}");
+            assert_eq!(replica.state(), replicas[0].state(), "種 {seed}");
+        }
+    }
+    assert!(shrunk > 5, "{shrunk}");
+}
 
 #[test]
 fn tabs_and_devices_come_to_the_same_text() {

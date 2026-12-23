@@ -31,6 +31,17 @@ pub enum Op {
 }
 
 impl Op {
+    /// 段落の当て方は、この変更の前と後で変わる。順番を入れ替えられない。
+    pub(crate) fn bars(&self) -> bool {
+        match self {
+            Self::Set(_, field, _) => {
+                matches!(field, Field::Locked | Field::Place | Field::Erased)
+            }
+            Self::Choose { .. } | Self::Drop { .. } => true,
+            Self::Write { .. } => false,
+        }
+    }
+
     /// 話や付箋などを、完全に消す。
     pub(crate) fn erases(&self) -> bool {
         matches!(self, Self::Set(_, Field::Erased, _))
@@ -65,14 +76,6 @@ impl Batch {
 
     /// 変更を足す。同じ所を続けて書いたときは、あとのものだけを残す。
     pub(crate) fn push(&mut self, op: Op) {
-        // 段落の当て方は、ロックや選択の前と後で変わる。その順番が入れ替わるまとめ方はしない。
-        let bars = |op: &Op| match op {
-            Op::Set(_, field, _) => {
-                matches!(field, Field::Locked | Field::Place | Field::Erased)
-            }
-            Op::Choose { .. } | Op::Drop { .. } => true,
-            Op::Write { .. } => false,
-        };
         let writes = |op: &Op| !matches!(op, Op::Set(..));
         // 消すものに書いた文は、送っても捨てられるだけになる。
         if let Op::Set(id, Field::Erased, _) = &op {
@@ -85,7 +88,7 @@ impl Batch {
         };
         let found = match &op {
             Op::Set(id, field, _) => {
-                let since = match bars(&op) {
+                let since = match op.bars() {
                     true => since(&|op| writes(op) || op.erases()),
                     false => since(&Op::erases),
                 };
@@ -94,7 +97,7 @@ impl Batch {
             }
             Op::Write { id, .. } => {
                 let same = |old: &Op| matches!(old, Op::Write { id: old, .. } if old == id);
-                (since(&bars)..self.ops.len()).rfind(|at| same(&self.ops[*at]))
+                (since(&Op::bars)..self.ops.len()).rfind(|at| same(&self.ops[*at]))
             }
             Op::Choose { .. } | Op::Drop { .. } => None,
         };

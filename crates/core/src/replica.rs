@@ -580,7 +580,7 @@ impl Replica {
             text.is_some() && *base != SENT && *base != Batch::SELF && writes(id)
         };
         if self.has_queue() || self.open.ops.iter().any(apart) {
-            return;
+            return self.shrink();
         }
         let mut whole = self.sent.take().unwrap_or_default();
         self.open.renumber(SENT, Batch::SELF);
@@ -590,6 +590,87 @@ impl Replica {
         self.open = whole;
         self.dirty.extend(["sent".into(), "open".into()]);
         self.replay(&BTreeSet::new());
+    }
+
+    /// 送ると決めたまとまりから、あとで消したか、短く書き直した文を除く。
+    fn shrink(&mut self) {
+        let Some(mut sent) = self.sent.take() else {
+            return;
+        };
+        let later = || self.closed.iter().chain([&self.open]);
+        let later = later().flat_map(|batch| &batch.ops);
+        let erased = later.clone().filter_map(|op| match op {
+            Op::Set(id, Field::Erased, _) => Some(*id),
+            _ => None,
+        });
+        let erased: BTreeSet<Id> = erased.collect();
+        let written = later.filter_map(|op| match op {
+            Op::Write { id, .. } => Some(*id),
+            _ => None,
+        });
+        let written: BTreeSet<Id> = written.collect();
+        for id in written {
+            self.rewrite(&mut sent, id);
+        }
+        sent.ops
+            .retain(|op| !matches!(op, Op::Write { of, .. } if erased.contains(of)));
+        self.sent = Some(sent).filter(|sent| !sent.is_empty());
+        self.dirty
+            .extend(["sent".into(), "closed".into(), "open".into()]);
+        self.replay(&BTreeSet::new());
+    }
+
+    /// 段落 `id` をあとで書き直した変更が、`sent` で書いた版の続きだけなら、初めからその文を書いたことにする。
+    fn rewrite(&mut self, sent: &mut Batch, id: Id) {
+        let is_same = |op: &Op| key(op) == Key::Paragraph(id);
+        let mut found = (0..sent.ops.len()).filter(|at| is_same(&sent.ops[*at]));
+        let (Some(first), None) = (found.next(), found.next()) else {
+            return;
+        };
+        // 間に、ロックや並べ替えなど、当て方の変わるものがあれば、順番を替えない。
+        if sent.ops[first..].iter().any(Op::bars) {
+            return;
+        }
+        let (mut last, mut end, mut barred) = (SENT, None, false);
+        for (at, batch) in self.closed.iter().chain([&self.open]).enumerate() {
+            let me = match at < self.closed.len() {
+                true => queued(at),
+                false => Batch::SELF,
+            };
+            for op in &batch.ops {
+                barred |= op.bars();
+                match op {
+                    Op::Write {
+                        id: each,
+                        base,
+                        text,
+                        ..
+                    } if *each == id => {
+                        let base = if *base == Batch::SELF { me } else { *base };
+                        if barred || base != last {
+                            return;
+                        }
+                        (last, end) = (me, Some(text.clone()));
+                    }
+                    op if is_same(op) => return,
+                    _ => {}
+                }
+            }
+        }
+        let Op::Write { base, text, .. } = &mut sent.ops[first] else {
+            return;
+        };
+        let length = |text: &Option<Arc<str>>| text.as_ref().map_or(0, |text| text.len());
+        let Some(end) = end.filter(|end| length(end) < length(text)) else {
+            return;
+        };
+        match *base == 0 && end.is_none() {
+            true => drop(sent.ops.remove(first)),
+            false => *text = end,
+        }
+        for batch in self.closed.iter_mut().chain([&mut self.open]) {
+            batch.ops.retain(|op| !is_same(op));
+        }
     }
 
     /// 送ったか、これから送ると決めたまとまりがある。
