@@ -16,13 +16,15 @@ use fuminel_protocol::{
     ToServer, VERSION, encode, pieces, signed,
 };
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore},
+    sync::{Semaphore, watch},
     time::{Instant, interval_at, timeout},
 };
 
 use crate::{
+    doors::Door,
     hub::{Hub, Leave, Parcel, Seat},
     meter::Meter,
+    turn::turned,
 };
 
 /// ログインの印を送ってくるまで待つ長さ。
@@ -34,14 +36,19 @@ const NEXT: Duration = Duration::from_secs(60);
 /// 承認される前に送れる大きさ。
 const SMALL: usize = 32 << 10;
 
-/// `door` は、ログインを確かめるまでの枠。確かめたら `inside` の枠に移す。
+/// `door` は、ログインを確かめるまでの枠。確かめたら `inside` の枠に移す。`open` が `false` になったら切る。
 pub async fn serve(
     mut socket: WebSocket,
     hub: Arc<Hub>,
-    door: OwnedSemaphorePermit,
+    door: Door,
     inside: Arc<Semaphore>,
+    mut open: watch::Receiver<bool>,
 ) {
-    let mut seat = match timeout(GREETING, greet(&mut socket, &hub)).await {
+    let greeting = tokio::select! {
+        greeting = timeout(GREETING, greet(&mut socket, &hub)) => greeting,
+        () = turned(&mut open, false) => return,
+    };
+    let mut seat = match greeting {
         Ok(Some(Ok(seat))) => seat,
         Ok(Some(Err(leave))) => return refuse(&mut socket, leave).await,
         // 何も言わずに切れたか、遅すぎる。
@@ -52,7 +59,7 @@ pub async fn serve(
         refuse(&mut socket, Leave::Refused(Refusal::TooMany)).await;
         return hub.leave(seat).await;
     };
-    if let Err(leave) = talk(&mut socket, &hub, &mut seat).await {
+    if let Err(leave) = talk(&mut socket, &hub, &mut seat, &mut open).await {
         refuse(&mut socket, leave).await;
     }
     hub.leave(seat).await;
@@ -108,7 +115,12 @@ async fn greet(socket: &mut WebSocket, hub: &Hub) -> Option<Result<Seat, Leave>>
 }
 
 /// 切れるまで、届いたものを扱い、送るものを送る。
-async fn talk(socket: &mut WebSocket, hub: &Hub, seat: &mut Seat) -> Result<(), Leave> {
+async fn talk(
+    socket: &mut WebSocket,
+    hub: &Hub,
+    seat: &mut Seat,
+    open: &mut watch::Receiver<bool>,
+) -> Result<(), Leave> {
     let known = seat.device.is_some();
     let (mut meter, limit, longest) = match known {
         // 印が切れたら切る。端末は、新しい印でつなぎ直す。
@@ -131,11 +143,13 @@ async fn talk(socket: &mut WebSocket, hub: &Hub, seat: &mut Seat) -> Result<(), 
         tokio::select! {
             // 切る前に、送り残しを送る。
             biased;
+            () = turned(open, false) => return Ok(()),
             Some(Parcel { bytes, space }) = seat.out.recv(), if !seat.cut.load(Ordering::Relaxed) => {
                 let mut sending = pin!(send(socket, &bytes));
                 let sent = loop {
                     tokio::select! {
                         sent = &mut sending => break sent,
+                        () = turned(open, false) => return Ok(()),
                         () = seat.close.notified() => {
                             if seat.cut.load(Ordering::Relaxed) {
                                 return Ok(());

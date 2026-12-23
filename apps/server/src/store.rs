@@ -1,9 +1,11 @@
 //! データベースとのやり取り。
 
+use std::error::Error;
+
 use fuminel_crypto::Account;
 use fuminel_protocol::{Device, Doc, NewDevice, Opened, Sealed, Tag, Usage};
 use sqlx::{
-    Executor, PgPool, Row,
+    Connection, Executor, PgConnection, PgPool, Row,
     postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
 };
 use uuid::Uuid;
@@ -11,7 +13,10 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct Store(PgPool);
 
-pub type Result<T> = std::result::Result<T, sqlx::Error>;
+pub type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
+
+/// Supabase で、transaction 方式の接続を受ける番号。
+const TRANSACTION_POOLER: u16 = 6543;
 
 /// 残そうとした結果。
 #[derive(Debug, PartialEq, Eq)]
@@ -58,40 +63,46 @@ fn uuid(account: &Account) -> Uuid {
     Uuid::from_bytes(*account)
 }
 
+/// つなぎ方。同じ機械の中でなければ、相手が本物かを必ず確かめる。
+pub fn options(url: &str, certificate: Option<&str>) -> Result<PgConnectOptions, Box<dyn Error>> {
+    let mut options: PgConnectOptions = url.parse()?;
+    // つないだ間だけ効く設定と錠を使うので、問い合わせのたびに相手の替わる接続では動かない。
+    if options.get_port() == TRANSACTION_POOLER {
+        let error = "FUMINEL_DATABASE_URL には、直接か session 方式の接続文字列を入れてください\
+                     （6543 番の transaction 方式では動きません）";
+        return Err(error.into());
+    }
+    let near = ["localhost", "127.0.0.1", "::1"].contains(&options.get_host())
+        || options.get_socket().is_some();
+    if !near {
+        options = options.ssl_mode(PgSslMode::VerifyFull);
+    }
+    if let Some(certificate) = certificate {
+        options = options.ssl_root_cert(certificate);
+    }
+    Ok(options)
+}
+
 impl Store {
-    /// つないで、表を用意する。同じ機械の中でなければ、相手が本物かを必ず確かめる。
-    pub async fn open(url: &str, certificate: Option<&str>) -> Result<Self> {
-        let mut options: PgConnectOptions = url.parse()?;
-        let near = ["localhost", "127.0.0.1", "::1"].contains(&options.get_host())
-            || options.get_socket().is_some();
-        if !near {
-            options = options.ssl_mode(PgSslMode::VerifyFull);
-        }
-        if let Some(certificate) = certificate {
-            options = options.ssl_root_cert(certificate);
-        }
+    /// 表を用意して、つなぐ。
+    pub async fn open(options: PgConnectOptions) -> Result<Self> {
+        let mut connection = PgConnection::connect_with(&options).await?;
+        // 表の版の記録も、外に出ない schema に置く。
+        connection
+            .execute("create schema if not exists fuminel; set search_path to fuminel")
+            .await?;
+        sqlx::migrate!().run(&mut connection).await?;
+        connection.close().await?;
         let pool = PgPoolOptions::new()
             .max_connections(10)
-            // 表の版の記録も、外に出ない schema に置く。
             .after_connect(|connection, _| {
                 Box::pin(async move {
-                    connection
-                        .execute(
-                            "create schema if not exists fuminel; set search_path to fuminel; \
-                             set statement_timeout = '30s'",
-                        )
-                        .await?;
+                    connection.execute("set statement_timeout = '30s'").await?;
                     Ok(())
                 })
             })
             .connect_with(options)
             .await?;
-        // 表の作り替えは、長くかかることがある。
-        let mut connection = pool.acquire().await?;
-        connection.execute("set statement_timeout = 0").await?;
-        sqlx::migrate!().run(&mut *connection).await?;
-        connection.execute("set statement_timeout = '30s'").await?;
-        drop(connection);
         Ok(Self(pool))
     }
 

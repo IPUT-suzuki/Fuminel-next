@@ -57,7 +57,7 @@ jobs:
           gpui-key: ${{ secrets.FUMINEL_GPUI_DEPLOY_KEY }}
           jlreq-key: ${{ secrets.FUMINEL_JLREQ_DEPLOY_KEY }}
       - run: cargo clippy --workspace --all-targets --locked
-      # 同期の試験に使うデータベース。Docker の要る試験は、Linux だけで行う。
+      # 同期の試験に使うデータベース。Docker の要る試験は Linux だけで行い、ほかでは ignored（流していない）と出る。
       - if: runner.os == 'Linux'
         run: |
           ./apps/web/e2e/services.sh database

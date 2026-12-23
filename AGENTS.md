@@ -87,7 +87,7 @@ cargo clippy -p fuminel-web --target wasm32-unknown-unknown
 ```sh
 ./apps/web/e2e/services.sh    # 同期の試験に使う、使い捨てのサーバー（Docker）。止めるときは down を付ける
 export FUMINEL_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55439/postgres
-cargo test --workspace        # 上の環境変数が無ければ、サーバーの試験は飛ばす
+cargo test --workspace        # 上の環境変数が無ければ、サーバーの試験は流さず、ignored と出る
 cd apps/web/e2e && npm ci && npx playwright install chromium webkit && npm test -- chromium webkit cloud
 ```
 

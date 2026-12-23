@@ -7,15 +7,24 @@
 //!
 //! - `FUMINEL_SUPABASE_URL`：Supabase のアドレス（`https://….supabase.co`）
 //! - `FUMINEL_SUPABASE_KEY`：公開してよい鍵（`sb_publishable_…`）
-//! - `FUMINEL_DATABASE_URL`：PostgreSQL の接続文字列。秘密なので、表示もコミットもしない
+//! - `FUMINEL_DATABASE_URL`：同じ Supabase の PostgreSQL の接続文字列。秘密なので、表示もコミットもしない。
+//!   直接か session 方式でつなぐ。6543 番の transaction 方式では動かない
 //! - `FUMINEL_DB_CA_CERT`：Supabase の証明書のファイル。別の機械のデータベースにつなぐときに要る
+//!
+//! 中継（Cloudflare Tunnel や Traefik）の後ろに置くときは、次も要る。無ければ、どの端末も中継からの接続に見え、
+//! ログイン前の接続の数を、まとめて1つの所として数える。
+//!
+//! - `FUMINEL_CLIENT_IP_HEADER`：端末の番地を中継が入れる見出し（Cloudflare なら `CF-Connecting-IP`）。
+//!   中継を通らずにつなげる所では、だれでも偽れるので使わない
+//!
+//! 同期をするのは、1つのデータベースに1つのサーバーだけ。入れ替えのときは、新しいほうも配信はすぐ始め、
+//! 同期は、古いほうが終わりの合図（SIGTERM）で終わってから始める。
 
 use std::{env, error::Error};
 
-use axum::Router;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, signal};
 
-use fuminel_server::{Cloud, Config, router};
+use fuminel_server::{Cloud, Config, Server};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
@@ -32,17 +41,41 @@ async fn main() -> Result<(), Box<dyn Error>> {
             key,
             database,
             certificate: read("FUMINEL_DB_CA_CERT"),
+            client_ip: match read("FUMINEL_CLIENT_IP_HEADER") {
+                Some(name) => Some(name.parse()?),
+                None => None,
+            },
         }),
         [None, None, None] => None,
         _ => return Err(format!("{} は、すべて要ります", names.join("、")).into()),
     };
-    let app: Router = router(Config {
+    let end = end()?;
+    let server = Server::new(Config {
         site: read("FUMINEL_SITE").unwrap_or_else(|| "target/site".into()),
         cloud,
     })
     .await?;
     let listener = TcpListener::bind(&addr).await?;
     println!("http://{}", listener.local_addr()?);
-    axum::serve(listener, app).await?;
+    server.run(listener, end).await;
     Ok(())
+}
+
+/// 終わりの合図。
+#[cfg(unix)]
+fn end() -> std::io::Result<impl Future<Output = ()>> {
+    let mut stop = signal::unix::signal(signal::unix::SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = signal::ctrl_c() => {}
+            _ = stop.recv() => {}
+        }
+    })
+}
+
+#[cfg(not(unix))]
+fn end() -> std::io::Result<impl Future<Output = ()>> {
+    Ok(async {
+        let _ = signal::ctrl_c().await;
+    })
 }

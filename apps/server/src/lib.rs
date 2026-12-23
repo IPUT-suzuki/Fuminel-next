@@ -1,34 +1,48 @@
 //! サーバーの中身。入口は `main.rs`。
 
+mod doors;
 mod hub;
 mod login;
 mod meter;
 mod socket;
 mod store;
+mod turn;
 
-use std::{error::Error, sync::Arc};
+use std::{error::Error, net::SocketAddr, pin::pin, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    extract::{Request, State, WebSocketUpgrade},
-    http::{HeaderName, HeaderValue, StatusCode, header},
+    extract::{ConnectInfo, Request, State, WebSocketUpgrade},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
 };
 use fuminel_protocol::CHUNK;
+use hyper::{body::Incoming, server::conn::http1, service::service_fn};
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use sqlx::postgres::PgConnectOptions;
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::{Semaphore, watch},
+    time::{sleep, timeout},
+};
+use tower::ServiceExt;
 use tower_http::services::ServeDir;
 
+use doors::Doors;
 use hub::Hub;
 use login::Login;
 use store::Store;
+use turn::turned;
 
 /// 同時につなげる数。
 const CONNECTIONS: usize = 10_000;
-/// そのうち、ログインを確かめている途中の数。別に数え、ログインの無い接続だけで全体を埋められないようにする。
-const DOORS: usize = 1_000;
+/// 頼みの見出しを送り終えるまでと、次の頼みまで待つ長さ。
+const HEADER: Duration = Duration::from_secs(30);
+/// 終わるときに待つ長さ。
+const ENDING: Duration = Duration::from_secs(8);
 
 pub struct Config {
     /// 配信するフォルダ。
@@ -41,48 +55,136 @@ pub struct Cloud {
     pub key: String,
     pub database: String,
     pub certificate: Option<String>,
+    /// つないできた端末の番地を、前にある中継が入れる見出し。
+    pub client_ip: Option<HeaderName>,
+}
+
+pub struct Server {
+    app: Router,
+    /// 同期の順番を取るための、つなぎ方と、口を開けているか。
+    turn: Option<(PgConnectOptions, watch::Sender<bool>)>,
 }
 
 #[derive(Clone)]
 struct Sync {
     hub: Arc<Hub>,
-    doors: Arc<Semaphore>,
+    doors: Doors,
     inside: Arc<Semaphore>,
+    open: watch::Sender<bool>,
+    client_ip: Option<HeaderName>,
 }
 
-pub async fn router(config: Config) -> Result<Router, Box<dyn Error>> {
-    let files = ServeDir::new(config.site)
-        .precompressed_br()
-        .precompressed_gzip();
-    let mut app = Router::new().route("/healthz", get(|| async { "ok" }));
-    let (mut public, mut auth) = (Value::Null, String::new());
-    if let Some(cloud) = config.cloud {
-        let url = cloud.url.trim_end_matches('/');
-        auth = format!("{url}/auth/v1");
-        public = json!({ "auth": auth, "key": cloud.key });
-        let store = Store::open(&cloud.database, cloud.certificate.as_deref()).await?;
-        let login = Login::new(auth.clone(), cloud.key);
-        let sync = Sync {
-            hub: Arc::new(Hub::new(store, login)),
-            doors: Arc::new(Semaphore::new(DOORS)),
-            inside: Arc::new(Semaphore::new(CONNECTIONS)),
-        };
-        let hub = sync.hub.clone();
-        tokio::spawn(async move { hub.login.renew().await });
-        app = app.route("/sync", get(connect).with_state(sync));
+impl Server {
+    /// 表を用意する。待ち受けは、まだ始めない。
+    pub async fn new(config: Config) -> Result<Self, Box<dyn Error>> {
+        let files = ServeDir::new(config.site)
+            .precompressed_br()
+            .precompressed_gzip();
+        let mut app = Router::new().route("/healthz", get(|| async { "ok" }));
+        let (mut public, mut auth, mut turn) = (Value::Null, String::new(), None);
+        if let Some(cloud) = config.cloud {
+            if login::is_secret(&cloud.key) {
+                let error = "FUMINEL_SUPABASE_KEY に、公開してはいけない鍵が入っています。\
+                             公開してよい鍵（sb_publishable_…）に替えてください";
+                return Err(error.into());
+            }
+            let url = cloud.url.trim_end_matches('/');
+            auth = format!("{url}/auth/v1");
+            public = json!({ "auth": auth, "key": cloud.key });
+            let options = store::options(&cloud.database, cloud.certificate.as_deref())?;
+            let store = Store::open(options.clone()).await?;
+            let login = Login::new(auth.clone(), cloud.key);
+            let open = watch::Sender::new(false);
+            let sync = Sync {
+                hub: Arc::new(Hub::new(store, login)),
+                doors: Doors::default(),
+                inside: Arc::new(Semaphore::new(CONNECTIONS)),
+                open: open.clone(),
+                client_ip: cloud.client_ip,
+            };
+            let hub = sync.hub.clone();
+            tokio::spawn(async move { hub.login.renew().await });
+            app = app.route("/sync", get(connect).with_state(sync));
+            turn = Some((options, open));
+        }
+        let policy = HeaderValue::from_str(&policy(&auth))?;
+        let app = app
+            .route("/config.json", get(async || Json(public)))
+            .fallback_service(files)
+            .layer(middleware::from_fn(move |request: Request, next: Next| {
+                let policy = policy.clone();
+                async move { guard(next, request, policy).await }
+            }));
+        Ok(Self { app, turn })
     }
-    let policy = HeaderValue::from_str(&policy(&auth))?;
-    Ok(app
-        .route("/config.json", get(async || Json(public)))
-        .fallback_service(files)
-        .layer(middleware::from_fn(move |request: Request, next: Next| {
-            let policy = policy.clone();
-            async move { guard(next, request, policy).await }
-        })))
+
+    /// `end` まで動かす。終わるときは、同期を切り、送りかけのものを少しだけ待つ。
+    pub async fn run(self, listener: TcpListener, end: impl Future<Output = ()>) {
+        let (ending, ended) = watch::channel(false);
+        if let Some((options, open)) = self.turn {
+            tokio::spawn(turn::keep(options, open, ended.clone()));
+        }
+        tokio::spawn(accept(listener, self.app, ended));
+        end.await;
+        ending.send_replace(true);
+        let _ = timeout(ENDING, ending.closed()).await;
+    }
 }
 
-async fn connect(State(sync): State<Sync>, upgrade: WebSocketUpgrade) -> Response {
-    let Ok(door) = sync.doors.try_acquire_owned() else {
+async fn accept(listener: TcpListener, app: Router, mut ended: watch::Receiver<bool>) {
+    loop {
+        let accepted = tokio::select! {
+            () = turned(&mut ended, true) => return,
+            accepted = listener.accept() => accepted,
+        };
+        match accepted {
+            Ok((stream, peer)) => {
+                tokio::spawn(answer(stream, peer, app.clone(), ended.clone()));
+            }
+            // 開けるファイルの数を使い切ったときなど。少し待てば空く。
+            Err(_) => sleep(Duration::from_secs(1)).await,
+        }
+    }
+}
+
+/// 1本の HTTP の接続。
+async fn answer(
+    stream: TcpStream,
+    peer: SocketAddr,
+    app: Router,
+    mut ended: watch::Receiver<bool>,
+) {
+    let service = service_fn(move |mut request: hyper::Request<Incoming>| {
+        request.extensions_mut().insert(ConnectInfo(peer));
+        app.clone().oneshot(request)
+    });
+    let connection = http1::Builder::new()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER)
+        .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades();
+    let mut connection = pin!(connection);
+    // 相手が切っただけの誤りなので、どちらも見ない。
+    tokio::select! {
+        _ = connection.as_mut() => {}
+        () = turned(&mut ended, true) => {
+            connection.as_mut().graceful_shutdown();
+            let _ = connection.await;
+        }
+    }
+}
+
+async fn connect(
+    State(sync): State<Sync>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    let open = sync.open.subscribe();
+    let from = doors::origin(peer.ip(), sync.client_ip.as_ref(), &headers);
+    // ほかのサーバーがまだ同期をしているか、つなぎすぎている。端末は、少し待ってつなぎ直す。
+    let door = (*open.borrow()).then(|| sync.doors.take(from)).flatten();
+    let Some(door) = door else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     // 大きなものは、分けて送られてくる。
@@ -92,7 +194,7 @@ async fn connect(State(sync): State<Sync>, upgrade: WebSocketUpgrade) -> Respons
         .max_message_size(CHUNK + 1)
         .max_frame_size(CHUNK + 1)
         .on_upgrade(async move |socket| {
-            socket::serve(socket, sync.hub, door, sync.inside).await;
+            socket::serve(socket, sync.hub, door, sync.inside, open).await;
         })
 }
 

@@ -1,6 +1,8 @@
 //! 本物のサーバーと PostgreSQL を動かして、端末の側の部品でつなぐ。
 //!
-//! `FUMINEL_TEST_DATABASE_URL` に、空の PostgreSQL の接続文字列を入れたときだけ動く。
+//! `FUMINEL_TEST_DATABASE_URL` に、データベースを作れる PostgreSQL の接続文字列を入れたときだけ動く。無ければ、
+//! どの試験も ignored（流していない）と出る。同期をするサーバーは1つのデータベースに1つだけなので、
+//! データベースは試験ごとに作る。
 //! ログインの窓口（Supabase Auth）の代わりは、鍵を配るだけの小さなサーバーで済ませる。
 
 use std::{
@@ -18,14 +20,15 @@ use fuminel_crypto::{
     random,
 };
 use fuminel_protocol::{CHUNK, Doc, Gatherer, Refusal, ToClient, ToServer, VERSION, split};
-use fuminel_server::{Cloud, Config, router};
+use fuminel_server::{Cloud, Config, Server};
 use fuminel_sync::{Docs, Identity, new_device, recover};
 use futures_util::{SinkExt, StreamExt};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use libtest_mimic::{Arguments, Trial};
 use p256::{SecretKey, elliptic_curve::sec1::ToSec1Point, pkcs8::EncodePrivateKey};
 use serde_json::{Value, json};
-use sqlx::Executor;
-use tokio::{net::TcpListener, sync::OnceCell, time::timeout};
+use sqlx::{AssertSqlSafe, Executor};
+use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 const EPISODE: Id = 10;
@@ -39,16 +42,97 @@ struct World {
     database: String,
     /// ログインを取り消された印。
     signed_out: Arc<Mutex<Vec<String>>>,
+    /// 手放すと、サーバーが終わる。
+    end: oneshot::Sender<()>,
 }
 
-/// 試験どうしで、データベースの用意を取り合わないようにする。
-static READY: OnceCell<()> = OnceCell::const_new();
-
-async fn world() -> Option<World> {
-    let Ok(database) = env::var("FUMINEL_TEST_DATABASE_URL") else {
-        eprintln!("FUMINEL_TEST_DATABASE_URL が無いので、試験を飛ばします");
-        return None;
+/// 試験を、それぞれ別のデータベースで動かす。
+macro_rules! trials {
+    ($($name:ident),* $(,)?) => {
+        vec![$(Trial::test(stringify!($name), || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            runtime.block_on(async {
+                let database = Database::new(stringify!($name)).await;
+                $name(world(&database.url).await).await;
+                database.drop().await;
+            });
+            Ok(())
+        })),*]
     };
+}
+
+fn main() {
+    let arguments = Arguments::from_args();
+    let skip = env::var_os("FUMINEL_TEST_DATABASE_URL").is_none();
+    if skip {
+        eprintln!("FUMINEL_TEST_DATABASE_URL が無いので、データベースの要る試験は流しません");
+    }
+    let trials = trials![
+        only_real_logins_get_in,
+        a_login_without_the_device_key_can_do_nothing,
+        a_new_device_is_approved_by_number,
+        a_new_device_is_approved_by_scanning_or_denied,
+        a_removed_device_is_cut_at_once,
+        what_one_device_writes_reaches_the_other,
+        devices_that_come_and_go_end_in_the_same_state,
+        a_full_account_stops_and_starts_again,
+        a_full_account_can_be_emptied_and_never_goes_over,
+        a_deleted_account_leaves_nothing,
+        a_device_with_a_taken_number_is_not_added,
+        only_one_server_syncs_at_a_time,
+        an_older_database_keeps_what_it_has,
+        strangers_cannot_crowd_out_the_owner,
+        a_device_that_does_not_read_is_cut,
+        unfinished_messages_have_a_limit,
+        devices_that_do_not_read_share_what_is_sent,
+    ];
+    let trials = trials
+        .into_iter()
+        .map(|trial| trial.with_ignored_flag(skip));
+    libtest_mimic::run(&arguments, trials.collect()).exit();
+}
+
+/// 1つの試験で使うデータベース。
+struct Database {
+    server: sqlx::PgPool,
+    name: String,
+    url: String,
+}
+
+impl Database {
+    async fn new(test: &str) -> Self {
+        let url = env::var("FUMINEL_TEST_DATABASE_URL").expect("FUMINEL_TEST_DATABASE_URL が無い");
+        let (server, base) = url.rsplit_once('/').unwrap();
+        let mut name = format!("{base}_{test}");
+        name.truncate(63);
+        let database = Self {
+            server: sqlx::PgPool::connect(&url).await.unwrap(),
+            url: format!("{server}/{name}"),
+            name,
+        };
+        database
+            .run("drop database if exists", "with (force)")
+            .await;
+        database.run("create database", "template template0").await;
+        let pool = sqlx::PgPool::connect(&database.url).await.unwrap();
+        pool.execute("create schema auth; create table auth.users (id uuid primary key)")
+            .await
+            .unwrap();
+        pool.close().await;
+        database
+    }
+
+    async fn run(&self, what: &str, how: &str) {
+        let sql = format!("{what} \"{}\" {how}", self.name);
+        self.server.execute(AssertSqlSafe(sql)).await.unwrap();
+    }
+
+    async fn drop(self) {
+        self.run("drop database", "with (force)").await;
+    }
+}
+
+async fn world(database: &str) -> World {
     let secret = SecretKey::from_bytes(&random().into()).unwrap();
     let point = secret.public_key().to_sec1_point(false);
     let jwk = json!({ "keys": [{
@@ -68,34 +152,55 @@ async fn world() -> Option<World> {
         );
     let auth = format!("http://{}", serve(auth).await);
 
-    READY
-        .get_or_init(async || {
-            let pool = sqlx::PgPool::connect(&database).await.unwrap();
-            pool.execute(
-                "create schema if not exists auth;
-                 create table if not exists auth.users (id uuid primary key)",
-            )
-            .await
-            .unwrap();
-        })
-        .await;
+    let (address, end) = sync(&auth, database).await;
+    until_open(&address).await;
+    World {
+        address,
+        auth,
+        key: EncodingKey::from_ec_der(secret.to_pkcs8_der().unwrap().as_bytes()),
+        database: database.into(),
+        signed_out,
+        end,
+    }
+}
+
+/// サーバーを1つ動かす。
+async fn sync(auth: &str, database: &str) -> (String, oneshot::Sender<()>) {
     let cloud = Cloud {
-        url: auth.clone(),
+        url: auth.into(),
         key: "sb_publishable_test".into(),
-        database: database.clone(),
+        database: database.into(),
         certificate: None,
+        client_ip: None,
     };
     let config = Config {
         site: "/nonexistent".into(),
         cloud: Some(cloud),
     };
-    Some(World {
-        address: serve(router(config).await.unwrap()).await,
-        auth,
-        key: EncodingKey::from_ec_der(secret.to_pkcs8_der().unwrap().as_bytes()),
-        database,
-        signed_out,
-    })
+    let server = Server::new(config).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let (end, ended) = oneshot::channel();
+    tokio::spawn(server.run(listener, async {
+        let _ = ended.await;
+    }));
+    (address, end)
+}
+
+/// 同期の口が開いているか。
+async fn is_open(address: &str) -> bool {
+    let connecting = tokio_tungstenite::connect_async(format!("ws://{address}/sync"));
+    connecting.await.is_ok()
+}
+
+async fn until_open(address: &str) {
+    for _ in 0..500 {
+        if is_open(address).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("同期が始まらない");
 }
 
 async fn serve(app: Router) -> String {
@@ -161,6 +266,9 @@ impl World {
     async fn found(&self) -> (Identity, Recovery) {
         let identity = identity(random(), 1, Master::new());
         let recovery = Recovery::new();
+        let user = uuid::Uuid::from_bytes(identity.account);
+        let add = sqlx::query("insert into auth.users (id) values ($1)").bind(user);
+        add.execute(&self.pool().await).await.unwrap();
         let (mut wire, _, first) = self.stranger(&identity.account).await;
         assert_eq!(first, ToClient::New { exists: false });
         wire.send(&create(&identity, &recovery)).await;
@@ -354,9 +462,7 @@ async fn second(world: &World, first: &Identity, recovery: &Recovery, device: u6
     }
 }
 
-#[tokio::test]
-async fn only_real_logins_get_in() {
-    let Some(world) = world().await else { return };
+async fn only_real_logins_get_in(world: World) {
     let account: Account = random();
     let good = world.claims(&account);
     let with = |name: &str, value: Value| {
@@ -380,6 +486,7 @@ async fn only_real_logins_get_in() {
         with("iss", json!("https://other.example/auth/v1")),
         with("is_anonymous", json!(true)),
         with("sub", json!("x")),
+        with("amr", json!([{ "method": "password", "timestamp": 1 }])),
     ];
     for token in bad {
         let (mut wire, _) = world.dial().await;
@@ -395,9 +502,7 @@ async fn only_real_logins_get_in() {
 }
 
 /// ログインの印を盗んだだけでは、何もできない。
-#[tokio::test]
-async fn a_login_without_the_device_key_can_do_nothing() {
-    let Some(world) = world().await else { return };
+async fn a_login_without_the_device_key_can_do_nothing(world: World) {
     let (mine, recovery) = world.found().await;
     // 端末の番号を知っていても、鍵が無い。
     let thief = identity(mine.account, mine.device, Master::new());
@@ -439,9 +544,7 @@ async fn a_login_without_the_device_key_can_do_nothing() {
     }
 }
 
-#[tokio::test]
-async fn a_new_device_is_approved_by_number() {
-    let Some(world) = world().await else { return };
+async fn a_new_device_is_approved_by_number(world: World) {
     let (mine, _) = world.found().await;
     let (mut old, _) = world.known(&mine).await;
     let (mut other, _) = world.known(&mine).await;
@@ -513,9 +616,7 @@ async fn a_new_device_is_approved_by_number() {
     assert!(matches!(first, ToClient::Welcome { .. }));
 }
 
-#[tokio::test]
-async fn a_new_device_is_approved_by_scanning_or_denied() {
-    let Some(world) = world().await else { return };
+async fn a_new_device_is_approved_by_scanning_or_denied(world: World) {
     let (mine, _) = world.found().await;
     let signer = Signer::new();
     let (mut new, ..) = world.stranger(&mine.account).await;
@@ -576,9 +677,7 @@ async fn a_new_device_is_approved_by_scanning_or_denied() {
     panic!("ログインが取り消されない");
 }
 
-#[tokio::test]
-async fn a_removed_device_is_cut_at_once() {
-    let Some(world) = world().await else { return };
+async fn a_removed_device_is_cut_at_once(world: World) {
     let (mine, recovery) = world.found().await;
     let lost = second(&world, &mine, &recovery, 2).await;
     let (mut wire, _) = world.known(&mine).await;
@@ -597,9 +696,7 @@ async fn a_removed_device_is_cut_at_once() {
     assert_eq!(first, ToClient::Refused(Refusal::Unknown));
 }
 
-#[tokio::test]
-async fn what_one_device_writes_reaches_the_other() {
-    let Some(world) = world().await else { return };
+async fn what_one_device_writes_reaches_the_other(world: World) {
     let (mine, recovery) = world.found().await;
     let theirs = second(&world, &mine, &recovery, 2).await;
     let mut a = Writer::open(&world, mine).await;
@@ -651,9 +748,7 @@ async fn what_one_device_writes_reaches_the_other() {
 }
 
 /// 3台がでたらめに書き、切れ、つなぎ直しても、終わりには同じ中身になる。
-#[tokio::test]
-async fn devices_that_come_and_go_end_in_the_same_state() {
-    let Some(world) = world().await else { return };
+async fn devices_that_come_and_go_end_in_the_same_state(world: World) {
     for seed in 0..4_u64 {
         let mut state = seed;
         let mut random = move |below: usize| {
@@ -730,9 +825,7 @@ async fn devices_that_come_and_go_end_in_the_same_state() {
     }
 }
 
-#[tokio::test]
-async fn a_full_account_stops_and_starts_again() {
-    let Some(world) = world().await else { return };
+async fn a_full_account_stops_and_starts_again(world: World) {
     let (mine, _) = world.found().await;
     let account = uuid::Uuid::from_bytes(mine.account);
     let pool = world.pool().await;
@@ -764,9 +857,7 @@ async fn a_full_account_stops_and_starts_again() {
 }
 
 /// 容量がいっぱいでも、消すことはできる。クラウドは、いつも容量に収まっている。
-#[tokio::test]
-async fn a_full_account_can_be_emptied_and_never_goes_over() {
-    let Some(world) = world().await else { return };
+async fn a_full_account_can_be_emptied_and_never_goes_over(world: World) {
     let (mine, recovery) = world.found().await;
     let theirs = second(&world, &mine, &recovery, 2).await;
     let account = uuid::Uuid::from_bytes(mine.account);
@@ -857,14 +948,10 @@ async fn a_full_account_can_be_emptied_and_never_goes_over() {
     }
 }
 
-#[tokio::test]
-async fn a_deleted_account_leaves_nothing() {
-    let Some(world) = world().await else { return };
+async fn a_deleted_account_leaves_nothing(world: World) {
     let (mine, _) = world.found().await;
     let account = uuid::Uuid::from_bytes(mine.account);
     let pool = world.pool().await;
-    let add = sqlx::query("insert into auth.users (id) values ($1)").bind(account);
-    add.execute(&pool).await.unwrap();
     let mut writer = Writer::open(&world, mine).await;
     writer.replica.add(EPISODE, Parent::Root);
     writer.settle().await;
@@ -885,12 +972,114 @@ async fn a_deleted_account_leaves_nothing() {
         .await
         .unwrap();
     assert_eq!(left, 0);
+    // まだ切れていない印でも、作り直せない。
+    let (mut wire, ..) = world.stranger(&writer.identity.account).await;
+    wire.send(&create(&writer.identity, &Recovery::new())).await;
+    let refused = Some(ToClient::Refused(Refusal::Login));
+    assert_eq!(wire.next().await, refused);
+
+    // ログインの側で利用者を消しても、中身が消える。
+    let (other, _) = world.found().await;
+    let account = uuid::Uuid::from_bytes(other.account);
+    let remove = sqlx::query("delete from auth.users where id = $1").bind(account);
+    remove.execute(&pool).await.unwrap();
+    let left: i64 = sqlx::query_scalar(tables)
+        .bind(account)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// 同じ番号で鍵の違う端末は加えず、承認した側も、つながったままにする。
+async fn a_device_with_a_taken_number_is_not_added(world: World) {
+    let (mine, recovery) = world.found().await;
+    let (mut old, _) = world.known(&mine).await;
+    let (mut new, nonce, _) = world.stranger(&mine.account).await;
+    let signer = Signer::new();
+    let newcomer = Newcomer::new(mine.account, mine.device, &signer, Route::Scan);
+    let ask = ToServer::Ask {
+        request: newcomer.request().clone(),
+        label: "x".into(),
+    };
+    new.send(&ask).await;
+    let Some(ToClient::Asked { request, .. }) = old.next().await else {
+        panic!("頼みが届かない");
+    };
+    let id = request.id;
+    let mut approver = Approver::new(&mine.account, request).unwrap();
+    assert!(approver.scanned(&newcomer.scan().unwrap()));
+    let wrapped = approver.wrap(&mine.master, None).unwrap();
+    let claim = approver.claim().clone();
+    old.send(&ToServer::Approve { id, claim, wrapped }).await;
+    let taken = Some(ToClient::Refused(Refusal::Taken));
+    assert_eq!(new.next().await, taken);
+    let approved = false;
+    let ended = Some(ToClient::AskEnded { id, approved });
+    assert_eq!(old.next().await, ended);
+    assert_eq!(old.next().await, Some(ToClient::AskTaken { id }));
+    let device = new_device(mine.device, &signer, "x".into());
+    new.send(&recover(&recovery, &nonce, &mine.account, device))
+        .await;
+    assert_eq!(new.next().await, taken);
+    // もとの端末の鍵は、そのまま使える。
+    let (_, first) = world.known(&mine).await;
+    assert!(matches!(first, ToClient::Welcome { .. }), "{first:?}");
+}
+
+/// 2つ目のサーバーは、1つ目が終わるまで同期をしない。錠を失ったら、つながっている端末を切ってから取り直す。
+async fn only_one_server_syncs_at_a_time(world: World) {
+    let (mine, _) = world.found().await;
+    let (mut wire, _) = world.known(&mine).await;
+    let (address, _end) = sync(&world.auth, &world.database).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!is_open(&address).await);
+
+    let pool = world.pool().await;
+    let cut = "select count(pg_terminate_backend(pid)) from pg_locks where locktype = 'advisory'
+        and granted and database = (select oid from pg_database where datname = current_database())";
+    let count: i64 = sqlx::query_scalar(cut).fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(wire.next().await, None);
+    // どちらか1つだけが、取り直す。
+    let mut open = 0;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        open = usize::from(is_open(&address).await) + usize::from(is_open(&world.address).await);
+        if open > 0 {
+            break;
+        }
+    }
+    assert_eq!(open, 1);
+    let _ = world.end.send(());
+    until_open(&address).await;
+}
+
+/// 前からある行は、利用者がいなくても残る。
+async fn an_older_database_keeps_what_it_has(world: World) {
+    let pool = world.pool().await;
+    let account = uuid::Uuid::from_bytes(random());
+    let mut connection = pool.acquire().await.unwrap();
+    let older = sqlx::raw_sql(
+        "alter table fuminel.accounts drop constraint accounts_owner;
+         delete from fuminel._sqlx_migrations where version = 3;",
+    );
+    older.execute(&mut *connection).await.unwrap();
+    sqlx::query(
+        "insert into fuminel.accounts (id, recovery_public, recovery_wrapped) values ($1, '', '')",
+    )
+    .bind(account)
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+    let _again = sync(&world.auth, &world.database).await;
+    let kept = "update fuminel.accounts set used = 1 where id = $1";
+    let kept = sqlx::query(kept).bind(account).execute(&pool).await;
+    assert_eq!(kept.unwrap().rows_affected(), 1);
 }
 
 /// ログインだけを持つ人は、正規の端末も、復元コードで戻る人も締め出せない。
-#[tokio::test]
-async fn strangers_cannot_crowd_out_the_owner() {
-    let Some(world) = world().await else { return };
+async fn strangers_cannot_crowd_out_the_owner(world: World) {
     let (mine, recovery) = world.found().await;
     let token = world.token(&mine.account);
     let mut strangers = Vec::new();
@@ -932,9 +1121,7 @@ async fn strangers_cannot_crowd_out_the_owner() {
 }
 
 /// 受け取らない端末がいくつあっても、サーバーのメモリを使い切らせない。
-#[tokio::test]
-async fn a_device_that_does_not_read_is_cut() {
-    let Some(world) = world().await else { return };
+async fn a_device_that_does_not_read_is_cut(world: World) {
     let (mine, _) = world.found().await;
     let (mut wire, _) = world.known(&mine).await;
     let long: Vec<u8> = (0..500).flat_map(|_| random::<60_000>()).collect();
@@ -960,9 +1147,7 @@ async fn a_device_that_does_not_read_is_cut() {
 }
 
 /// 送り終えない接続も、大きさの枠を使い、期限が来るまでに枠を超えたら切られる。
-#[tokio::test]
-async fn unfinished_messages_have_a_limit() {
-    let Some(world) = world().await else { return };
+async fn unfinished_messages_have_a_limit(world: World) {
     let (mine, _) = world.found().await;
     let chunk = [vec![1], vec![0; CHUNK]].concat();
     let mut wires = Vec::new();
@@ -990,9 +1175,7 @@ async fn unfinished_messages_have_a_limit() {
 }
 
 /// 受け取らない端末に配っても、中身は1つを分け合い、枠を超えたら切る。
-#[tokio::test]
-async fn devices_that_do_not_read_share_what_is_sent() {
-    let Some(world) = world().await else { return };
+async fn devices_that_do_not_read_share_what_is_sent(world: World) {
     let (mine, _) = world.found().await;
     let mut lazy = Vec::new();
     for _ in 0..10 {

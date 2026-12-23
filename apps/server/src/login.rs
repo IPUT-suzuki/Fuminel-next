@@ -7,8 +7,12 @@ use std::{
 };
 
 use fuminel_crypto::Account;
-use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
+use jsonwebtoken::{
+    Algorithm, DecodingKey, Validation, dangerous::insecure_decode_claims, decode, decode_header,
+    jwk::JwkSet,
+};
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -44,6 +48,17 @@ struct Claims {
     session_id: Option<String>,
     #[serde(default)]
     is_anonymous: bool,
+    /// ログインに使った方法。
+    #[serde(default)]
+    amr: Value,
+}
+
+impl Claims {
+    /// パスワードでログインしている。使わない方法なので、ほかの人が付けたものかもしれない。
+    fn by_password(&self) -> bool {
+        let mut methods = self.amr.as_array().into_iter().flatten();
+        methods.any(|each| each == "password" || each["method"] == "password")
+    }
 }
 
 /// 確かめた印の中身。
@@ -72,6 +87,12 @@ fn now() -> u64 {
     now.unwrap_or_default().as_secs()
 }
 
+/// Supabase の、公開してはいけない鍵か。
+pub fn is_secret(key: &str) -> bool {
+    let role = insecure_decode_claims::<Value>(key).map(|claims| claims["role"].clone());
+    key.starts_with("sb_secret_") || role.is_ok_and(|role| role == "service_role")
+}
+
 impl Login {
     pub fn new(auth: String, key: String) -> Self {
         Self {
@@ -96,13 +117,14 @@ impl Login {
         rules.set_issuer(&[&self.auth]);
         rules.set_required_spec_claims(&["exp", "aud", "iss", "sub"]);
         let claims = decode::<Claims>(token, &key, &rules).ok()?.claims;
+        let allowed = !claims.is_anonymous && !claims.by_password();
         let session = Session {
             account: claims.sub.into_bytes(),
             id: claims.session_id.unwrap_or_else(|| token.to_owned()),
             expires: claims.exp,
         };
         let denied = self.denied.read().ok()?.contains_key(&session.id);
-        (!claims.is_anonymous && !denied).then_some(session)
+        (allowed && !denied).then_some(session)
     }
 
     /// このログインの印を、もう受け付けない。Supabase で取り消しても、配り終えた印は期限まで本物に見える。
@@ -176,3 +198,20 @@ impl Login {
 }
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(test)]
+mod tests {
+    use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as BASE64};
+
+    use super::*;
+
+    #[test]
+    fn a_secret_key_is_told_from_a_public_one() {
+        let old = |role: &str| {
+            let claims = format!(r#"{{"iss":"supabase","role":"{role}"}}"#);
+            format!("{}.{}.x", BASE64.encode("{}"), BASE64.encode(claims))
+        };
+        assert!(is_secret("sb_secret_x") && is_secret(&old("service_role")));
+        assert!(!is_secret("sb_publishable_x") && !is_secret(&old("anon")) && !is_secret("test"));
+    }
+}
