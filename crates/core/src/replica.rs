@@ -102,6 +102,7 @@ pub struct Replica {
 struct Unsaved {
     op: Op,
     /// 書いたときに見えていた、同じ段落の版の番号と文。番号は重ね直すと変わるので、文で見分ける。
+    /// 書いた字数なら、足す前の字数を番号の所に持つ。重ね直すときは、足した分だけを足す。
     seen: Vec<(u64, Option<Arc<str>>)>,
 }
 
@@ -326,6 +327,7 @@ impl Replica {
                 let versions = versions.into_iter().flatten();
                 versions.map(|v| (v.seq, v.text.clone())).collect()
             }
+            Op::Set(id, field @ Field::Wrote(_), _) => vec![(self.wrote(*id, *field), None)],
             Op::Set(..) | Op::Drop { .. } => Vec::new(),
         };
         let last = self.unsaved[self.saving..].last_mut();
@@ -333,7 +335,13 @@ impl Replica {
             (Some(Op::Set(id, field, value)), Op::Set(new_id, new_field, new))
                 if (*id, *field) == (*new_id, *new_field) =>
             {
-                value.clone_from(new);
+                let mut new = new.clone();
+                if let (Some(Value::Number(sum)), Some(Value::Number(new)), [(before, _)]) =
+                    (&*value, &mut new, &seen[..])
+                {
+                    *new = sum + new.saturating_sub(*before);
+                }
+                *value = new;
             }
             (
                 Some(Op::Write { id, text, .. }),
@@ -351,6 +359,10 @@ impl Replica {
                 seen,
             }),
         }
+    }
+
+    fn wrote(&self, id: Id, field: Field) -> u64 {
+        self.view.number(id, field).unwrap_or_default()
     }
 
     /// 送る前の変更に加える。
@@ -899,6 +911,11 @@ impl Replica {
             Some(versions.find(|version| version.text == *text)?.seq)
         };
         match &mut op {
+            Op::Set(id, field @ Field::Wrote(_), Some(Value::Number(count))) => {
+                if let Some((before, _)) = seen.first() {
+                    *count = self.wrote(*id, *field) + count.saturating_sub(*before);
+                }
+            }
             Op::Set(..) | Op::Drop { .. } => {}
             Op::Write { base, .. } => *base = now(*base).unwrap_or(0),
             Op::Choose { keep, seen, .. } => {

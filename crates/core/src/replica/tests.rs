@@ -684,6 +684,44 @@ fn tabs_that_wrote_the_same_paragraph_offline_keep_every_version() {
     assert_eq!(other.state(), tab.replica.state());
 }
 
+/// 同じ1時間に2つの画面で書いた字数は、足し合わさる。何度重ね直しても、増えない。
+#[test]
+fn counts_of_two_tabs_are_added_up() {
+    let hour = Field::Wrote(2026122223);
+    let (mut disk, mut a, mut b) = tabs("海");
+    let count = |tab: &Tab| tab.replica.state().number(1, hour).unwrap_or(0);
+    let add = |tab: &mut Tab, more: u64| {
+        let sum = tab.replica.state().number(1, hour).unwrap_or(0) + more;
+        tab.replica.set(1, hour, Some(Value::Number(sum)));
+    };
+    // 前の版が残した字数からも続けられる。
+    add(&mut a, 10);
+    disk.save(&mut a);
+    disk.reload(&mut b);
+    add(&mut a, 3);
+    add(&mut b, 5);
+    disk.save(&mut a);
+    disk.reload(&mut b);
+    assert_eq!(count(&b), 18);
+    // 重ね直したあとに書き足し、残す前に、もう一度重ね直す。
+    add(&mut b, 2);
+    add(&mut a, 1);
+    disk.save(&mut a);
+    disk.reload(&mut b);
+    disk.reload(&mut b);
+    assert_eq!(count(&b), 21);
+    // 閉じた画面の控えから戻しても、残っていた分は増えない。
+    let draft = b.replica.draft().unwrap();
+    let mut c = disk.open();
+    c.replica.restore(&draft, 0).unwrap();
+    assert_eq!(count(&c), 21);
+    disk.save(&mut b);
+    let mut c = disk.open();
+    c.replica.restore(&draft, 1).unwrap();
+    assert_eq!(count(&c), 21);
+    assert_eq!(c.replica.state().wrote().count(), 1);
+}
+
 /// 残し終える前に閉じた画面の変更を、控えから戻す。
 #[test]
 fn a_draft_brings_back_what_was_not_saved() {

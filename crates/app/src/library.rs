@@ -26,7 +26,7 @@ use crate::{
     assets::PENCIL,
     cloud::{self, CloudEvent},
     contents::Contents,
-    document::{self, Beside, Document, Edited, work_name},
+    document::{self, Beside, Document, Edited, Saving, work_name},
     frame::{is_compact, page_frame, side_panel},
     host,
     openings::Openings,
@@ -434,28 +434,28 @@ impl Library {
         });
         // 残し終えたかどうかを、下のバーに出す。
         let saved = cx.observe(&document, |_, _, cx| cx.notify());
+        // 書いた字数は、作品を残すときに、まとめて本棚に入れる。
+        let saving = cx.subscribe(&document, |library, _, _: &Saving, cx| {
+            if let Some(document) = &library.document {
+                document.update(cx, |document, cx| document.tally(cx));
+            }
+        });
         let outline = cx.new(|cx| Outline::new(document, window, cx));
         let wrote = cx.subscribe(&outline, |library, _, wrote: &Wrote, cx| {
             library.count(wrote.0, cx);
         });
         if let Some(work) = self.work_mut(id) {
             work.outline = Some(outline);
-            work._events = vec![edited, saved, wrote];
+            work._events = vec![edited, saved, saving, wrote];
         }
     }
 
-    /// 書いた字数を、この端末のこの1時間に足す。
+    /// 書いた字数を、この1時間のものとして数える。
     fn count(&mut self, count: usize, cx: &mut Context<Self>) {
-        let Some(document) = &self.document else {
-            return;
-        };
-        // 本棚は、文書が変わった知らせで合わせ直す。1文字ごとに呼ばれるので、ここでは合わせない。
-        document.update(cx, |document, cx| {
-            let (me, hour) = (document.replica().me(), Record::hour_of(&Zoned::now()));
-            let before = document.state().number(me, Field::Wrote(hour)).unwrap_or(0);
-            let count = Value::Number(before + count as u64);
-            document.set(me, Field::Wrote(hour), Some(count), cx);
-        });
+        if let Some(document) = &self.document {
+            let hour = Record::hour_of(&Zoned::now());
+            document.update(cx, |document, _| document.count(hour, count));
+        }
     }
 
     /// 本棚に出す前に、開いている作品の中身から作り直す。

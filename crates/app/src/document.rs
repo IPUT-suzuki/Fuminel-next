@@ -40,6 +40,9 @@ pub(crate) struct Edited {
     pub urgent: bool,
 }
 
+/// 変更を端末に残し始めた。
+pub(crate) struct Saving;
+
 /// 同じ端末のほかの画面が残したものに合わせた。
 pub(crate) struct Followed {
     /// クラウドから受け取った変更のうち、残していなかったものが戻った。続きをもう一度受け取る。
@@ -65,6 +68,8 @@ pub(crate) struct Document {
     here: Option<Id>,
     /// `here` を残していない。
     moved: bool,
+    /// 数えたが、まだ文書に入れていない、1時間ごとの書いた字数。
+    counted: BTreeMap<u32, u64>,
     beside: Option<MakeBeside>,
     /// 端末に残っているはずの印。残している途中のものは、残せたものとして扱う。
     stamp: Option<Vec<u8>>,
@@ -95,6 +100,7 @@ pub(crate) struct Document {
 }
 
 impl EventEmitter<Edited> for Document {}
+impl EventEmitter<Saving> for Document {}
 impl EventEmitter<Followed> for Document {}
 
 /// 残してある文書の部分。
@@ -233,6 +239,7 @@ pub(crate) fn flush(cx: &mut App) -> Vec<WriteRequest> {
     let opened = opened(cx).into_iter();
     let flush = |document: Entity<Document>| {
         document.update(cx, |document, cx| {
+            document.tally(cx);
             document.jot(cx);
             document.write_out(cx).or_else(|| document.written())
         })
@@ -331,6 +338,7 @@ impl Document {
             replica,
             here,
             moved: false,
+            counted: BTreeMap::new(),
             beside: None,
             stamp: None,
             late: false,
@@ -412,6 +420,21 @@ impl Document {
     pub fn set(&mut self, id: Id, field: Field, value: Option<Value>, cx: &mut Context<Self>) {
         let urgent = !matches!(field, Field::Wrote(_) | Field::Edited | Field::Opened);
         self.change_as(urgent, cx, |replica| replica.set(id, field, value));
+    }
+
+    /// 書いた字数を数えておく。1文字ごとに呼ばれるので、文書には [`Self::tally`] でまとめて入れる。
+    pub fn count(&mut self, hour: u32, count: usize) {
+        *self.counted.entry(hour).or_default() += count as u64;
+    }
+
+    /// 数えておいた字数を、この端末の記録に足す。
+    pub fn tally(&mut self, cx: &mut Context<Self>) {
+        let me = self.replica.me();
+        for (hour, count) in std::mem::take(&mut self.counted) {
+            let field = Field::Wrote(hour);
+            let before = self.state().number(me, field).unwrap_or_default();
+            self.set(me, field, Some(Value::Number(before + count)), cx);
+        }
     }
 
     /// クラウドとやり取りして進める。利用者の変更とは数えない。
@@ -664,6 +687,7 @@ impl Document {
         if self.gone {
             return None;
         }
+        cx.emit(Saving);
         let cloud = cloud::get(cx).is_some();
         if !cloud {
             // クラウドが無ければ、この端末の中だけで番号を決める。
