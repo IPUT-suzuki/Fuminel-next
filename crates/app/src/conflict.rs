@@ -1,7 +1,7 @@
 //! 同じ段落が2台で別々に書かれたときに、並べて見せて、残すほうを選んでもらう。
 
 use egpui::{ActiveTheme, Button, ButtonSize, ButtonVariant};
-use fuminel_core::Id;
+use fuminel_core::{Field, Id, Parent};
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px,
 };
@@ -11,7 +11,7 @@ use crate::{cloud, frame::is_compact, outline::Outline, recovery::note};
 /// 並べる文の、これより長い分は送って見る。
 const HEIGHT: f32 = 320.;
 
-/// まだ選んでいない段落の数。ゴミ箱にある話の分は数えない。
+/// まだ選んでいない段落の数。ゴミ箱にあるものの分は数えない。
 pub(crate) fn count(outline: &Entity<Outline>, cx: &App) -> usize {
     split(outline, cx).count()
 }
@@ -22,7 +22,21 @@ fn split<'a>(outline: &'a Entity<Outline>, cx: &'a App) -> impl Iterator<Item = 
     replica
         .split()
         .map(|(id, paragraph)| (id, paragraph.of))
-        .filter(|(_, of)| outline.has(*of))
+        .filter(|(_, of)| outline.has(*of) || plugin(outline, *of, cx).is_some())
+}
+
+/// ゴミ箱に無い付箋などなら、それを作ったプラグインの名前。
+fn plugin(outline: &Outline, id: Id, cx: &App) -> Option<&'static str> {
+    let state = outline.document().read(cx).state();
+    let (Parent::Plugin(plugin), _) = state.place(id)? else {
+        return None;
+    };
+    if state.text(id, Field::Trashed).is_some() {
+        return None;
+    }
+    let plugins = crate::plugins();
+    let mut plugins = plugins.iter().map(|plugin| plugin.manifest());
+    Some(plugins.find(|manifest| manifest.id == &**plugin)?.name)
 }
 
 /// 初めの1か所を選んでもらう。もう無ければ `None`。
@@ -34,7 +48,10 @@ pub(crate) fn choice<V: 'static>(
     let left = count(outline, cx);
     let (id, of) = split(outline, cx).next()?;
     let theme = cx.theme().clone();
-    let name = outline.read(cx).name(of);
+    let name = match plugin(outline.read(cx), of, cx) {
+        Some(plugin) => plugin.into(),
+        None => outline.read(cx).name(of),
+    };
     let replica = outline.read(cx).document().read(cx).replica();
     let me = replica.me();
     let versions = replica.state().paragraph(id)?.versions.clone();

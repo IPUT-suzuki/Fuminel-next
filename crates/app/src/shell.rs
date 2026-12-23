@@ -20,7 +20,7 @@ use crate::{
     cloud,
     desk::{Desk, OpenRight},
     frame::{TOP_HEIGHT, is_compact, side_panel},
-    library::{self, Library, OpenWork},
+    library::{self, Erased, Library, OpenWork},
     notices::Notices,
     outline::{self, Grabbed, Outline, Selected},
     plugins::{Entry, Plugins},
@@ -86,7 +86,7 @@ pub(crate) struct Shell {
     left_width: f32,
     right_width: f32,
     library: Entity<Library>,
-    _library: [Subscription; 2],
+    _library: [Subscription; 3],
     writings: Vec<Writing>,
     /// 開いている作品。`None` なら本棚を出す。
     open: Option<WorkId>,
@@ -114,6 +114,15 @@ impl Shell {
         let opened = cx.subscribe_in(&library, window, |shell, _, work: &OpenWork, window, cx| {
             shell.open_work(work.id, work.write, window, cx);
         });
+        let erased = cx.subscribe_in(&library, window, |shell, _, work: &Erased, window, cx| {
+            shell.writings.retain(|writing| writing.work != work.0);
+            // 設定を開いていれば、そのままにする。
+            if shell.open.take_if(|open| *open == work.0).is_some() && !shell.settings_open {
+                shell.panel = None;
+                window.focus(&shell.focus, cx);
+            }
+            cx.notify();
+        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let settings = cx.new(|cx| Settings::new(plugins.clone(), focus.clone(), window, cx));
@@ -136,7 +145,7 @@ impl Shell {
             left_width: PANEL_WIDTH,
             right_width: RIGHT_WIDTH,
             library,
-            _library: [changed, opened],
+            _library: [changed, opened, erased],
             writings: Vec::new(),
             open: None,
             settings,

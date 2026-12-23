@@ -127,9 +127,22 @@ pub fn written(parts: js_sys::Array, before: JsValue) {
     }
 }
 
-/// ほかのタブが `localStorage` に残した設定の名前を伝える。
+/// 端末に残せていないものがある。
+#[wasm_bindgen]
+pub fn is_failed() -> bool {
+    let app = APP.with_borrow(Clone::clone);
+    app.is_some_and(|app| app.update(fuminel_app::is_failed))
+}
+
+/// ほかのタブが `localStorage` に残した設定か控えの名前を伝える。
 #[wasm_bindgen]
 pub fn setting_changed(key: &str) {
+    if key.starts_with(DRAFT) {
+        if let Some(app) = APP.with_borrow(Clone::clone) {
+            app.update(fuminel_app::jotted);
+        }
+        return;
+    }
     if let (Some(app), Some(key)) = (APP.with_borrow(Clone::clone), key.strip_prefix(PREFIX)) {
         app.update(|cx| fuminel_app::setting_changed(key, cx));
     }
@@ -227,6 +240,8 @@ fn storage() -> Option<web_sys::Storage> {
 
 /// `localStorage` の名前の頭。
 const PREFIX: &str = "fuminel.";
+/// 控えの名前の頭。
+const DRAFT: &str = "fuminel-draft.";
 
 fn storage_key(key: &str) -> String {
     format!("{PREFIX}{key}")
@@ -243,6 +258,32 @@ impl Host for Browser {
         let writing = self.disk.write(parts.collect(), &after.0, value(after.1));
         let writing = JsFuture::from(writing);
         Box::pin(async move { writing.await.map(|done| done.is_truthy()).map_err(message) })
+    }
+
+    // IndexedDB に残し終える前に、ページが無くなることがある。`localStorage` なら、すぐに書き終わる。
+    fn jot(&self, name: &str, draft: Option<&[u8]>) {
+        let (name, storage) = (format!("{DRAFT}{name}"), storage());
+        let done = storage.is_some_and(|storage| match draft {
+            Some(draft) => storage.set_item(&name, &to_hex(draft)).is_ok(),
+            None => storage.remove_item(&name).is_ok(),
+        });
+        if !done {
+            web_sys::console::warn_1(&"書いたものを控えられませんでした".into());
+        }
+    }
+
+    fn jotted(&self, prefix: &str) -> Vec<(String, Vec<u8>)> {
+        let Some(storage) = storage() else {
+            return Vec::new();
+        };
+        let names =
+            (0..storage.length().unwrap_or_default()).filter_map(|at| storage.key(at).ok()?);
+        let drafts = names.filter_map(|name| {
+            let short = name.strip_prefix(DRAFT)?;
+            let draft = short.starts_with(prefix).then(|| storage.get_item(&name));
+            Some((short.to_owned(), from_hex(&draft?.ok()??)?))
+        });
+        drafts.collect()
     }
 
     fn erase(&self, prefixes: Vec<String>) -> WriteRequest {
@@ -350,6 +391,19 @@ impl Host for Browser {
     }
 }
 
+/// `localStorage` には文だけを残せる。
+fn to_hex(bytes: &[u8]) -> String {
+    let digit = |four: u8| char::from(b"0123456789abcdef"[usize::from(four)]);
+    let digits = bytes.iter().flat_map(|byte| [byte >> 4, byte & 15]);
+    digits.map(digit).collect()
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let pairs = text.as_bytes().chunks(2);
+    let byte = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok();
+    pairs.map(byte).collect()
+}
+
 /// 残すものの、JavaScript での形。無ければ `undefined`。
 fn value(bytes: Option<Vec<u8>>) -> JsValue {
     let bytes = bytes.map(|bytes| js_sys::Uint8Array::from(&bytes[..]).into());
@@ -380,7 +434,8 @@ fn parts(reading: Promise) -> ReadRequest {
 /// JavaScript のエラーの説明。
 fn message(error: JsValue) -> String {
     match error.dyn_ref::<js_sys::Error>() {
-        Some(error) => String::from(error.message()),
+        // 説明の無いエラーもある。
+        Some(error) => String::from(error.to_string()),
         None => format!("{error:?}"),
     }
 }

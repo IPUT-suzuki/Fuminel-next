@@ -4,8 +4,7 @@ use fuminel_crypto::{Account, Master, Signer};
 use fuminel_protocol::{Doc, NewDevice, SIGN_HELLO, SIGN_RECOVER, ToServer, VERSION, signed};
 use serde::{Deserialize, Serialize};
 
-/// 本棚の文書。
-pub const LIBRARY: Doc = 0;
+pub use fuminel_protocol::LIBRARY;
 
 /// 端末に残すときの名前から、文書の番号を求める。
 pub fn doc_of(name: &str) -> Option<Doc> {

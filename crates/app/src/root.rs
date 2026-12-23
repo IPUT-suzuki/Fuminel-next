@@ -6,11 +6,11 @@ use fuminel_sync::{
     login::{Config, Session},
 };
 use gpui::{
-    AppContext, AsyncApp, Context, Entity, FocusHandle, Subscription, Window, div, prelude::*, px,
-    relative,
+    AppContext, AsyncApp, AsyncWindowContext, Context, Entity, FocusHandle, SharedString,
+    Subscription, WeakEntity, Window, div, prelude::*, px, relative,
 };
 
-use egpui::ActiveTheme;
+use egpui::{ActiveTheme, Button, ButtonSize};
 
 use crate::{
     cloud::{self, Cloud, CloudEvent, Leaving},
@@ -20,6 +20,7 @@ use crate::{
     host,
     login::{self, Kept},
     look::paint,
+    recovery::message,
     shell::Shell,
 };
 
@@ -78,6 +79,8 @@ enum Page {
     Shell(Entity<Shell>, #[expect(dead_code)] Option<Subscription>),
     /// 切り替えている途中。
     Blank,
+    /// 切り替えられなかった。
+    Failed(SharedString),
 }
 
 pub(crate) struct Root {
@@ -210,7 +213,7 @@ impl Root {
         };
         let entered = account.is_some();
         let saving = document::flush(cx);
-        cx.spawn_in(window, async move |root, cx| {
+        let work = async move |root: &WeakEntity<Self>, cx: &mut AsyncWindowContext| {
             for saving in saving {
                 let _ = saving.await;
             }
@@ -236,8 +239,19 @@ impl Root {
             }
             root.update_in(cx, |root, window, cx| root.show_shell(window, cx))
                 .map_err(|error| error.to_string())
+        };
+        cx.spawn_in(window, async move |root, cx| {
+            if let Err(error) = work(&root, cx).await {
+                let _ = root.update(cx, |root, cx| root.fail(error, cx));
+            }
         })
         .detach();
+        cx.notify();
+    }
+
+    /// 切り替えられなかったわけを出し、開き直してもらう。
+    fn fail(&mut self, error: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.page = Page::Failed(error.into());
         cx.notify();
     }
 
@@ -254,23 +268,33 @@ impl Root {
         };
         let account = cloud.read(cx).account();
         if leaving == Leaving::SignedOut {
-            let ending = cloud.read(cx).end_session();
+            let (config, session) = cloud.read(cx).login();
             cx.spawn(async move |_, cx| {
-                let _ = login::ask(ending, cx).await;
+                let _ = login::end(&config, session, cx).await;
             })
             .detach();
         }
-        let mut waiting = document::flush(cx);
+        let saving = document::flush(cx);
         self.page = Page::Blank;
-        waiting.extend(login::forget(&account, cx));
+        let forgetting = login::forget(&account, cx);
         cx.spawn_in(window, async move |root, cx| {
-            for waiting in waiting {
-                let _ = waiting.await;
+            for saving in saving {
+                let _ = saving.await;
+            }
+            let mut left = None;
+            for forgetting in forgetting {
+                if forgetting.await.is_err() {
+                    left = Some("この端末から、鍵を消せませんでした");
+                }
             }
             if leaving == Leaving::Deleted {
-                let erasing = cx.update(|_, cx| host::erase(&PREFIXES, cx));
-                if let Ok(erasing) = erasing {
-                    let _ = erasing.await;
+                let erasing = cx.update(|_, cx| host::erase_all(&PREFIXES, cx));
+                if let Ok(erasing) = erasing
+                    && erasing.await.is_err()
+                {
+                    left = Some(
+                        "アカウントは削除しましたが、この端末から、作品の写しを消せませんでした",
+                    );
                 }
             }
             let kept = Kept::read(cx).await;
@@ -279,14 +303,22 @@ impl Root {
                 if leaving != Leaving::Removed {
                     host::get(cx).reopen_others();
                 }
-                let Ok(kept) = kept else { return };
+                if let Some(left) = left {
+                    return root.fail(
+                        format!("{left}。ブラウザの設定から、このサイトのデータを消してください"),
+                        cx,
+                    );
+                }
+                let kept = match kept {
+                    Ok(kept) => kept,
+                    Err(error) => return root.fail(error, cx),
+                };
                 root.show_gate(config, &kept, false, window, cx);
                 if let Page::Gate(gate, ..) = &root.page {
                     let text = match leaving {
                         Leaving::SignedOut => return,
-                        Leaving::Removed => {
-                            "ほかの端末から、この端末が外されたか、アカウントが削除されました"
-                        }
+                        Leaving::Removed => "ほかの端末から、この端末が外されました",
+                        Leaving::DeletedElsewhere => "ほかの端末から、アカウントが削除されました",
                         Leaving::Deleted => "アカウントを削除しました",
                     };
                     gate.update(cx, |gate, cx| gate.say(text, cx));
@@ -303,8 +335,33 @@ impl Render for Root {
         let theme = cx.theme().clone();
         let gate = match &self.page {
             Page::Shell(shell, _) => return shell.clone().into_any_element(),
-            Page::Gate(gate, ..) => Some(gate.clone()),
+            Page::Gate(gate, ..) => Some(gate.clone().into_any_element()),
             Page::Blank => None,
+            Page::Failed(error) => Some(
+                div()
+                    .size_full()
+                    .p(px(24.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(16.))
+                    .child(
+                        div()
+                            .max_w(px(420.))
+                            .child(message("failed", error.clone())),
+                    )
+                    .child(
+                        Button::new("open-again")
+                            .label("開き直す")
+                            .size(ButtonSize::Sm)
+                            .on_click(|_, _, cx| {
+                                let host = host::get(cx);
+                                host.visit(&host.address());
+                            }),
+                    )
+                    .into_any_element(),
+            ),
         };
         let root = div()
             .size_full()

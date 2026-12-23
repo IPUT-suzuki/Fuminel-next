@@ -17,6 +17,10 @@ use crate::{
     root::Root,
 };
 
+/// ログアウトの前に伝えること。端末に残す作品は、封をしていない。
+const LEFT: &str = "作品の写しは、この端末に残ります。ほかの人も使う端末なら、ログアウトしたあとで、\
+                    ブラウザの設定からこのサイトのデータを消してください。";
+
 /// 開いている窓。
 pub(super) enum Ask {
     RemoveDevice(u64, SharedString),
@@ -25,8 +29,10 @@ pub(super) enum Ask {
     /// 復元コードを作り直す。`true` なら、サーバーに送った。替わったかは、サーバーの返事で決まる。
     RenewWords(Entity<NewWords>, bool, #[expect(dead_code)] Subscription),
     SignOut,
-    /// ほかに端末が無いので、ログアウトする前に控えを確かめる。
-    SignOutLast(Entity<OldWords>, #[expect(dead_code)] Subscription),
+    /// ログアウトする前に、復元コードの控えを確かめる。
+    SignOutWords(Entity<OldWords>, #[expect(dead_code)] Subscription),
+    /// クラウドに登録の無い端末から、鍵を消す。
+    GiveUp,
     Delete,
 }
 
@@ -72,12 +78,14 @@ impl Settings {
         let state = cloud.read(cx);
         // つながっていないときは、端末や鍵を変えさせない。
         let online = state.is_connected();
+        let unknown = state.halt() == Some(Halt::Unknown);
         let (me, now) = (state.me(), Zoned::now());
         let sync = match (state.halt(), state.is_full(), state.trouble()) {
             (Some(Halt::Login), ..) => "ログインが切れています。".into(),
             (Some(Halt::Outdated), ..) => {
                 "Fuminel が新しくなっています。画面を読み直してください。".into()
             }
+            (Some(Halt::Unknown), ..) => "クラウドに、この端末の登録がありません。".into(),
             (_, true, _) => "クラウドの容量がいっぱいです。".into(),
             (.., Some(trouble)) => format!("{trouble}。"),
             _ if online => "つながっています。".into(),
@@ -163,9 +171,16 @@ impl Settings {
                             .description("この端末では、作品を開けなくなります。作品は消えません。")
                             .control(
                                 button("sign-out", "ログアウト", ButtonVariant::Outline)
-                                    .disabled(!online)
+                                    .disabled(!online && !unknown)
                                     .on_click(cx.listener(move |settings, _, window, cx| {
-                                        settings.ask_sign_out(alone, window, cx)
+                                        if alone && !unknown {
+                                            return settings.ask_sign_out_words(window, cx);
+                                        }
+                                        settings.ask = Some(match unknown {
+                                            true => Ask::GiveUp,
+                                            false => Ask::SignOut,
+                                        });
+                                        cx.notify();
                                     })),
                             ),
                     )
@@ -229,21 +244,16 @@ impl Settings {
         cx.notify();
     }
 
-    fn ask_sign_out(&mut self, alone: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask = Some(match alone {
-            false => Ask::SignOut,
-            true => {
-                let words = cx.new(|cx| OldWords::new("ログアウト", window, cx));
-                let typed = cx.subscribe(&words, |_, words, typed: &Typed, cx| {
-                    if Self::is_right(&words, typed, cx)
-                        && let Some(cloud) = cloud::get(cx)
-                    {
-                        cloud.update(cx, |cloud, cx| cloud.sign_out(cx));
-                    }
-                });
-                Ask::SignOutLast(words, typed)
+    fn ask_sign_out_words(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = cx.new(|cx| OldWords::new("ログアウト", window, cx));
+        let typed = cx.subscribe(&words, |_, words, typed: &Typed, cx| {
+            if Self::is_right(&words, typed, cx)
+                && let Some(cloud) = cloud::get(cx)
+            {
+                cloud.update(cx, |cloud, cx| cloud.sign_out(cx));
             }
         });
+        self.ask = Some(Ask::SignOutWords(words, typed));
         cx.notify();
     }
 
@@ -292,7 +302,8 @@ impl Settings {
                 let id = *id;
                 content(
                     format!("「{label}」を外しますか"),
-                    "その端末では、すぐに作品を開けなくなります。もう一度使うには、ログインと承認が要ります。\
+                    "その端末は、次につながったときに鍵が消え、作品を開けなくなります。もう一度使うには、ログインと承認が要ります。\
+                     その端末に残っている作品の写しは消えません。\
                      なくした端末や盗まれた端末なら、外したあとで、復元コードも作り直してください。",
                 )
                 .child(actions().child(close("やめる")).child(act(
@@ -345,20 +356,44 @@ impl Settings {
             .child(actions().child(close("やめる"))),
             Ask::SignOut => content(
                 "ログアウトしますか".into(),
-                "この端末から鍵を消します。もう一度使うには、ログインと、ほかの端末での承認が要ります。",
+                "この端末から鍵を消します。もう一度使うには、ログインと、ほかの端末での承認か、復元コードが要ります。\
+                 先に、ほかの端末で Fuminel を開き、作品を読めることを確かめてください。",
             )
-            .child(actions().child(close("やめる")).child(act(
-                "sign-out-now",
-                "ログアウト",
-                Box::new(|cloud, cx| cloud.sign_out(cx)),
-            ))),
-            Ask::SignOutLast(words, _) => content(
+            .child(note(LEFT, cx))
+            .child(
+                actions()
+                    .child(close("やめる"))
+                    .child(
+                        button("sign-out-words", "復元コードで確かめる", ButtonVariant::Outline)
+                            .on_click(cx.listener(|settings, _, window, cx| {
+                                settings.ask_sign_out_words(window, cx)
+                            })),
+                    )
+                    .child(act(
+                        "sign-out-now",
+                        "ほかの端末で読めたので、ログアウト",
+                        Box::new(|cloud, cx| cloud.sign_out(cx)),
+                    )),
+            ),
+            Ask::SignOutWords(words, _) => content(
                 "ログアウトしますか".into(),
-                "ログイン中の端末は、この端末だけです。ログアウトすると、復元コードでしか作品を戻せません。\
+                "ログアウトしたあと、ほかに作品を開ける端末が無ければ、復元コードでしか戻せません。\
                  控えた24語を入力してください。",
             )
+            .child(note(LEFT, cx))
             .child(words.clone())
             .child(actions().child(close("やめる"))),
+            Ask::GiveUp => content(
+                "ログアウトしますか".into(),
+                "クラウドに、この端末の登録がありません。ログインし直すために、この端末から鍵を消します。\
+                 そのあとは、ほかの端末での承認か、復元コードが無ければ、作品を開けません。",
+            )
+            .child(note(LEFT, cx))
+            .child(actions().child(close("やめる")).child(act(
+                "give-up",
+                "鍵を消してログアウト",
+                Box::new(|cloud, cx| cloud.give_up(cx)),
+            ))),
             Ask::Delete => content(
                 "アカウントを削除しますか".into(),
                 "クラウドとこの端末から、すべての作品が消えます。元に戻せません。運営でも戻せません。",

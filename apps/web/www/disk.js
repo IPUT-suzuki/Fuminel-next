@@ -12,11 +12,77 @@ export function done(request) {
   })
 }
 
-function finished(transaction) {
+/** まとめて残し終えるのを待つ。1つでも残せなければ、失敗にする。 */
+export function finished(transaction) {
   return new Promise((resolve, reject) => {
     transaction.oncomplete = resolve
-    transaction.onabort = () => reject(transaction.error)
+    transaction.onabort = () => reject(transaction.error ?? new Error('途中で取り消されました'))
   })
+}
+
+/** IndexedDB への接続。裏に回っている間などに切れたら、つなぎ直す。 */
+export class Base {
+  #name
+  #store
+  #opened
+  #opening
+
+  /** `opened` は、開いてから初めに1度ずつすること。 */
+  constructor(name, store, opened = async () => {}) {
+    this.#name = name
+    this.#store = store
+    this.#opened = opened
+    // 使うときに失敗を伝える。
+    this.#open().catch(() => {})
+  }
+
+  #open() {
+    const opening = this.#connect()
+    this.#opening = opening
+    // 開けなければ、次に使うときにもう一度試す。
+    opening.catch(() => this.#forget(opening))
+    return opening
+  }
+
+  #forget(opening) {
+    if (this.#opening === opening) this.#opening = undefined
+  }
+
+  async #connect() {
+    const request = indexedDB.open(this.#name, 1)
+    request.onupgradeneeded = () => request.result.createObjectStore(this.#store)
+    const base = await done(request)
+    const opening = this.#opening
+    base.onclose = () => this.#forget(opening)
+    // ほかのタブが新しい Fuminel で形を変えるときに、じゃまをしない。
+    base.onversionchange = () => {
+      base.close()
+      this.#forget(opening)
+    }
+    await this.#opened(base)
+    return base
+  }
+
+  /** 読み書きを始める。 */
+  async begin(mode) {
+    const opening = this.#opening ?? this.#open()
+    const start = (base) => {
+      const transaction = base.transaction(this.#store, mode, { durability: 'strict' })
+      // Safari は、切れたことをこのエラーでだけ知らせることがある。
+      transaction.addEventListener('abort', () => {
+        if (transaction.error?.name === 'UnknownError') this.#forget(this.#opening)
+      })
+      return transaction
+    }
+    const base = await opening
+    try {
+      return start(base)
+    } catch {
+      // 知らされずに切れていた。
+      this.#forget(opening)
+      return start(await (this.#opening ?? this.#open()))
+    }
+  }
 }
 
 /** `prefix` で始まる名前。 */
@@ -25,23 +91,14 @@ function range(prefix) {
 }
 
 export class Disk {
-  #opening
+  #base = new Base('fuminel', STORE, (base) => {
+    return done(base.transaction(STORE, 'readwrite').objectStore(STORE).delete(HOLDER))
+  })
   #channel = new BroadcastChannel('fuminel-disk')
-
-  constructor() {
-    const request = indexedDB.open('fuminel', 1)
-    request.onupgradeneeded = () => request.result.createObjectStore(STORE)
-    this.#opening = done(request).then(async (base) => {
-      await done(base.transaction(STORE, 'readwrite').objectStore(STORE).delete(HOLDER))
-      return base
-    })
-    // 使うときに失敗を伝える。
-    this.#opening.catch(() => {})
-  }
 
   /** 名前が `prefix` で始まるものを、`[名前, 中身]` の並びで返す。 */
   async read(prefix) {
-    const store = (await this.#opening).transaction(STORE).objectStore(STORE)
+    const store = (await this.#base.begin('readonly')).objectStore(STORE)
     const [names, values] = await Promise.all([
       done(store.getAllKeys(range(prefix))),
       done(store.getAll(range(prefix))),
@@ -74,8 +131,7 @@ export class Disk {
   }
 
   async #change() {
-    const base = await this.#opening
-    const transaction = base.transaction(STORE, 'readwrite', { durability: 'strict' })
+    const transaction = await this.#base.begin('readwrite')
     return [transaction, transaction.objectStore(STORE)]
   }
 

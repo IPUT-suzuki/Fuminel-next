@@ -26,7 +26,7 @@ use crate::{
     assets::PENCIL,
     cloud::{self, CloudEvent},
     contents::Contents,
-    document::{Beside, Document, Edited, work_name},
+    document::{self, Beside, Document, Edited, work_name},
     frame::{is_compact, page_frame, side_panel},
     host,
     openings::Openings,
@@ -48,6 +48,11 @@ const SUMMARY: &str = "summary/";
 /// 更新した時刻を、これより細かくは残さない。
 const EDITED_STEP: u64 = 60_000;
 
+/// 本棚に出すものを残す名前から、作品の番号を求める。
+fn summarized(name: &str) -> Option<WorkId> {
+    Id::from_str_radix(name.strip_prefix(SUMMARY)?, 16).ok()
+}
+
 /// 開いているメニュー。開く場所は、窓の左上から測る。
 #[derive(Clone, Copy)]
 enum Menu {
@@ -61,6 +66,9 @@ pub(crate) struct OpenWork {
     /// 開いて、すぐ書けるようにする。
     pub write: bool,
 }
+
+/// 開いていたかもしれない作品が、完全に消えた。
+pub(crate) struct Erased(pub WorkId);
 
 pub(crate) struct Library {
     /// 本棚の文書。読み終わるまでは `None`。
@@ -93,6 +101,7 @@ pub(crate) struct Library {
 }
 
 impl EventEmitter<OpenWork> for Library {}
+impl EventEmitter<Erased> for Library {}
 
 impl Library {
     pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
@@ -193,9 +202,13 @@ impl Library {
                 }));
                 self.document = Some(document);
                 self.follow(cx);
-                for (name, bytes) in summaries {
-                    self.read_summary(&name, &bytes);
+                for (name, bytes) in &summaries {
+                    self.read_summary(name, bytes);
                 }
+                // 消し終える前に閉じた作品が、端末に残っている。
+                let left = summaries.iter().filter_map(|(name, _)| summarized(name));
+                let left = left.filter(|id| self.is_erased(*id, cx)).collect();
+                self.clear(left, cx);
             }
             Err(error) => {
                 self.trouble = Some(format!("本棚を開けませんでした。{error}").into());
@@ -205,11 +218,8 @@ impl Library {
     }
 
     fn read_summary(&mut self, name: &str, bytes: &[u8]) {
-        let id = name.strip_prefix(SUMMARY);
-        let id = id.and_then(|id| Id::from_str_radix(id, 16).ok());
-        if let (Some(work), Some(summary)) =
-            (id.and_then(|id| self.work_mut(id)), Summary::read(bytes))
-        {
+        let work = summarized(name).and_then(|id| self.work_mut(id));
+        if let (Some(work), Some(summary)) = (work, Summary::read(bytes)) {
             work.summary = summary;
         }
     }
@@ -243,6 +253,62 @@ impl Library {
             });
         }
         self.record = Record::new(state.wrote());
+        let gone = before.iter().map(|work| work.id);
+        let gone = gone.filter(|id| state.erased(*id)).collect();
+        self.clear(gone, cx);
+    }
+
+    fn is_erased(&self, id: WorkId, cx: &App) -> bool {
+        let document = self.document.as_ref();
+        document.is_some_and(|document| document.read(cx).state().erased(id))
+    }
+
+    /// ゴミ箱にある作品を、完全に消す。元に戻せない。ゴミ箱に無ければ、何もしない。
+    #[expect(dead_code, reason = "ゴミ箱の画面を作るときに使う")]
+    pub fn erase(&mut self, id: WorkId, cx: &mut Context<Self>) {
+        if let Some(document) = self.document.clone() {
+            document.update(cx, |document, cx| {
+                document.change(cx, |replica| replica.erase(id))
+            });
+            self.follow(cx);
+            cx.notify();
+        }
+    }
+
+    /// 本棚から完全に消えた作品の中身を、端末とクラウドから消す。ほかの画面やほかの端末で消したときも、
+    /// ここで片付ける。
+    fn clear(&mut self, ids: Vec<WorkId>, cx: &mut Context<Self>) {
+        if ids.is_empty() {
+            return;
+        }
+        // 消したことを、先に残す。中身だけが消えると、空の作品が本棚に残る。
+        let saving = document::flush(cx);
+        let mut names = Vec::new();
+        for id in ids {
+            let name = work_name(id);
+            document::discard(&name, cx);
+            if let Some(cloud) = cloud::get(cx) {
+                cloud.update(cx, |cloud, cx| cloud.erase(id, cx));
+                if self.fetching.take_if(|(each, _)| *each == id).is_some() {
+                    self._fetching = None;
+                    cloud.update(cx, |cloud, cx| cloud.fetch_next(cx));
+                }
+            }
+            cx.emit(Erased(id));
+            names.push(format!("{}{name}", cloud::SYNCED));
+            names.push(format!("{SUMMARY}{id:016x}"));
+            names.push(format!("{name}/"));
+        }
+        cx.spawn(async move |_, cx| {
+            for saving in saving {
+                if saving.await.is_err() {
+                    return;
+                }
+            }
+            // 消せなければ、次に開いたときに消す。
+            let _ = cx.update(|cx| host::erase(&names, cx)).await;
+        })
+        .detach();
     }
 
     /// 本棚と、開いた作品を、端末に残し終えているか。
@@ -311,13 +377,13 @@ impl Library {
                 cx.spawn(async move |library, cx| {
                     let document = loading.await;
                     library.update(cx, |library, cx| match document {
-                        Ok(document) => {
+                        Ok(document) if !library.is_erased(id, cx) => {
                             library.fetching = Some((id, document));
                             // 読む前から開いていれば、もう終わっていることがある。
                             library.finish_fetching(cx);
                         }
                         // 読めない作品は、開いたときに理由を出す。
-                        Err(_) => cloud.update(cx, |cloud, cx| cloud.fetch_next(cx)),
+                        _ => cloud.update(cx, |cloud, cx| cloud.fetch_next(cx)),
                     })
                 })
                 .detach();
@@ -383,11 +449,13 @@ impl Library {
         let Some(document) = &self.document else {
             return;
         };
-        let document = document.read(cx);
-        let (me, hour) = (document.replica().me(), Record::hour_of(&Zoned::now()));
-        let before = document.state().number(me, Field::Wrote(hour)).unwrap_or(0);
-        let count = Value::Number(before + count as u64);
-        self.set(me, Field::Wrote(hour), Some(count), cx);
+        // 本棚は、文書が変わった知らせで合わせ直す。1文字ごとに呼ばれるので、ここでは合わせない。
+        document.update(cx, |document, cx| {
+            let (me, hour) = (document.replica().me(), Record::hour_of(&Zoned::now()));
+            let before = document.state().number(me, Field::Wrote(hour)).unwrap_or(0);
+            let count = Value::Number(before + count as u64);
+            document.set(me, Field::Wrote(hour), Some(count), cx);
+        });
     }
 
     /// 本棚に出す前に、開いている作品の中身から作り直す。

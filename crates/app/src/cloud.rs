@@ -4,7 +4,7 @@
 //! 送る。開いていない作品は、つながったときに1つずつ追いつかせる。
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     time::Duration,
 };
 
@@ -20,13 +20,13 @@ use fuminel_sync::{
     login::{Config, LoginError, Session},
 };
 use gpui::{
-    App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, Subscription, Task,
-    WeakEntity,
+    App, AppContext, AsyncApp, Context, Entity, EventEmitter, FutureExt, Global, Subscription,
+    Task, WeakEntity,
 };
 use web_time::Instant;
 
 use crate::{
-    document::{Document, Edited, Followed},
+    document::{self, Document, Edited, Followed},
     host,
     login::{self, Backoff, Sender, Wire},
     status::Status,
@@ -40,6 +40,8 @@ const ALONE: Duration = Duration::from_secs(5);
 const CALM: Duration = Duration::from_secs(30);
 /// 同じ端末のほかの画面が送るはずの変更が、これだけたっても残っていたら、この画面が送る。
 const ELSEWHERE: Duration = Duration::from_secs(10);
+/// 端末に残し終えるのを待つ長さ。
+const PATIENCE: Duration = Duration::from_secs(20);
 /// 何も届かなければ、切れているとみなすまでの長さ。サーバーは45秒ごとに何かを送る。
 const SILENCE: Duration = Duration::from_secs(100);
 /// 画面が隠れてから、接続を切るまでの長さ。
@@ -49,7 +51,7 @@ const DOZED: Duration = Duration::from_secs(60);
 /// 前に見た復元コードの照合値を残す名前。
 pub(crate) const SEEN: &str = "recovery-";
 /// 文書ごとに、どこまで同期したかを残す名前。
-const SYNCED: &str = "synced/";
+pub(crate) const SYNCED: &str = "synced/";
 
 /// 文書ごとの、この端末にある番号と、まだ送っていない変更があるか。
 #[derive(Default)]
@@ -132,7 +134,10 @@ pub(crate) enum Leaving {
     SignedOut,
     /// ほかの端末から外された。
     Removed,
+    /// この端末から、アカウントを削除した。
     Deleted,
+    /// ほかの端末から、アカウントが削除された。
+    DeletedElsewhere,
 }
 
 /// 同期が止まっていて、利用者に直してもらうこと。
@@ -142,6 +147,8 @@ pub(crate) enum Halt {
     Login,
     /// 画面が古い。
     Outdated,
+    /// クラウドに、この端末の登録が無い。外されたとは限らないので、鍵は消さない。
+    Unknown,
 }
 
 /// 開いている文書。
@@ -206,6 +213,8 @@ pub(crate) struct Cloud {
     /// これから追いつかせる作品と、いま追いつかせているもの。
     behind: VecDeque<Id>,
     fetching: Option<Id>,
+    /// 完全に消したことを本棚に残せたら、クラウドからも消す作品。
+    erasing: BTreeSet<Doc>,
     /// ほかの画面が送らずに閉じた変更が無いかを、しばらくして確かめる。
     looking: Option<Task<()>>,
     pub usage: Option<Usage>,
@@ -242,7 +251,10 @@ impl Cloud {
         cx: &AsyncApp,
     ) -> Result<Entity<Self>, String> {
         let name = login::account_name(&identity.account);
-        cx.update(|cx| host::use_shelf(&name, cx));
+        cx.update(|cx| {
+            host::use_shelf(&name, cx);
+            document::set_device(identity.device, cx);
+        });
         let synced = read_synced(cx).await?;
         Ok(cx.update(|cx| {
             cx.set_global(synced);
@@ -260,6 +272,7 @@ impl Cloud {
                     heads: HashMap::new(),
                     behind: VecDeque::new(),
                     fetching: None,
+                    erasing: BTreeSet::new(),
                     looking: None,
                     usage: None,
                     devices: Vec::new(),
@@ -432,8 +445,9 @@ impl Cloud {
             });
             After::Stop
         };
-        let session = match login::fresh(&config, &session, cx).await {
+        let session = match login::fresh(&config, &session, 60, cx).await {
             Ok(session) => session,
+            Err(LoginError::Ended) if Self::left(cloud, cx) => return After::Stop,
             Err(LoginError::Ended) => return halt(Halt::Login, cx),
             Err(_) => return After::Retry,
         };
@@ -450,10 +464,15 @@ impl Cloud {
             Err(_) => return After::Retry,
         };
         match first {
+            // 頼んだログアウトか削除は済んでいて、返事だけを受け取れなかった。
+            ToClient::Refused(Refusal::Removed | Refusal::Unknown) if Self::left(cloud, cx) => {
+                return After::Stop;
+            }
             ToClient::Refused(Refusal::Removed) => {
                 let _ = cloud.update(cx, |_, cx| cx.emit(CloudEvent::Left(Leaving::Removed)));
                 return After::Stop;
             }
+            ToClient::Refused(Refusal::Unknown) => return halt(Halt::Unknown, cx),
             ToClient::Refused(Refusal::Version) => return halt(Halt::Outdated, cx),
             ToClient::Refused(Refusal::Login) => {
                 // 取り消されたか、端末の時計がずれている。印を取り直して、もう一度試す。
@@ -489,6 +508,18 @@ impl Cloud {
         }
     }
 
+    /// ログアウトか削除を頼んであれば、済んだことにする。
+    fn left(cloud: &WeakEntity<Self>, cx: &mut AsyncApp) -> bool {
+        let left = cloud.update(cx, |cloud, cx| {
+            let leaving = cloud.leaving.take();
+            if let Some(leaving) = leaving {
+                cx.emit(CloudEvent::Left(leaving));
+            }
+            leaving.is_some()
+        });
+        left.unwrap_or(false)
+    }
+
     /// 届いたものを扱う。
     fn hear(&mut self, message: ToClient, cx: &mut Context<Self>) {
         if let Some(doc) = message.doc() {
@@ -507,7 +538,12 @@ impl Cloud {
                 self.devices = devices;
                 self.asks = asks;
                 self.hear_recovery(recovery, cx);
-                self.leaving = None;
+                // 頼みが届く前に切れていたので、もう一度頼む。
+                match self.leaving {
+                    Some(Leaving::Deleted) => self.send(&ToServer::DeleteAccount),
+                    Some(_) => self.remove_device(self.identity.device),
+                    None => {}
+                }
                 let open: Vec<_> = self.watched.keys().copied().collect();
                 open.into_iter().for_each(|doc| self.open(doc, cx));
                 self.match_scanned();
@@ -538,8 +574,17 @@ impl Cloud {
                 }
             }
             ToClient::Refused(Refusal::Removed) => {
-                let leaving = self.leaving.unwrap_or(Leaving::Removed);
-                cx.emit(CloudEvent::Left(leaving));
+                // 削除を頼んだのと行き違いに外されたときは、作品を消さない。
+                let leaving = self
+                    .leaving
+                    .filter(|leaving| *leaving == Leaving::SignedOut);
+                cx.emit(CloudEvent::Left(leaving.unwrap_or(Leaving::Removed)));
+            }
+            ToClient::Refused(Refusal::Deleted) => {
+                let leaving = self.leaving.filter(|leaving| *leaving == Leaving::Deleted);
+                cx.emit(CloudEvent::Left(
+                    leaving.unwrap_or(Leaving::DeletedElsewhere),
+                ));
             }
             _ => {}
         }
@@ -560,6 +605,9 @@ impl Cloud {
                     cloud.push_in(ELSEWHERE, doc, false, cx);
                 }
                 cloud.settle(doc, cx);
+                if doc == LIBRARY {
+                    cloud.finish_erasing(cx);
+                }
                 cx.notify();
             }),
             cx.observe_release(document, move |cloud, _, cx| {
@@ -604,10 +652,14 @@ impl Cloud {
             return;
         };
         let now = match message {
-            ToClient::Opened { .. } | ToClient::Others { .. } => true,
-            ToClient::Kept { .. } => self.watched.get(&doc).is_some_and(|w| w.waiting),
+            // 断られたら、あとから消したものと合わせて、もう一度試す。
+            ToClient::Opened { .. } | ToClient::Others { .. } | ToClient::Full { .. } => true,
+            ToClient::Kept { .. } | ToClient::Compacted { .. } => {
+                self.watched.get(&doc).is_some_and(|w| w.waiting)
+            }
             _ => false,
         };
+        let kept = matches!(message, ToClient::Kept { .. });
         if matches!(message, ToClient::Opened { .. }) {
             // 前に送り終えなかったものがあれば、この画面が送る。
             document.update(cx, |document, _| document.take_charge());
@@ -619,10 +671,16 @@ impl Cloud {
         if let Some(answer) = answer {
             self.send(&answer);
         }
-        if now {
+        if now || kept && document.read(cx).replica().has_queue() {
             self.push(doc, cx).detach();
+        } else if kept {
+            // 部分を替えるのは、返事を待っていないときだけできる。
+            self.send_staged(doc, cx);
         }
         self.settle(doc, cx);
+        if doc == LIBRARY {
+            self.finish_erasing(cx);
+        }
         cx.notify();
     }
 
@@ -643,15 +701,58 @@ impl Cloud {
         }
     }
 
+    /// 本棚から完全に消えた作品を、クラウドからも消す。
+    pub fn erase(&mut self, doc: Doc, cx: &mut Context<Self>) {
+        self.watched.remove(&doc);
+        if let Some(close) = self.docs.close(doc) {
+            self.send(&close);
+        }
+        cx.default_global::<Synced>().0.remove(&doc);
+        self.erasing.insert(doc);
+        self.push(LIBRARY, cx).detach();
+        self.finish_erasing(cx);
+        cx.notify();
+    }
+
+    /// 消したことを本棚に残し終えていれば、作品の中身を消すように頼む。先に中身だけを消すと、ほかの端末の
+    /// 本棚に、開けない作品が残る。
+    ///
+    /// 容量がいっぱいで本棚を送れなければ、先に消して空きを作る。
+    fn finish_erasing(&mut self, cx: &mut Context<Self>) {
+        let Some(library) = self.document(LIBRARY).filter(|_| self.sender.is_some()) else {
+            return;
+        };
+        let library = library.read(cx);
+        let full = self.docs.is_full(LIBRARY) && !self.docs.is_pushing(LIBRARY);
+        if !full && !self.docs.is_settled(LIBRARY, library.replica()) {
+            return;
+        }
+        for doc in std::mem::take(&mut self.erasing) {
+            // 合わせたら、ほかの端末が先にゴミ箱から戻していた。
+            if library.state().erased(doc) {
+                self.send(&ToServer::Erase { doc });
+            }
+        }
+    }
+
     /// 開いていない作品のうち、クラウドと違うものを探す。
     fn find_behind(&mut self, library: &Entity<Document>, cx: &mut Context<Self>) {
+        // 消すように頼む前に切れた作品が、クラウドに残っている。
+        let state = library.read(cx).state();
+        let left = self.heads.keys().filter(|doc| state.erased(**doc));
+        self.erasing.extend(left);
         let mut children = library.read(cx).state().children();
         let works = children.remove(&Parent::Root).unwrap_or_default();
+        let drafted = document::drafted(cx);
         let synced = &cx.global::<Synced>().0;
         let known: HashSet<Id> = self.heads.keys().copied().collect();
         let all = known.into_iter().chain(works).chain(synced.keys().copied());
         let all: HashSet<Id> = all.collect();
         let same = |doc: &Id| {
+            // 残し終える前に閉じた変更がある。
+            if drafted.contains(doc) {
+                return false;
+            }
             // クラウドにも手元にも無い作品は、まだだれも送っていない。
             let head = self.heads.get(doc).copied();
             synced.get(doc) == Some(&(head.unwrap_or_default(), false))
@@ -695,6 +796,10 @@ impl Cloud {
 
     /// 次の作品を追いつかせる。画面の側が、前のものを手放してから呼ぶ。
     pub fn fetch_next(&mut self, cx: &mut Context<Self>) {
+        if let Some(library) = self.document(LIBRARY) {
+            let state = library.read(cx).state();
+            self.behind.retain(|doc| !state.erased(*doc));
+        }
         self.fetching = self.behind.pop_front().filter(|_| self.sender.is_some());
         if let Some(doc) = self.fetching {
             cx.emit(CloudEvent::Behind(doc));
@@ -760,10 +865,18 @@ impl Cloud {
             return done;
         }
         watched.staging = true;
-        let staging = document.update(cx, |document, cx| document.stage(cx));
+        let full = self.docs.is_full(doc);
+        let staging = document.update(cx, |document, cx| {
+            if full {
+                document.sync(cx, |replica| replica.unsend());
+            }
+            document.stage(cx)
+        });
         cx.spawn(async move |cloud, cx| {
-            // 空きが無くて残せなくても、クラウドには送る。
-            let _ = staging.await;
+            // 空きが無くて残せなくても、端末の返事が無くても、クラウドには送る。
+            let _ = staging
+                .with_timeout(PATIENCE, cx.background_executor())
+                .await;
             let _ = cloud.update(cx, |cloud, cx| {
                 if let Some(watched) = cloud.watched.get_mut(&doc) {
                     watched.staging = false;
@@ -892,9 +1005,14 @@ impl Cloud {
         .detach();
     }
 
-    /// ログインの印を取り消す頼み。
-    pub fn end_session(&self) -> fuminel_sync::login::Request {
-        self.config.sign_out(&self.session)
+    /// クラウドに登録の無い端末から、鍵を消す。
+    pub fn give_up(&mut self, cx: &mut Context<Self>) {
+        cx.emit(CloudEvent::Left(Leaving::SignedOut));
+    }
+
+    /// ログインの印を取り消すのに要るもの。
+    pub fn login(&self) -> (Config, Session) {
+        (self.config.clone(), self.session.clone())
     }
 
     /// アカウントと、クラウドと端末の作品をすべて消す。端末の作品は、クラウドから消えたという返事を待って消す。

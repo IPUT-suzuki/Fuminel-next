@@ -21,6 +21,8 @@ pub enum Kept<T> {
     Stale,
     /// 容量がいっぱい。
     Full,
+    /// 完全に消した文書。
+    Erased,
 }
 
 impl<T> Kept<T> {
@@ -28,6 +30,7 @@ impl<T> Kept<T> {
         match code {
             -1 => Self::Stale,
             -2 => Self::Full,
+            -3 => Self::Erased,
             _ => Self::Done(done),
         }
     }
@@ -73,14 +76,22 @@ impl Store {
             .after_connect(|connection, _| {
                 Box::pin(async move {
                     connection
-                        .execute("create schema if not exists fuminel; set search_path to fuminel")
+                        .execute(
+                            "create schema if not exists fuminel; set search_path to fuminel; \
+                             set statement_timeout = '30s'",
+                        )
                         .await?;
                     Ok(())
                 })
             })
             .connect_with(options)
             .await?;
-        sqlx::migrate!().run(&pool).await?;
+        // 表の作り替えは、長くかかることがある。
+        let mut connection = pool.acquire().await?;
+        connection.execute("set statement_timeout = 0").await?;
+        sqlx::migrate!().run(&mut *connection).await?;
+        connection.execute("set statement_timeout = '30s'").await?;
+        drop(connection);
         Ok(Self(pool))
     }
 
@@ -92,6 +103,16 @@ impl Store {
             .bind(uuid(account))
             .bind(to_db(device))
             .fetch_optional(&self.0)
+            .await
+    }
+
+    /// 利用者が外した端末か。
+    pub async fn is_removed(&self, account: &Account, device: u64) -> Result<bool> {
+        let sql = "select exists (select 1 from fuminel.removed where account = $1 and id = $2)";
+        sqlx::query_scalar(sql)
+            .bind(uuid(account))
+            .bind(to_db(device))
+            .fetch_one(&self.0)
             .await
     }
 
@@ -135,7 +156,12 @@ impl Store {
     }
 
     pub async fn remove_device(&self, account: &Account, device: u64) -> Result<()> {
-        sqlx::query("delete from fuminel.devices where account = $1 and id = $2")
+        // 外したことを残す。残っていなければ、控えから戻すなどで登録が消えただけだと分かる。
+        let sql = "with gone as (delete from fuminel.devices where account = $1 and id = $2 \
+                                 returning account, id) \
+                   insert into fuminel.removed (account, id) select account, id from gone \
+                   on conflict do nothing";
+        sqlx::query(sql)
             .bind(uuid(account))
             .bind(to_db(device))
             .execute(&self.0)
@@ -177,9 +203,10 @@ impl Store {
 
     pub async fn overview(&self, account: &Account) -> Result<Overview> {
         let account = uuid(account);
-        let docs = sqlx::query_as("select id, head from fuminel.docs where account = $1")
-            .bind(account)
-            .fetch_all(&self.0);
+        let docs =
+            sqlx::query_as("select id, head from fuminel.docs where account = $1 and not erased")
+                .bind(account)
+                .fetch_all(&self.0);
         let recovery =
             sqlx::query_scalar("select recovery_public from fuminel.accounts where id = $1")
                 .bind(account)
@@ -234,14 +261,36 @@ impl Store {
         Ok(devices.into_iter().map(device).collect())
     }
 
+    /// [`Self::read`] で読むものの大きさ。完全に消した文書なら `None`。
+    pub async fn size(&self, account: &Account, doc: Doc, seq: u64) -> Result<Option<u64>> {
+        let sql = "
+            select case when d.erased then -1 else (octet_length(d.manifest)
+                + (select coalesce(sum(octet_length(p.bytes) + 32), 0) from fuminel.parts p
+                    where p.account = $1 and p.doc = $2 and p.seq > $3 and d.base > $3)
+                + (select coalesce(sum(octet_length(b.bytes) + 32), 0) from fuminel.batches b
+                    where b.account = $1 and b.doc = $2 and b.seq > $3))::bigint end
+              from fuminel.docs d where d.account = $1 and d.id = $2";
+        let size: Option<i64> = sqlx::query_scalar(sql)
+            .bind(uuid(account))
+            .bind(to_db(doc))
+            .bind(to_db(seq))
+            .fetch_optional(&self.0)
+            .await?;
+        Ok(u64::try_from(size.unwrap_or_default()).ok())
+    }
+
     /// `seq` 番より後のもの。部分がそれより新しければ、変わった部分も返す。
     pub async fn read(&self, account: &Account, doc: Doc, seq: u64) -> Result<Opened> {
         let sql = "
-            with doc as (select base, head, manifest from fuminel.docs where account = $1 and id = $2)
+            with doc as (select base, head, manifest, base_mark
+                           from fuminel.docs where account = $1 and id = $2)
             select 0 as kind, base as seq, head as device,
                    (select coalesce(sum(octet_length(b.bytes)), 0)::bigint from fuminel.batches b
                      where b.account = $1 and b.doc = $2) as count,
-                   null::bytea as tag, manifest as bytes from doc
+                   case when base >= $3 then base_mark else
+                     (select substr(sha256(b.bytes), 1, 8) from fuminel.batches b
+                       where b.account = $1 and b.doc = $2 and b.seq = $3) end as tag,
+                   manifest as bytes from doc
             union all
             select 1, p.seq, null, null, p.tag, p.bytes from fuminel.parts p, doc
              where p.account = $1 and p.doc = $2 and p.seq > $3 and doc.base > $3
@@ -264,6 +313,8 @@ impl Store {
                     opened.head = from_db(row.try_get("device")?);
                     opened.log_size = from_db(row.try_get("count")?);
                     opened.manifest = row.try_get("bytes")?;
+                    let mark: Option<Vec<u8>> = row.try_get("tag")?;
+                    opened.mark = mark.and_then(|mark| mark.try_into().ok());
                 }
                 1 => {
                     let tag: Vec<u8> = row.try_get("tag")?;
@@ -309,10 +360,7 @@ impl Store {
         parts: Vec<(Tag, Option<Vec<u8>>)>,
         manifest: &[u8],
     ) -> Result<Kept<()>> {
-        let (tags, contents): (Vec<_>, Vec<_>) = parts
-            .into_iter()
-            .map(|(tag, bytes)| (tag.to_vec(), bytes))
-            .unzip();
+        let (tags, contents) = columns(parts);
         let code = sqlx::query_scalar("select fuminel.compact($1, $2, $3, $4, $5, $6, $7)")
             .bind(uuid(account))
             .bind(to_db(doc))
@@ -325,6 +373,49 @@ impl Store {
             .await?;
         Ok(Kept::new(code, ()))
     }
+
+    /// 変更のまとまりを残し、同時に部分を替える。
+    pub async fn fold(
+        &self,
+        account: &Account,
+        doc: Doc,
+        (device, count, bytes): (u64, u64, &[u8]),
+        (base, seq): (u64, u64),
+        parts: Vec<(Tag, Option<Vec<u8>>)>,
+        manifest: &[u8],
+    ) -> Result<Kept<()>> {
+        let (tags, contents) = columns(parts);
+        let sql = "select fuminel.fold($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+        let code = sqlx::query_scalar(sql)
+            .bind(uuid(account))
+            .bind(to_db(doc))
+            .bind(to_db(device))
+            .bind(to_db(count))
+            .bind(bytes)
+            .bind(to_db(base))
+            .bind(to_db(seq))
+            .bind(tags)
+            .bind(contents)
+            .bind(manifest)
+            .fetch_one(&self.0)
+            .await?;
+        Ok(Kept::new(code, ()))
+    }
+
+    /// 文書を完全に消す。もう無ければ `false`。
+    pub async fn erase(&self, account: &Account, doc: Doc) -> Result<bool> {
+        sqlx::query_scalar("select fuminel.erase($1, $2)")
+            .bind(uuid(account))
+            .bind(to_db(doc))
+            .fetch_one(&self.0)
+            .await
+    }
+}
+
+/// 部分を、データベースに渡す2つの列にする。
+fn columns(parts: Vec<(Tag, Option<Vec<u8>>)>) -> (Vec<Vec<u8>>, Vec<Option<Vec<u8>>>) {
+    let parts = parts.into_iter();
+    parts.map(|(tag, bytes)| (tag.to_vec(), bytes)).unzip()
 }
 
 async fn add_device(
@@ -334,7 +425,8 @@ async fn add_device(
 ) -> Result<()> {
     // 番号は端末が決める。ほかの端末の鍵を、上から書き替えさせない。
     let added = sqlx::query(
-        "insert into fuminel.devices as d (account, id, public, label) values ($1, $2, $3, $4) \
+        "with back as (delete from fuminel.removed where account = $1 and id = $2) \
+         insert into fuminel.devices as d (account, id, public, label) values ($1, $2, $3, $4) \
          on conflict (account, id) do update set label = excluded.label \
          where d.public = excluded.public",
     )

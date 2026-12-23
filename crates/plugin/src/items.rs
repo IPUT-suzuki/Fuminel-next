@@ -23,6 +23,8 @@ pub trait Items {
     fn add(&self, data: &str, cx: &mut App) -> u64;
     fn set_data(&self, id: u64, data: &str, cx: &mut App);
     fn set_trashed(&self, id: u64, trashed: bool, cx: &mut App);
+    /// ゴミ箱に入っているものを、完全に消す。元に戻せない。ゴミ箱に無ければ、何もしない。
+    fn erase(&self, id: u64, cx: &mut App);
     /// 並びの終わりに移す。
     fn raise(&self, id: u64, cx: &mut App);
     /// 文を書く欄につなぐ。

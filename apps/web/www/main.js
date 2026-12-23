@@ -48,17 +48,21 @@ try {
   })
   loading.catch(() => {})
   const disk = new Disk()
-  const { start, flush, set_visible, setting_changed, written } = await loading
+  const { start, flush, is_failed, set_visible, setting_changed, written } = await loading
   disk.listen(written, () => flush().finally(() => location.reload()))
   addEventListener('storage', ({ key }) => key && setting_changed(key))
   start(fonts, gothic, disk, new Keys(), net, (error) => {
-    if (error) return fail(error)
+    if (error !== undefined) return fail(error)
     status.remove()
     // 画面を閉じる前に、必ず呼ばれるのはここだけ。
     addEventListener('visibilitychange', () => {
       set_visible(document.visibilityState !== 'hidden').catch(console.error)
     })
     addEventListener('pagehide', () => flush().catch(console.error))
+    // 端末に残せていないときだけ、閉じる前に確かめる。
+    addEventListener('beforeunload', (event) => {
+      if (is_failed()) event.preventDefault()
+    })
     // 並べた窓に移ってすぐ書いても、続きから書けるようにする。
     addEventListener('blur', () => flush().catch(console.error))
     // 空きが少なくなったときに、ブラウザが作品を消さないように頼む。

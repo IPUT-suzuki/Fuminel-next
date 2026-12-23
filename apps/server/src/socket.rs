@@ -8,8 +8,8 @@ use axum::{
 };
 use fuminel_crypto::{random, verify};
 use fuminel_protocol::{
-    ALIVE_SECONDS, Joiner, LARGEST, PAIRING_SECONDS, Refusal, SIGN_HELLO, ToClient, ToServer,
-    VERSION, encode, signed,
+    ALIVE_SECONDS, CHUNK, Joiner, LARGEST, PAIRING_SECONDS, Refusal, SIGN_HELLO, ToClient,
+    ToServer, VERSION, encode, pieces, signed,
 };
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
@@ -23,10 +23,10 @@ use crate::{
 
 /// ログインの印を送ってくるまで待つ長さ。
 const GREETING: Duration = Duration::from_secs(10);
-/// 1つ送り終えるまで待つ長さ。
+/// かたまりを1つ送り終えるまで待つ長さ。
 const SENDING: Duration = Duration::from_secs(30);
-/// これだけたったら、ログインを確かめ直すために切る。端末はつなぎ直す。
-const LONGEST: Duration = Duration::from_secs(12 * 60 * 60);
+/// 分けて送られているものの、次のかたまりを待つ長さ。
+const NEXT: Duration = Duration::from_secs(60);
 /// 承認される前に送れる大きさ。
 const SMALL: usize = 32 << 10;
 
@@ -57,7 +57,7 @@ pub async fn serve(
 /// ログインと、端末の証明を確かめる。
 async fn greet(socket: &mut WebSocket, hub: &Hub) -> Option<Result<Seat, Leave>> {
     let nonce: [u8; 32] = random();
-    send(socket, encode(&ToClient::Challenge(nonce))).await?;
+    send(socket, &encode(&ToClient::Challenge(nonce))).await?;
     let mut joiner = Joiner::default();
     let hello = loop {
         match joiner.join(&receive(socket).await?, SMALL) {
@@ -78,29 +78,37 @@ async fn greet(socket: &mut WebSocket, hub: &Hub) -> Option<Result<Seat, Leave>>
     if version != VERSION {
         return refused(Refusal::Version);
     }
-    let Some(account) = hub.login.check(&token).await else {
+    let Some(login) = hub.login.check(&token).await else {
         return refused(Refusal::Login);
     };
+    let account = login.account;
     if let Some((id, signature)) = &device {
         let public = match hub.store.device(&account, *id).await {
             Ok(Some(public)) => public,
-            Ok(None) => return refused(Refusal::Removed),
+            Ok(None) => {
+                return match hub.store.is_removed(&account, *id).await {
+                    Ok(true) => refused(Refusal::Removed),
+                    Ok(false) => refused(Refusal::Unknown),
+                    Err(error) => Some(Err(error.into())),
+                };
+            }
             Err(error) => return Some(Err(error.into())),
         };
         let message = signed(&nonce, &account, *id, &public);
         if !verify(&public, SIGN_HELLO, &message, signature) {
-            return refused(Refusal::Removed);
+            return refused(Refusal::Unknown);
         }
     }
     let device = device.map(|(id, _)| id);
-    Some(hub.enter(account, device, token, nonce).await)
+    Some(hub.enter(login, device, token, nonce).await)
 }
 
 /// 切れるまで、届いたものを扱い、送るものを送る。
 async fn talk(socket: &mut WebSocket, hub: &Hub, seat: &mut Seat) -> Result<(), Leave> {
     let known = seat.device.is_some();
     let (mut meter, limit, longest) = match known {
-        true => (Meter::known(), LARGEST, LONGEST),
+        // 印が切れたら切る。端末は、新しい印でつなぎ直す。
+        true => (Meter::known(), LARGEST, seat.login.left()),
         false => (
             Meter::stranger(),
             SMALL,
@@ -108,6 +116,8 @@ async fn talk(socket: &mut WebSocket, hub: &Hub, seat: &mut Seat) -> Result<(), 
         ),
     };
     let mut joiner = Joiner::default();
+    // 分けて送られているものが使っている枠と、次のかたまりを待つ期限。
+    let (mut held, mut due) = (Vec::new(), None);
     let every = Duration::from_secs(ALIVE_SECONDS);
     let mut alive = interval_at(Instant::now() + every, every);
     let end = tokio::time::sleep(longest);
@@ -117,25 +127,40 @@ async fn talk(socket: &mut WebSocket, hub: &Hub, seat: &mut Seat) -> Result<(), 
             // 切る前に、送り残しを送る。
             biased;
             Some(Parcel { bytes, space }) = seat.out.recv() => {
-                alive.reset();
-                let sent = send(socket, bytes).await;
-                drop(space);
+                let sent = send(socket, &bytes).await;
+                drop((bytes, space));
                 if sent.is_none() {
                     return Ok(());
                 }
+                alive.reset();
             }
             () = seat.close.notified() => return Ok(()),
             () = &mut end => return Ok(()),
+            () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                return Ok(());
+            }
             _ = alive.tick() => {
-                if send(socket, encode(&ToClient::Alive)).await.is_none() {
+                if send(socket, &encode(&ToClient::Alive)).await.is_none() {
                     return Ok(());
                 }
             }
             chunk = receive(socket) => {
                 let Some(chunk) = chunk else { return Ok(()) };
                 meter.take(chunk.len()).await;
+                // 続きのあるかたまりは、いつもいっぱいまで入っている。小さく刻んで、枠を長く使わせない。
+                let more = chunk.first() == Some(&1);
+                if more && chunk.len() != CHUNK + 1 {
+                    return Err(Leave::Refused(Refusal::Broken));
+                }
+                due = more.then(|| Instant::now() + NEXT);
+                if more || !held.is_empty() {
+                    let space = seat.budget.take(chunk.len());
+                    held.push(space.ok_or(Leave::Refused(Refusal::TooMany))?);
+                }
                 if let Some(message) = joiner.join(&chunk, limit).map_err(Leave::Refused)? {
+                    drop(chunk);
                     hub.take(seat, message).await?;
+                    held.clear();
                 }
             }
         }
@@ -145,15 +170,19 @@ async fn talk(socket: &mut WebSocket, hub: &Hub, seat: &mut Seat) -> Result<(), 
 async fn refuse(socket: &mut WebSocket, leave: Leave) {
     match leave {
         Leave::Refused(refusal) => {
-            send(socket, encode(&ToClient::Refused(refusal))).await;
+            send(socket, &encode(&ToClient::Refused(refusal))).await;
         }
         Leave::Trouble(error) => eprintln!("接続を切りました：{error}"),
     }
 }
 
-async fn send(socket: &mut WebSocket, bytes: Vec<u8>) -> Option<()> {
-    let sending = socket.send(Message::Binary(bytes.into()));
-    timeout(SENDING, sending).await.ok()?.ok()
+/// 大きなものは分けて送る。遅い回線でも、少しずつ届いていれば待つ。
+async fn send(socket: &mut WebSocket, bytes: &[u8]) -> Option<()> {
+    for piece in pieces(bytes) {
+        let sending = socket.send(Message::Binary(piece.into()));
+        timeout(SENDING, sending).await.ok()?.ok()?;
+    }
+    Some(())
 }
 
 /// 次に届いたもの。切れたら `None`。

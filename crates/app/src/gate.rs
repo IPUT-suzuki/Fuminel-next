@@ -167,7 +167,8 @@ fn refused(refusal: Refusal) -> Stuck {
         Refusal::Recovery => "このアカウントの復元コードではありません".into(),
         Refusal::Exists => "もうアカウントがあります。初めからやり直してください".into(),
         Refusal::TooMany => "しばらく待ってから、もう一度お試しください".into(),
-        Refusal::Removed | Refusal::Broken => LoginError::Other.to_string(),
+        Refusal::Deleted => "アカウントが削除されました。初めからやり直してください".into(),
+        Refusal::Removed | Refusal::Unknown | Refusal::Broken => LoginError::Other.to_string(),
     })
 }
 
@@ -412,7 +413,8 @@ impl Gate {
         let Ok((config, Some(session))) = kept else {
             return Err(Stuck::Ended);
         };
-        let session = login::fresh(&config, &session, cx).await?;
+        // サーバーは、承認を待つ間に切れる印では、頼みを受け付けない。
+        let session = login::fresh(&config, &session, PAIRING_SECONDS + 60, cx).await?;
         let new = session.clone();
         let _ = gate.update(cx, |gate, _| gate.session = Some(new));
         Ok(session)
@@ -515,7 +517,7 @@ impl Gate {
     ) -> Result<(), Stuck> {
         let identity = Identity {
             account: session.account,
-            device: cx.update(|cx| device(cx)),
+            device: cx.update(device),
             signer,
             master,
         };

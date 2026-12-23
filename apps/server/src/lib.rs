@@ -67,6 +67,8 @@ pub async fn router(config: Config) -> Result<Router, Box<dyn Error>> {
             doors: Arc::new(Semaphore::new(DOORS)),
             inside: Arc::new(Semaphore::new(CONNECTIONS)),
         };
+        let hub = sync.hub.clone();
+        tokio::spawn(async move { hub.login.renew().await });
         app = app.route("/sync", get(connect).with_state(sync));
     }
     let policy = HeaderValue::from_str(&policy(&auth))?;
@@ -85,6 +87,8 @@ async fn connect(State(sync): State<Sync>, upgrade: WebSocketUpgrade) -> Respons
     };
     // 大きなものは、分けて送られてくる。
     upgrade
+        // 何も送ってこない接続のために、大きな場所を取っておかない。
+        .read_buffer_size(8 << 10)
         .max_message_size(CHUNK + 1)
         .max_frame_size(CHUNK + 1)
         .on_upgrade(async move |socket| {

@@ -29,8 +29,10 @@ async function page(request) {
   const kept = await caches.match('./')
   const fresh = fetch(request)
   if (!kept) return fresh
+  // サーバーが止まっていて、間にあるものがエラーを返すこともある。
+  const whole = fresh.then((response) => (response.status < 500 ? response : kept))
   const late = new Promise((resolve) => setTimeout(resolve, PATIENCE, kept))
-  return Promise.race([fresh.catch(() => kept), late])
+  return Promise.race([whole.catch(() => kept), late])
 }
 
 /** 名前に中身の印が付いているので、残してあればそのまま使う。 */

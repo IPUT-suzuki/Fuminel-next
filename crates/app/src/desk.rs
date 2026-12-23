@@ -304,6 +304,10 @@ impl Desk {
             })?;
             Some((index, tab))
         });
+        let gone = |held: Held| matches!(held, Held::Episode(id) if !outline.has(id));
+        if trashed.is_some() || self.drag.as_ref().is_some_and(|drag| gone(drag.held)) {
+            self.let_go(cx);
+        }
         // 1つ閉じるたびに目次から知らせが来るので、残りはそのときに閉じる。
         if let Some((pane, tab)) = trashed {
             self.close_tab(pane, tab, cx);
@@ -587,6 +591,8 @@ impl Desk {
         let id = self
             .outline
             .update(cx, |outline, cx| outline.add_episode(chapter, cx));
+        // メニューを開いている間に、面が閉じていることがある。
+        let pane = pane.min(self.panes.len() - 1);
         self.active = pane;
         self.open(id, window, cx);
         self.activate(pane, cx);
@@ -649,8 +655,10 @@ impl Desk {
                 .icon(Icon::new(icon))
                 .on_select(move |window, cx| {
                     desk.update(cx, |desk, cx| {
-                        act(desk, (pane, tab), window, cx);
-                        desk.write_shown(desk.active, window, cx);
+                        if desk.has_tab(pane, tab) {
+                            act(desk, (pane, tab), window, cx);
+                            desk.write_shown(desk.active, window, cx);
+                        }
                     })
                 })
         };
@@ -793,7 +801,8 @@ impl Desk {
                         .disabled(!can)
                         .keep_focus(true)
                         .on_click(cx.listener(move |desk, _, _, cx| {
-                            if let Some(Page::Episode(editor)) = desk.panes[index].page().cloned() {
+                            let page = desk.panes.get(index).and_then(Pane::page).cloned();
+                            if let Some(Page::Episode(editor)) = page {
                                 editor.update(cx, |editor, cx| editor.undo(redo, cx));
                             }
                         }))

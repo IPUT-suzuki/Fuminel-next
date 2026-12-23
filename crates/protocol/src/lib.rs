@@ -16,11 +16,13 @@ use fuminel_crypto::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// 形を変えたら増やす。サーバーと違えば、画面を読み直してもらう。
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// 端末から送る1つのかたまりの上限。これより大きいものは分けて送る。
-pub const CHUNK: usize = 512 << 10;
+pub const CHUNK: usize = 64 << 10;
 /// 端末から送る1つの全体の上限。
 pub const LARGEST: usize = 32 << 20;
+/// サーバーから送る1つのかたまりの上限。これより大きいものは、[`ToClient::Part`] に分けて送る。
+pub const PIECE: usize = 256 << 10;
 /// 承認の頼みを待つ時間（秒）。
 pub const PAIRING_SECONDS: u64 = 600;
 /// サーバーは、何も送っていなくても、この間隔（秒）で [`ToClient::Alive`] を送る。
@@ -35,6 +37,8 @@ pub const SIGN_RECOVER: &str = "fuminel recover";
 
 /// 文書の番号。本棚は 0。
 pub type Doc = u64;
+/// 本棚の番号。
+pub const LIBRARY: Doc = 0;
 /// 部分の印。
 pub type Tag = [u8; 16];
 
@@ -76,6 +80,22 @@ pub enum ToServer {
         parts: Vec<(Tag, Option<Vec<u8>>)>,
         /// 替えたあとの、すべての部分の印と番号の一覧に封をしたもの。サーバーが部分を抜くと分かる。
         manifest: Vec<u8>,
+    },
+    /// 変更のまとまりを残し、同時に、クラウドの部分をそこまでの変更を当てたものに替える。`seq` は、付くはずの番号。
+    ///
+    /// 容量がいっぱいのときに使う。まとまりをそのまま足す場所が無くても、消した分だけ小さくなれば残せる。
+    Fold {
+        doc: Doc,
+        count: u64,
+        bytes: Vec<u8>,
+        base: u64,
+        seq: u64,
+        parts: Vec<(Tag, Option<Vec<u8>>)>,
+        manifest: Vec<u8>,
+    },
+    /// 作品を完全に消す。同じ番号では、もう残せない。
+    Erase {
+        doc: Doc,
     },
     /// 端末を外す。
     RemoveDevice(u64),
@@ -157,6 +177,9 @@ pub struct Device {
     pub seen: u64,
 }
 
+/// 封をしたまとまりの照合値。
+pub type Mark = [u8; 8];
+
 /// 開いた文書の、`seq` 番より後のもの。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Opened {
@@ -164,6 +187,10 @@ pub struct Opened {
     pub head: u64,
     /// クラウドの部分の番号。
     pub base: u64,
+    /// 頼まれた番号の、`base` のほうが新しければ `base` の、まとまりの照合値（SHA-256 の初めの8バイト）。
+    ///
+    /// 端末が覚えているものと違えば、クラウドは控えから戻されている。
+    pub mark: Option<Mark>,
     /// 端末の番号が `base` より前のときだけ入る。変わった部分だけを、替わったときの番号と一緒に送る。
     pub parts: Vec<(Tag, u64, Option<Vec<u8>>)>,
     /// `base` のときの、部分の目録。`base` が 0 なら空。
@@ -219,6 +246,10 @@ pub enum ToClient {
     Full {
         doc: Doc,
     },
+    /// 完全に消した文書なので、開くことも残すこともできない。
+    Erased {
+        doc: Doc,
+    },
     /// 同じ文書を、ほかの端末も開いているか。
     Others {
         doc: Doc,
@@ -262,6 +293,11 @@ pub enum ToClient {
         wrapped: Vec<u8>,
     },
     Denied,
+    /// 大きなものの一部。`more` なら続きがある。
+    Part {
+        more: bool,
+        bytes: Vec<u8>,
+    },
 }
 
 impl ToClient {
@@ -273,6 +309,7 @@ impl ToClient {
             | Self::Kept { doc, .. }
             | Self::Stale { doc }
             | Self::Full { doc }
+            | Self::Erased { doc }
             | Self::Others { doc, .. }
             | Self::Compacted { doc, .. } => Some(*doc),
             _ => None,
@@ -297,6 +334,10 @@ pub enum Refusal {
     TooMany,
     /// 形が違う。
     Broken,
+    /// アカウントが削除された。
+    Deleted,
+    /// この端末の登録が無い。外した記録も無いので、クラウドが前の状態に戻ったのかもしれない。
+    Unknown,
 }
 
 pub fn encode(message: &impl Serialize) -> Vec<u8> {
@@ -337,6 +378,40 @@ impl Joiner {
     }
 }
 
+/// サーバーから送るものを、大きければ分ける。
+pub fn pieces(bytes: &[u8]) -> impl Iterator<Item = Vec<u8>> {
+    let count = bytes.len().div_ceil(PIECE);
+    bytes.chunks(PIECE).enumerate().map(move |(at, piece)| {
+        let more = at + 1 < count;
+        let bytes = piece.to_vec();
+        match count {
+            1 => bytes,
+            _ => encode(&ToClient::Part { more, bytes }),
+        }
+    })
+}
+
+/// [`pieces`] で分けたものを、つなぎ直す。
+#[derive(Default)]
+pub struct Gatherer(Vec<u8>);
+
+impl Gatherer {
+    /// 全部そろえば、中身を返す。形が違えば `Err`。
+    pub fn gather(&mut self, bytes: &[u8]) -> Result<Option<ToClient>, Refusal> {
+        match decode(bytes).ok_or(Refusal::Broken)? {
+            ToClient::Part { more, bytes } => {
+                self.0.extend(bytes);
+                if more {
+                    return Ok(None);
+                }
+                let whole = std::mem::take(&mut self.0);
+                decode(&whole).map(Some).ok_or(Refusal::Broken)
+            }
+            message => Ok(Some(message)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,6 +430,23 @@ mod tests {
                 joined = joiner.join(&chunk, LARGEST).unwrap();
             }
             assert_eq!(joined, Some(message));
+        }
+    }
+
+    #[test]
+    fn a_large_answer_is_split_and_gathered() {
+        for size in [0, 10, PIECE, 3 * PIECE + 7] {
+            let message = ToClient::Compacted {
+                doc: 1,
+                seq: 2,
+                manifest: vec![7; size],
+            };
+            let (mut gatherer, mut gathered) = (Gatherer::default(), None);
+            for piece in pieces(&encode(&message)) {
+                assert!(gathered.is_none() && piece.len() <= PIECE + 8);
+                gathered = gatherer.gather(&piece).unwrap();
+            }
+            assert_eq!(gathered, Some(message));
         }
     }
 

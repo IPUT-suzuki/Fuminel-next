@@ -87,6 +87,16 @@ pub fn flush(cx: &mut App) -> Vec<WriteRequest> {
     document::flush(cx)
 }
 
+/// 端末に残せていない。閉じると消えるので、閉じる前に確かめる。
+pub fn is_failed(cx: &mut App) -> bool {
+    document::is_failed(cx)
+}
+
+/// 同じ端末のほかの画面が、[`Host::jot`] で控えを残したことを伝える。
+pub fn jotted(cx: &mut App) {
+    document::pick_up(cx);
+}
+
 /// 同じ端末のほかの画面が [`Host::write`] で残したものを伝える。`before` は、残す前に `after` の所にあった中身。
 pub fn written(parts: Vec<Written>, before: Option<Vec<u8>>, cx: &mut App) {
     document::written(parts, before, cx);

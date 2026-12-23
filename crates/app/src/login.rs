@@ -1,10 +1,10 @@
 //! ログインの印と、サーバーへのつなぎ方。画面は `gate.rs`、同期は `cloud.rs` にある。
 
-use std::{rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use async_channel::Receiver;
 use fuminel_crypto::{Account, Signer};
-use fuminel_protocol::{ToClient, ToServer, VERSION, decode, split};
+use fuminel_protocol::{Gatherer, ToClient, ToServer, VERSION, split};
 use fuminel_sync::{
     Identity,
     login::{self, Config, LoginError, Request, Session},
@@ -70,11 +70,14 @@ impl Kept {
 /// サーバーの設定。クラウドを使わないサーバーなら `None`。
 pub(crate) async fn config(cx: &AsyncApp) -> Result<Option<Config>, String> {
     let host = cx.update(|cx| host::get(cx));
+    let executor = cx.background_executor().clone();
     let read = |text: &str| serde_json::from_str(text).map_err(|error| error.to_string());
     let asking = {
         let host = host.clone();
         async move {
-            let (status, body) = host.fetch("/config.json", &[], None).await?;
+            let asking = host.fetch("/config.json", &[], None);
+            let answer = asking.with_timeout(PATIENCE, &executor).await;
+            let (status, body) = answer.map_err(|_| "サーバーの返事がありません")??;
             if status != 200 {
                 return Err(format!("サーバーの返事が {status} です"));
             }
@@ -115,13 +118,14 @@ pub(crate) async fn ask(request: Request, cx: &AsyncApp) -> Result<(), LoginErro
     login::check(status, &body)
 }
 
-/// 切れそうなら、新しい印をもらう。
+/// あと `spare` 秒のうちに切れるなら、新しい印をもらう。
 pub(crate) async fn fresh(
     config: &Config,
     session: &Session,
+    spare: u64,
     cx: &AsyncApp,
 ) -> Result<Session, LoginError> {
-    let lasts = |session: &Session| session.expires > now() + 60;
+    let lasts = |session: &Session| session.expires > now() + spare;
     if lasts(session) {
         return Ok(session.clone());
     }
@@ -141,6 +145,19 @@ pub(crate) async fn fresh(
         }
         result => result,
     }
+}
+
+/// ログインの印を取り消す。切れていれば、取り直してから頼む。取り直した印は、端末に残さない。
+pub(crate) async fn end(
+    config: &Config,
+    mut session: Session,
+    cx: &AsyncApp,
+) -> Result<(), LoginError> {
+    if session.expires <= now() {
+        let (status, body) = send(config.refresh(&session), cx).await?;
+        session = login::read(status, &body, now())?;
+    }
+    ask(config.sign_out(&session), cx).await
 }
 
 async fn keep(name: &str, secret: Option<Vec<u8>>, cx: &AsyncApp) -> Result<(), String> {
@@ -201,6 +218,8 @@ impl Sender {
 pub(crate) struct Wire {
     pub sender: Sender,
     heard: Receiver<Vec<u8>>,
+    /// 分けて届いている途中のもの。
+    parts: RefCell<Gatherer>,
 }
 
 impl Wire {
@@ -217,6 +236,7 @@ impl Wire {
         let wire = Self {
             sender: Sender(line.send.into()),
             heard: line.heard,
+            parts: RefCell::default(),
         };
         let Some(ToClient::Challenge(nonce)) = wire.next(PATIENCE, cx).await else {
             return Err(slow());
@@ -242,9 +262,14 @@ impl Wire {
 
     /// 次に届いたもの。切れるか、`patience` の間に何も届かなければ `None`。
     pub async fn next(&self, patience: Duration, cx: &AsyncApp) -> Option<ToClient> {
-        let heard = self.heard.recv();
-        let bytes = heard.with_timeout(patience, cx.background_executor()).await;
-        decode(&bytes.ok()?.ok()?)
+        loop {
+            let heard = self.heard.recv();
+            let bytes = heard.with_timeout(patience, cx.background_executor()).await;
+            let message = self.parts.borrow_mut().gather(&bytes.ok()?.ok()?);
+            if let Some(message) = message.ok()? {
+                return Some(message);
+            }
+        }
     }
 }
 

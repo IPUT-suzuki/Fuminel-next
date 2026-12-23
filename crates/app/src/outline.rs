@@ -334,6 +334,22 @@ impl Outline {
         });
     }
 
+    /// ゴミ箱にある章か話を、完全に消す。章は、中の話ごと消す。元に戻せない。ゴミ箱に無ければ、何もしない。
+    #[expect(dead_code, reason = "ゴミ箱の画面を作るときに使う")]
+    pub fn erase(&mut self, id: Id, cx: &mut Context<Self>) {
+        self.change(cx, |document, cx| {
+            document.change(cx, |replica| replica.erase(id))
+        });
+    }
+
+    /// ぶつかった段落で選ばなかった文を、完全に消す。元に戻せない。番号は [`fuminel_core::State::scraps`] のもの。
+    #[expect(dead_code, reason = "ゴミ箱の画面を作るときに使う")]
+    pub fn drop_scrap(&mut self, scrap: (Id, u64), cx: &mut Context<Self>) {
+        self.change(cx, |document, cx| {
+            document.change(cx, |replica| replica.drop_scrap(scrap))
+        });
+    }
+
     /// ゴミ箱から元の場所に戻す。話の章もゴミ箱にあれば、章も戻す。
     fn restore(&mut self, id: Id, cx: &mut Context<Self>) {
         let has = |chapter: &&Chapter| chapter.episodes.iter().any(|e| e.entry.id == id);

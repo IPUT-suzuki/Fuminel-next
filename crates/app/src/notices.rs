@@ -12,7 +12,7 @@ use gpui::{
 
 use crate::{
     cloud::{self, Act, Cloud, Halt, Stage},
-    conflict,
+    conflict, document,
     outline::Outline,
     recovery::{actions, message, note},
     root::Root,
@@ -152,6 +152,15 @@ impl Notices {
                 AlertTone::Warning,
                 "Fuminel が新しくなりました",
                 "書いたものは、この端末に残っています。画面を読み直すと、同期が戻ります。",
+                None,
+                cx,
+            )),
+            Some(Halt::Unknown) => alerts.extend(self.alert(
+                "unknown",
+                AlertTone::Warning,
+                "クラウドに、この端末の登録がありません",
+                "書いたものと鍵は、この端末に残っています。しばらくしても戻らなければ、設定の「アカウント」で\
+                 ログアウトし、ログインし直してください。",
                 None,
                 cx,
             )),
@@ -372,6 +381,16 @@ impl Render for Notices {
         }
         if let Some(outline) = self.outline.clone() {
             alerts.extend(self.work_alerts(&outline, cx));
+        }
+        if document::is_failed(cx) {
+            alerts.extend(self.alert(
+                "failed",
+                AlertTone::Danger,
+                "この端末に保存できません",
+                "端末の空きを増やしてください。保存できるまで、この画面を閉じないでください。",
+                None,
+                cx,
+            ));
         }
         self.dismissed.retain(|key| self.current.contains(key));
         let approval = cloud

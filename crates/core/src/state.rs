@@ -34,6 +34,8 @@ pub enum Field {
     Data,
     /// その端末で、その1時間に書いた字数。時間は `年月日時` を並べた10桁の数で表し、番号には端末のものを使う。
     Wrote(u32),
+    /// 完全に消した。ほかの端末から遅れて届いた変更で戻らないように、これだけを残す。
+    Erased,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +101,11 @@ fn scrap(scraps: &mut BTreeMap<(Id, u64), Scrap>, id: Id, of: Id, version: Versi
     let Some(text) = version.text.filter(|text| !text.is_empty()) else {
         return;
     };
+    // 同じ段落の同じ文を何度捨てても、1つだけ残す。
+    let mut same = scraps.range((id, 0)..=(id, u64::MAX));
+    if same.any(|(_, scrap)| scrap.of == of && scrap.text == text) {
+        return;
+    }
     let scrap = scraps.entry((id, version.seq));
     // 同じまとまりの中で2度捨てたら、どちらも残す。
     scrap
@@ -146,6 +153,21 @@ impl State {
             Value::Place(parent, order) => Some((parent, order)),
             _ => None,
         }
+    }
+
+    /// 完全に消したもの。
+    pub fn erased(&self, id: Id) -> bool {
+        self.flag(id, Field::Erased)
+    }
+
+    /// 自分か、入っている章が、ゴミ箱にある。
+    pub fn trashed(&self, id: Id) -> bool {
+        let trashed = |id| self.text(id, Field::Trashed).is_some();
+        let chapter = match self.place(id) {
+            Some((Parent::Node(chapter), _)) => trashed(*chapter),
+            _ => false,
+        };
+        chapter || trashed(id)
     }
 
     /// 項目を1つでも持つもの。
@@ -225,7 +247,16 @@ impl State {
         // 同じまとまりの中で先に書いた版を指していれば、その番号に直す。
         let at = |base: u64| if base == Batch::SELF { seq } else { base };
         match op {
+            Op::Set(id, Field::Erased, _) => self.erase(*id),
+            Op::Set(id, ..) if self.erased(*id) => {}
+            Op::Write { of, .. } if self.erased(*of) => {}
+            Op::Drop { id, digest } => self.scraps.retain(|(paragraph, _), scrap| {
+                paragraph != id || crate::replica::hash(scrap.text.as_bytes()) != *digest
+            }),
             Op::Set(id, field, Some(value)) => {
+                if let Value::Place(Parent::Node(chapter), _) = value {
+                    self.revive(*chapter);
+                }
                 self.fields.insert((*id, *field), value.clone());
             }
             Op::Set(id, field, None) => {
@@ -242,6 +273,30 @@ impl State {
                 let seen: Vec<_> = seen.iter().map(|seen| at(*seen)).collect();
                 self.choose(*id, at(*keep), &seen);
             }
+        }
+    }
+
+    /// 完全に消す。中身の順番によらず同じ結果になるように、消してよいかは当てるときに決める。
+    ///
+    /// ほかの端末がゴミ箱から戻していたり、ほかの端末が足した話が章に残っていたりすれば、消さない。
+    fn erase(&mut self, id: Id) {
+        let holds = |state: &Self, child| matches!(state.place(child), Some((Parent::Node(chapter), _)) if *chapter == id);
+        if !self.trashed(id) || self.ids().any(|child| holds(self, child)) {
+            return;
+        }
+        self.fields.retain(|(each, _), _| *each != id);
+        for (_, paragraph) in self.lines.remove(&id).into_iter().flatten() {
+            self.paragraphs.remove(&paragraph);
+        }
+        self.scraps.retain(|_, scrap| scrap.of != id);
+        self.fields.insert((id, Field::Erased), Value::Flag(true));
+    }
+
+    /// 消した章に、ほかの端末が話を入れていた。話が見えなくならないように、章を戻す。
+    fn revive(&mut self, chapter: Id) {
+        if self.fields.remove(&(chapter, Field::Erased)).is_some() {
+            let place = Value::Place(Parent::Root, Order::default());
+            self.fields.insert((chapter, Field::Place), place);
         }
     }
 

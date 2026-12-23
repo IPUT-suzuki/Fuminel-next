@@ -8,6 +8,7 @@ use gpui::{App, Entity, Subscription};
 
 use crate::document::Document;
 
+#[derive(Clone)]
 pub(crate) struct WorkItems {
     pub document: Entity<Document>,
     /// プラグインの id。
@@ -62,6 +63,12 @@ impl Items for WorkItems {
         });
     }
 
+    fn erase(&self, id: Id, cx: &mut App) {
+        self.document.update(cx, |document, cx| {
+            document.change(cx, |replica| replica.erase(id))
+        });
+    }
+
     fn raise(&self, id: Id, cx: &mut App) {
         let last = self.ids(cx).last().copied();
         if last.is_some_and(|last| last != id) {
@@ -82,7 +89,26 @@ impl Items for WorkItems {
     }
 
     fn watch(&self, changed: Rc<dyn Fn(&mut App)>, cx: &mut App) -> Subscription {
-        cx.observe(&self.document, move |_, cx| changed(cx))
+        // 本文だけが変わったときは、知らせない。
+        let look = |items: &Self, cx: &App| -> Vec<_> {
+            let document = items.document.read(cx);
+            let (replica, state) = (document.replica(), document.state());
+            let look = |id| {
+                let data = state.text(id, Field::Data).cloned();
+                let trashed = state.text(id, Field::Trashed).is_some();
+                (id, replica.text_revision(id), data, trashed)
+            };
+            items.ids(cx).into_iter().map(look).collect()
+        };
+        let items = self.clone();
+        let mut seen = look(self, cx);
+        cx.observe(&self.document, move |_, cx| {
+            let now = look(&items, cx);
+            if now != seen {
+                seen = now;
+                changed(cx);
+            }
+        })
     }
 }
 

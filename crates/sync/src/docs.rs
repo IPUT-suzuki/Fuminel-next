@@ -6,8 +6,10 @@ use std::{
 };
 
 use fuminel_core::{Batch, Part, Replica};
-use fuminel_crypto::{DocKey, Master};
-use fuminel_protocol::{Doc, Opened, Sealed, Tag, ToClient, ToServer, decode, encode};
+use fuminel_crypto::{DocKey, Master, sha256};
+use fuminel_protocol::{
+    Doc, LARGEST, Mark, Opened, Sealed, Tag, ToClient, ToServer, decode, encode,
+};
 
 /// 変更がこれより多くたまったら、クラウドの部分を替える。
 const LOG_LIMIT: u64 = 256 << 10;
@@ -19,12 +21,15 @@ pub enum Trouble {
     Sealed,
     /// 新しい Fuminel が書いたもので、読めない。
     Newer,
+    /// クラウドから完全に消されている。
+    Erased,
 }
 
 impl fmt::Display for Trouble {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
             Self::Sealed => "クラウドの中身を開けませんでした",
+            Self::Erased => "この作品は、クラウドから完全に消されています",
             Self::Newer => "新しい Fuminel で書かれています。画面を読み直してください",
         })
     }
@@ -73,6 +78,12 @@ impl Manifest {
     }
 }
 
+/// 封をしたまとまりの照合値。サーバーも、同じ計算をする。
+fn mark(sealed: &[u8]) -> Mark {
+    let digest = sha256(sealed);
+    std::array::from_fn(|at| digest[at])
+}
+
 /// 1つの文書の、クラウドとのつながり。
 struct Link {
     key: DocKey,
@@ -82,11 +93,13 @@ struct Link {
     /// 続きを受け取り終えて、送れる。
     live: bool,
     others: bool,
-    /// 送って、返事を待っている大きさ。
-    pushing: Option<u64>,
+    /// 送って、返事を待っているまとまりと、その大きさと照合値。
+    pushing: Option<(Batch, u64, Mark)>,
     compacting: bool,
     /// 容量がいっぱいで、残せなかった。
     full: bool,
+    /// 部分ごと替えても残せなかったときの、中身の大きさ。これより小さくなるまで、もう試さない。
+    tried: Option<usize>,
     log_size: u64,
     manifest: Manifest,
     trouble: Option<Trouble>,
@@ -109,6 +122,7 @@ impl Docs {
             pushing: None,
             compacting: false,
             full: false,
+            tried: None,
             log_size: 0,
             manifest: Manifest::default(),
             trouble: None,
@@ -129,20 +143,18 @@ impl Docs {
     /// 続きを受け取り終えて、送るものも残っていない。
     pub fn is_settled(&self, doc: Doc, replica: &Replica) -> bool {
         let link = self.0.get(&doc);
-        link.is_some_and(|link| link.live && link.pushing.is_none() && !link.compacting)
-            && !replica.is_pending()
+        link.is_some_and(|link| link.live && !link.waits()) && !replica.is_pending()
     }
 
     /// 送って、返事を待っている。
     pub fn is_pushing(&self, doc: Doc) -> bool {
-        let link = self.0.get(&doc);
-        link.is_some_and(|link| link.pushing.is_some())
+        self.0.get(&doc).is_some_and(Link::waits)
     }
 
     /// いま送れる。
     pub fn can_push(&self, doc: Doc) -> bool {
         let link = self.0.get(&doc);
-        link.is_some_and(|link| link.live && link.pushing.is_none() && !link.full)
+        link.is_some_and(|link| link.live && !link.waits())
     }
 
     /// 同じ文書を、ほかの端末も開いている。
@@ -160,25 +172,35 @@ impl Docs {
 
     /// 容量に空きができた。残せなかったものを、もう一度送れるようにする。
     pub fn make_room(&mut self) {
-        self.0.values_mut().for_each(|link| link.full = false);
+        for link in self.0.values_mut() {
+            (link.full, link.tried) = (false, None);
+        }
     }
 
     /// 書いた変更をまとめて送る。前に送ったものの返事を待っている間は、送らずにためる。
+    ///
+    /// 容量がいっぱいなら、変更を当てた部分と替えてもらう。
     pub fn push(&mut self, doc: Doc, me: u64, replica: &mut Replica) -> Option<ToServer> {
         if !self.can_push(doc) {
             return None;
         }
         let link = self.0.get_mut(&doc)?;
+        if link.full {
+            return link.fold(doc, me, replica);
+        }
         let (count, batch) = replica.outgoing()?;
         let bytes = link.key.seal_batch(me, count, &batch.to_bytes());
-        link.pushing = Some(bytes.len() as u64);
+        link.pushing = Some((batch.clone(), bytes.len() as u64, mark(&bytes)));
         Some(ToServer::Push { doc, count, bytes })
     }
 
-    /// 変更がたまっていたら、クラウドの部分を替える。
+    /// 変更がたまっているか、完全に消したものがあれば、クラウドの部分を替える。
     pub fn compact(&mut self, doc: Doc, replica: &Replica) -> Option<ToServer> {
         let link = self.0.get_mut(&doc)?;
-        if !link.live || link.compacting || link.log_size <= LOG_LIMIT {
+        if !link.live || link.full || link.waits() {
+            return None;
+        }
+        if link.log_size <= LOG_LIMIT && !replica.has_erased() {
             return None;
         }
         let (base, seq) = (replica.base(), replica.seq());
@@ -186,11 +208,7 @@ impl Docs {
             return None;
         }
         link.compacting = true;
-        let parts = replica.snapshot().into_iter().map(|(name, bytes)| {
-            let sealed = bytes.map(|bytes| link.key.seal_part(&name, seq, &bytes));
-            (link.key.tag(&name), sealed)
-        });
-        let parts: Vec<_> = parts.collect();
+        let parts = link.seal(replica, seq);
         Some(ToServer::Compact {
             doc,
             base,
@@ -225,14 +243,26 @@ impl Docs {
             ToClient::Batch { .. } if !link.live => return None,
             ToClient::Batch { sealed, .. } => link.batch(&sealed, replica),
             ToClient::Kept { seq, .. } => {
-                link.log_size += link.pushing.take().unwrap_or(0);
-                match seq <= replica.seq() {
+                let pushed = link.pushing.take();
+                link.log_size += pushed.as_ref().map_or(0, |(_, size, _)| *size);
+                if seq <= replica.seq() {
                     // 同じ端末のほかの画面が、先に受け取っていた。
-                    true => Ok(()),
-                    false => replica.acknowledge(seq).map_err(|_| Problem::Gap),
+                    Ok(())
+                } else if let Some((batch, _, mark)) = pushed
+                    && replica.sent() == Some(&batch)
+                {
+                    (link.full, link.tried) = (false, None);
+                    let kept = replica.acknowledge(seq).map_err(|_| Problem::Gap);
+                    kept.map(|()| replica.set_trace(mark))
+                } else {
+                    // 返事を待つ間にほかの画面に合わせ、送ったものとは別のまとまりに替わっている。
+                    Err(Problem::Gap)
                 }
             }
             ToClient::Stale { .. } => Err(Problem::Gap),
+            ToClient::Erased { .. } => Err(Trouble::Erased.into()),
+            // 開き直す前に送ったものへの返事。
+            ToClient::Full { .. } if !link.live => return None,
             ToClient::Full { .. } => {
                 link.full = true;
                 link.pushing = None;
@@ -278,9 +308,67 @@ impl From<Trouble> for Problem {
 }
 
 impl Link {
+    /// 返事を待っている。返事がどれへのものか分かるように、送るのは1つずつにする。
+    fn waits(&self) -> bool {
+        self.pushing.is_some() || self.compacting
+    }
+
+    /// 替える部分に、封をする。
+    fn seal(&self, replica: &Replica, seq: u64) -> Vec<(Tag, Option<Vec<u8>>)> {
+        let seal = |(name, bytes): Part| {
+            let sealed = bytes.map(|bytes| self.key.seal_part(&name, seq, &bytes));
+            (self.key.tag(&name), sealed)
+        };
+        replica.snapshot().into_iter().map(seal).collect()
+    }
+
+    /// 送るまとまりと、それを当てた部分を一緒に送る。前に断られたときより小さくなっていなければ、送らない。
+    fn fold(&mut self, doc: Doc, me: u64, replica: &mut Replica) -> Option<ToServer> {
+        let base = replica.base();
+        if self.manifest.base != base {
+            return None;
+        }
+        let (count, batch) = replica.outgoing()?;
+        let batch = batch.clone();
+        let seq = replica.seq() + 1;
+        let mut after = replica.clone();
+        after.acknowledge(seq).ok()?;
+        let size = after.size();
+        if self.tried.is_some_and(|tried| size >= tried) {
+            return None;
+        }
+        self.tried = Some(size);
+        let parts = self.seal(&after, seq);
+        let bytes = self.key.seal_batch(me, count, &batch.to_bytes());
+        let large = parts.iter().filter_map(|(_, bytes)| bytes.as_ref());
+        if large.map(Vec::len).sum::<usize>() + bytes.len() > LARGEST / 2 {
+            return None;
+        }
+        self.pushing = Some((batch, bytes.len() as u64, mark(&bytes)));
+        self.compacting = true;
+        Some(ToServer::Fold {
+            doc,
+            count,
+            bytes,
+            base,
+            seq,
+            manifest: self.manifest.seal_with(&self.key, seq, &parts),
+            parts,
+        })
+    }
+
     fn opened(&mut self, opened: Opened, replica: &mut Replica) -> Result<(), Problem> {
         // クラウドが前の状態に戻っていたら、端末にあるものをすべて送り直す。
         if opened.head < self.asked {
+            replica.restart();
+            return Err(Problem::Gap);
+        }
+        // 番号がそろっていても、中身が違えば、戻ったあとでほかの端末が書いている。
+        let known = replica.trace(self.asked);
+        if opened.base <= self.asked
+            && known.is_some()
+            && opened.mark.is_some_and(|mark| known != Some(mark))
+        {
             replica.restart();
             return Err(Problem::Gap);
         }
@@ -291,12 +379,15 @@ impl Link {
             }
             let parts = self.parts(opened.parts, replica)?;
             // 前の状態に戻ったあとで、ほかの端末が書き進めている。
-            if replica.is_forked(&parts) {
+            if replica.is_forked(&parts).map_err(|_| Trouble::Newer)? {
                 replica.restart();
                 return Err(Problem::Gap);
             }
             let adopted = replica.adopt(opened.base, parts);
             adopted.map_err(|_| Trouble::Newer)?;
+            if let Some(mark) = opened.mark {
+                replica.set_trace(mark);
+            }
         }
         for sealed in &opened.log {
             match self.batch(sealed, replica) {
@@ -330,7 +421,9 @@ impl Link {
             return Ok(());
         }
         let received = replica.receive(&batch, *device, *count, *seq);
-        received.map_err(|_| Problem::Gap)
+        received.map_err(|_| Problem::Gap)?;
+        replica.set_trace(mark(bytes));
+        Ok(())
     }
 
     /// 部分の封を開ける。消えた部分は、手元にある名前から探す。
@@ -460,6 +553,31 @@ mod tests {
         let mut reader = Device::new(1, &master);
         reader.hear(unknown, &master);
         assert_eq!(reader.docs.trouble(DOC), Some(Trouble::Sealed));
+    }
+
+    #[test]
+    fn a_restored_cloud_is_noticed_even_when_the_numbers_agree() {
+        let master = Master::new();
+        let mut device = Device::new(1, &master);
+        device.hear(Opened::default(), &master);
+        device.replica.add(EPISODE, Parent::Root);
+        device.write("空", 1, &master);
+        let known = device.replica.trace(1);
+        assert!(known.is_some());
+
+        let mut opened = Opened {
+            head: 1,
+            mark: known,
+            ..Opened::default()
+        };
+        device.docs.open(DOC, &master, &device.replica);
+        assert_eq!(device.hear(opened.clone(), &master), None);
+        opened.mark = Some([0; 8]);
+        device.docs.open(DOC, &master, &device.replica);
+        let again = device.hear(opened, &master);
+        assert_eq!(again, Some(ToServer::Open { doc: DOC, seq: 0 }));
+        assert_eq!(device.replica.text(EPISODE), "空");
+        assert!(device.replica.is_pending());
     }
 
     #[test]

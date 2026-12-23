@@ -471,6 +471,64 @@ fn a_cloud_that_went_back_is_filled_again() {
     }
 }
 
+/// 選んでいない版、ロックした本文、ゴミ箱を、いまの見え方のまま送り直す。何度直しても増えない。
+#[test]
+fn a_restart_keeps_every_version_and_what_is_shown() {
+    let look = |replica: &Replica| {
+        let mut versions = versions(replica);
+        versions.iter_mut().for_each(|versions| versions.sort());
+        let versions: Vec<Vec<String>> = versions
+            .iter()
+            .map(|versions| versions.iter().map(|text| text.to_string()).collect())
+            .collect();
+        let mut scraps: Vec<_> = replica.state().scraps().map(|(_, s)| s.clone()).collect();
+        scraps.sort_by(|a, b| a.text.cmp(&b.text));
+        (replica.text(EPISODE), versions, scraps)
+    };
+    for (locked, unlocked_later) in [(false, false), (true, false), (true, true)] {
+        let (mut server, mut a, mut b) = pair("海\n空");
+        type_text(&mut a, "青い海\n空");
+        type_text(&mut b, "赤い海\n空");
+        server.take(&mut a);
+        server.take(&mut b);
+        server.give(&mut a);
+        let (id, keep) = a
+            .split()
+            .map(|(id, p)| (id, p.versions[0].seq))
+            .next()
+            .unwrap();
+        a.choose(id, keep);
+        type_text(&mut a, "青い海\n夜の空");
+        if locked {
+            a.set(EPISODE, Field::Locked, Some(Value::Flag(true)));
+        }
+        server.take(&mut a);
+        type_text(&mut b, "赤い海\n朝の空\n川");
+        server.take(&mut b);
+        server.give(&mut a);
+        if unlocked_later {
+            a.set(EPISODE, Field::Locked, None);
+        }
+        for replica in [&mut a, &mut b] {
+            let (before, is_locked) = (look(replica), replica.state().locked(EPISODE));
+            for _ in 0..3 {
+                replica.restart();
+                let mut server = Server::default();
+                while replica.is_pending() {
+                    server.take(replica);
+                }
+                let after = look(replica);
+                // ロックを外したあとの「段落が無い」という版は、選ぶ前でも文のほうが見える。
+                if is_locked || !locked {
+                    assert_eq!(after.0, before.0);
+                }
+                assert_eq!((after.1, after.2), (before.1.clone(), before.2.clone()));
+                assert_eq!(replica.state().locked(EPISODE), is_locked);
+            }
+        }
+    }
+}
+
 // --- 同じ端末の、いくつもの画面 ---
 
 /// 端末に残したものと、最後に残した回数。画面は、続きのときだけ残せる。
@@ -575,6 +633,87 @@ fn the_same_paragraph_in_two_tabs_is_not_lost() {
     assert_eq!(b.replica.text(EPISODE), "海\n青空");
 }
 
+/// 変換の途中の画面は、ほかの画面が書いた文をまだ見せていない。
+#[test]
+fn a_composing_tab_does_not_write_over_the_other_tab() {
+    for sent in [false, true] {
+        let (mut disk, mut a, mut b) = tabs("海");
+        let mut server = Server::default();
+        server.take(&mut a.replica);
+        disk.tell(&mut a, &mut b);
+        let mut composing = Mirror::new(EPISODE, &b.replica);
+        type_text(&mut a.replica, "青い海");
+        if sent {
+            server.take(&mut a.replica);
+        }
+        disk.tell(&mut a, &mut b);
+        composing.write("赤い海", &mut b.replica);
+        composing.write("赤い海だ", &mut b.replica);
+        disk.tell(&mut b, &mut a);
+        for tab in [&a, &b, &disk.open()] {
+            assert_eq!(versions(&tab.replica), [["青い海", "赤い海だ"]]);
+        }
+    }
+}
+
+/// つながっていない間に、3つの画面が同じ段落を書いても、どれも選べる。
+#[test]
+fn tabs_that_wrote_the_same_paragraph_offline_keep_every_version() {
+    let (mut disk, mut a, mut b) = tabs("海");
+    let mut c = disk.open();
+    let mut server = Server::default();
+    server.take(&mut a.replica);
+    disk.tell(&mut a, &mut b);
+    disk.reload(&mut c);
+    for (tab, text) in [(&mut a, "青い海"), (&mut b, "赤い海"), (&mut c, "黒い海")] {
+        type_text(&mut tab.replica, text);
+        disk.save(tab);
+    }
+    let mut tab = disk.open();
+    let all = ["青い海", "赤い海", "黒い海"];
+    assert_eq!(versions(&tab.replica), [all]);
+    let mut other = Replica::new(2);
+    while tab.replica.is_pending() {
+        assert_eq!(versions(&tab.replica), [all]);
+        server.take(&mut tab.replica);
+        disk.save(&mut tab);
+        tab = disk.open();
+    }
+    server.give(&mut other);
+    assert_eq!(versions(&other), [all]);
+    assert_eq!(other.state(), tab.replica.state());
+}
+
+/// 残し終える前に閉じた画面の変更を、控えから戻す。
+#[test]
+fn a_draft_brings_back_what_was_not_saved() {
+    let (mut disk, mut a, _) = tabs("海");
+    type_text(&mut a.replica, "海と空");
+    let (parts, count) = a.replica.take_dirty();
+    type_text(&mut a.replica, "海と空\n山");
+    let draft = a.replica.draft().unwrap();
+    // 1つも残らなかったとき。
+    let mut b = disk.open();
+    b.replica.restore(&draft, 0).unwrap();
+    assert_eq!(b.replica.text(EPISODE), "海と空\n山");
+    // 2つの画面が同じ控えを戻しても、増えない。
+    let mut c = disk.open();
+    c.replica.restore(&draft, 0).unwrap();
+    disk.save(&mut b);
+    disk.save(&mut c);
+    assert_eq!(versions(&disk.open().replica), [["海と空"], ["山"]]);
+    // 残っていたものは飛ばす。そのあとでほかの画面が書き替えていても、古い文は戻らない。
+    let (mut disk, mut d, _) = tabs("海");
+    for (name, bytes) in parts {
+        disk.parts.extend(bytes.map(|bytes| (name, bytes)));
+    }
+    disk.reload(&mut d);
+    type_text(&mut d.replica, "川");
+    d.replica.restore(&draft, count).unwrap();
+    disk.save(&mut d);
+    assert_eq!(disk.open().replica.text(EPISODE), "川\n山");
+}
+
 #[test]
 fn tabs_and_devices_come_to_the_same_text() {
     for seed in 1..=300u64 {
@@ -640,7 +779,7 @@ fn tabs_and_devices_come_to_the_same_text() {
         let [a, b] = &mut tabs;
         disk.tell(a, b);
         disk.tell(b, a);
-        for _ in 0..4 {
+        for _ in 0..40 {
             server.give(&mut a.replica);
             a.replica.outgoing();
             disk.tell(a, b);
@@ -657,4 +796,192 @@ fn tabs_and_devices_come_to_the_same_text() {
             assert!(text.contains(&line), "種 {seed}：{line} が無い");
         }
     }
+}
+
+fn trash(replica: &mut Replica, id: Id) {
+    replica.set(id, Field::Trashed, Some(Value::Text("名前".into())));
+}
+
+/// `text` が、まとまりか部分のどこかに読める形で残っているか。
+fn is_left(replica: &Replica, text: &str) -> bool {
+    let names = replica.part_names().into_iter();
+    let local = ["sent", "closed", "open"].map(String::from);
+    let mut parts = names.chain(local).filter_map(|name| replica.part(&name));
+    parts.any(|part| {
+        let mut windows = part.windows(text.len());
+        windows.any(|at| at == text.as_bytes())
+    })
+}
+
+#[test]
+fn only_what_is_in_the_trash_is_erased() {
+    const CHAPTER: Id = 1;
+    let (mut server, mut a, mut b) = pair("消す文");
+    a.add(CHAPTER, Parent::Root);
+    a.add(11, Parent::Node(CHAPTER));
+    a.edit(11, &[], "章の話");
+    assert!(!a.erase(EPISODE));
+    trash(&mut a, EPISODE);
+    trash(&mut a, CHAPTER);
+    server.take(&mut a);
+    server.take(&mut b);
+
+    assert!(a.erase(EPISODE) && a.erase(CHAPTER));
+    // 離れていた端末が、消したものに書いていた。
+    type_text(&mut b, "あとから書いた文");
+    for replica in [&mut a, &mut b] {
+        server.take(replica);
+    }
+    server.take(&mut a);
+    for replica in [&mut a, &mut b] {
+        assert_eq!(replica.state().children().len(), 0);
+        assert!(
+            [EPISODE, CHAPTER, 11]
+                .iter()
+                .all(|id| replica.state().erased(*id))
+        );
+        for text in ["消す文", "章の話", "あとから書いた文", "名前"] {
+            assert!(!is_left(replica, text), "{text}");
+        }
+        assert!(replica.has_erased());
+    }
+    server.compact(&mut a);
+    assert!(!a.has_erased());
+    assert!(server.parts.values().all(|(_, part)| {
+        let part = part.as_deref().unwrap_or_default();
+        !part.windows(9).any(|at| at == "消す文".as_bytes())
+    }));
+    // 控えから戻ったクラウドにも、消したことを伝える。
+    b.restart();
+    assert!(
+        [EPISODE, CHAPTER, 11]
+            .iter()
+            .all(|id| b.state().erased(*id))
+    );
+}
+
+#[test]
+fn a_dropped_scrap_does_not_come_back() {
+    let (mut server, mut a, mut b) = pair("海");
+    type_text(&mut a, "空");
+    type_text(&mut b, "山");
+    server.take(&mut a);
+    server.take(&mut b);
+    let (id, keep) = b
+        .split()
+        .map(|(id, p)| (id, p.versions[0].seq))
+        .next()
+        .unwrap();
+    b.choose(id, keep);
+    let scrap = b.state().scraps().next().unwrap().0;
+    b.drop_scrap(scrap);
+    assert_eq!(b.state().scraps().count(), 0);
+    server.take(&mut b);
+    server.take(&mut a);
+    assert_eq!((a.state().scraps().count(), a.state()), (0, b.state()));
+    assert!(!is_left(&a, "山") && !is_left(&b, "山"));
+}
+
+#[test]
+fn a_refused_batch_goes_out_with_what_was_erased_later() {
+    let (mut server, mut a, mut b) = pair("海");
+    trash(&mut a, EPISODE);
+    server.take(&mut a);
+    a.add(20, Parent::Root);
+    a.edit(20, &[], "大きい文");
+    trash(&mut a, 20);
+    // 容量のために断られた。
+    a.outgoing();
+    assert!(a.erase(20) && a.erase(EPISODE));
+    a.unsend();
+    let (_, batch) = a.outgoing().unwrap();
+    assert!(!batch.ops.iter().any(|op| matches!(op, Op::Write { .. })));
+    server.take(&mut a);
+    server.take(&mut b);
+    assert!(!a.is_pending() && a.state() == b.state());
+    assert!(b.state().erased(20) && b.state().erased(EPISODE));
+}
+
+/// 章と話を、3台がでたらめに足し、移し、捨て、戻し、消しても、終わりには同じ中身になる。
+#[test]
+fn erasing_in_any_order_ends_in_the_same_state() {
+    const CHAPTERS: std::ops::Range<Id> = 1..4;
+    let mut erased = 0;
+    for seed in 0..1500_u64 {
+        let mut state = seed;
+        let mut random = move |below: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % below
+        };
+        let mut server = Server::default();
+        let mut replicas: Vec<Replica> = (1..=3).map(|me| Replica::new(me + 100)).collect();
+        CHAPTERS.for_each(|id| replicas[0].add(id, Parent::Root));
+        for step in 0..100 {
+            let replica = &mut replicas[random(3)];
+            let ids: Vec<Id> = CHAPTERS.chain(10..18).collect();
+            let id = ids[random(ids.len())];
+            let place = |chapter: usize| Parent::Node(chapter as Id + CHAPTERS.start);
+            let is_episode = !CHAPTERS.contains(&id);
+            let lives = replica.state().place(id).is_some();
+            match random(13) {
+                0 | 1 if is_episode && !lives => {
+                    replica.add(id, place(random(3)));
+                }
+                2 if is_episode && lives => {
+                    let order = Order::between(None, None);
+                    let place = Value::Place(place(random(3)), order);
+                    replica.set(id, Field::Place, Some(place));
+                }
+                3 | 4 if is_episode && lives => {
+                    let shown = replica.lines(id);
+                    replica.edit(id, &shown, &format!("{step}\n{seed}"));
+                }
+                5 | 6 if lives => trash(replica, id),
+                7 if lives => replica.set(id, Field::Trashed, None),
+                8 => drop(replica.erase(id)),
+                9 => {
+                    let (parts, count) = replica.take_dirty();
+                    replica.saved(count);
+                    replica.mark_dirty(parts.into_iter().map(|(name, _)| name));
+                    let names = replica.part_names().into_iter();
+                    let local = ["meta", "cloud", "sent", "closed", "open"].map(String::from);
+                    let names = names.chain(local);
+                    let parts = names.filter_map(|name| Some((name.clone(), replica.part(&name)?)));
+                    let again = Replica::load(replica.me, parts.collect::<Vec<_>>()).unwrap();
+                    assert_eq!(again.state(), replica.state(), "種 {seed}");
+                }
+                10 => server.compact(replica),
+                11 => drop(server.give_one(replica)),
+                _ => server.push(replica),
+            }
+        }
+        for _ in 0..3 {
+            replicas.iter_mut().for_each(|replica| server.take(replica));
+        }
+        replicas.iter_mut().for_each(|replica| server.give(replica));
+        replicas.push(Replica::new(104));
+        server.give(&mut replicas[3]);
+        for replica in &replicas {
+            let state = replica.state();
+            assert_eq!(state, replicas[0].state(), "種 {seed}");
+            assert_eq!(replica.confirmed, replica.view, "種 {seed}");
+            for (id, paragraph) in &state.paragraphs {
+                assert!(!state.erased(paragraph.of), "種 {seed} 段落 {id}");
+            }
+            erased += CHAPTERS
+                .chain(10..18)
+                .filter(|id| state.erased(*id))
+                .count();
+            // どの話も、章の中に見える。
+            for parent in state.children().into_keys() {
+                let Parent::Node(chapter) = parent else {
+                    continue;
+                };
+                assert!(state.place(chapter).is_some(), "種 {seed} 章 {chapter}");
+            }
+        }
+    }
+    assert!(erased > 1000, "{erased}");
 }

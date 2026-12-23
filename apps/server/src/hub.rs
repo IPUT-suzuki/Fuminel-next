@@ -12,19 +12,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+use axum::body::Bytes;
 use fuminel_crypto::{
     Account, PUBLIC_SIZE,
     pairing::{Request, Route},
     sha256, verify,
 };
 use fuminel_protocol::{
-    Doc, LABEL_LENGTH, NewDevice, PAIRING_SECONDS, Refusal, SIGN_RECOVER, Sealed, ToClient,
-    ToServer, encode, signed,
+    Doc, LABEL_LENGTH, LIBRARY, NewDevice, PAIRING_SECONDS, Refusal, SIGN_RECOVER, Sealed, Tag,
+    ToClient, ToServer, encode, signed,
 };
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::{
-    login::Login,
+    login::{Login, Session},
     store::{Kept, Store},
 };
 
@@ -32,54 +33,77 @@ use crate::{
 const LINKS: usize = 30;
 /// そのうち、まだ承認されていない端末の数。別に数え、ログインだけを持つ人が正規の端末を締め出せないようにする。
 const STRANGERS: usize = 5;
-/// 1つのアカウントに、同時に送りかけてよい文書の大きさ（KiB）。受け取らない端末に、メモリを使わせない。
-const SENDING: u32 = 128 << 10;
-/// 承認を頼める数と、数える長さ。
+/// 1つのアカウントと、全体で、送りかけか受け取りかけにしてよい大きさ（KiB）。受け取らない端末や、
+/// 送り終えない端末に、メモリを使わせない。
+const SPACE: usize = 128 << 10;
+const WHOLE_SPACE: usize = 512 << 10;
+/// これより小さいものは、大きさの枠を使わない。ためられる数は [`WAITING`] で限る。
+const TINY: usize = 1 << 10;
+/// 1つの接続に、ためておける数。
+const WAITING: usize = 256;
+/// 1回のログインと、1つのアカウントで承認を頼める数と、数える長さ。
 const ASKS: usize = 10;
+const WHOLE_ASKS: usize = 50;
 const ASKS_IN: Duration = Duration::from_secs(600);
 /// 封をしたまとまりは、これより小さくならない。
 const SMALLEST: usize = 512;
 /// 包んだ主鍵の大きさの上限。
 const WRAPPED: usize = 1024;
+/// 部分の目録の大きさの上限。
+const MANIFEST: usize = 4 << 20;
 
 pub struct Hub {
     pub store: Store,
     pub login: Login,
     rooms: Mutex<HashMap<Account, Arc<Mutex<Room>>>>,
     next: AtomicU64,
+    /// 全体で使える、残りの大きさ。
+    space: Arc<Semaphore>,
 }
 
-/// 端末に送るもの。送り終えると、大きさの枠を返す。
+/// 使ってよい大きさの枠。
+#[derive(Clone)]
+pub struct Budget {
+    account: Arc<Semaphore>,
+    whole: Arc<Semaphore>,
+}
+
+/// 使っている枠。手放すと返す。
+pub type Space = [OwnedSemaphorePermit; 2];
+
+impl Budget {
+    /// `size` バイトの枠を取る。もう無ければ `None`。
+    pub fn take(&self, size: usize) -> Option<Space> {
+        // 枠より大きいものも、ほかに何も無ければ通す。
+        let size = size.div_ceil(1 << 10).min(SPACE) as u32;
+        let take = |from: &Arc<Semaphore>| from.clone().try_acquire_many_owned(size).ok();
+        Some([take(&self.account)?, take(&self.whole)?])
+    }
+}
+
+/// 端末に送るもの。いくつもの端末に送るときも、中身は1つを分け合う。
+#[derive(Clone)]
 pub struct Parcel {
-    pub bytes: Vec<u8>,
-    pub space: Option<OwnedSemaphorePermit>,
+    pub bytes: Bytes,
+    /// どの端末にも送り終えると、枠を返す。
+    pub space: Option<Arc<Space>>,
 }
 
 /// 1つのアカウントで、いまつながっている端末。
 struct Room {
     links: Vec<Link>,
     asks: Vec<Ask>,
-    /// 最近、承認を頼まれた時刻。
-    asked: VecDeque<Instant>,
-    /// 送りかけてよい、残りの大きさ。
-    space: Arc<Semaphore>,
-}
-
-impl Default for Room {
-    fn default() -> Self {
-        Self {
-            links: Vec::new(),
-            asks: Vec::new(),
-            asked: VecDeque::new(),
-            space: Arc::new(Semaphore::new(SENDING as usize)),
-        }
-    }
+    /// 最近、承認を頼まれた時刻と、頼んだログイン。
+    asked: VecDeque<(Instant, String)>,
+    budget: Budget,
 }
 
 struct Link {
     id: u64,
     /// 承認済みの端末の番号。まだなら `None`。
     device: Option<u64>,
+    /// ログイン1回ごとの番号。
+    login: String,
     docs: HashSet<Doc>,
     out: mpsc::Sender<Parcel>,
     close: Arc<Notify>,
@@ -91,6 +115,7 @@ struct Ask {
     label: String,
     /// 頼んだ端末と、そのログインの印。
     from: u64,
+    login: Arc<Session>,
     token: String,
     /// 番号で確かめている端末。
     approver: Option<u64>,
@@ -103,6 +128,8 @@ pub struct Seat {
     room: Arc<Mutex<Room>>,
     id: u64,
     pub device: Option<u64>,
+    pub login: Arc<Session>,
+    pub budget: Budget,
     token: String,
     nonce: [u8; 32],
     pub out: mpsc::Receiver<Parcel>,
@@ -124,15 +151,15 @@ impl From<sqlx::Error> for Leave {
 }
 
 impl Link {
+    /// 小さいものを送る。
     fn send(&self, message: &ToClient) {
-        self.send_bytes(encode(message));
+        self.send_parcel(Parcel {
+            bytes: encode(message).into(),
+            space: None,
+        });
     }
 
     /// 受け取るのが遅い端末のために、ため込まない。切れば、つなぎ直したときに続きを受け取れる。
-    fn send_bytes(&self, bytes: Vec<u8>) {
-        self.send_parcel(Parcel { bytes, space: None });
-    }
-
     fn send_parcel(&self, parcel: Parcel) {
         if self.out.try_send(parcel).is_err() {
             self.close.notify_one();
@@ -149,18 +176,45 @@ impl Room {
         self.links.iter().find(|link| link.id == id)
     }
 
+    /// どの端末にも同じものを送る。大きさの枠が無ければ、ため込まずに切る。
+    fn tell<'a>(&self, links: impl Iterator<Item = &'a Link>, message: &ToClient) {
+        let mut links = links.peekable();
+        if links.peek().is_none() {
+            return;
+        }
+        let bytes = Bytes::from(encode(message));
+        let space = (bytes.len() > TINY).then(|| self.budget.take(bytes.len()).map(Arc::new));
+        for link in links {
+            match &space {
+                None => link.send_parcel(Parcel {
+                    bytes: bytes.clone(),
+                    space: None,
+                }),
+                Some(None) => link.close.notify_one(),
+                Some(Some(space)) => link.send_parcel(Parcel {
+                    bytes: bytes.clone(),
+                    space: Some(space.clone()),
+                }),
+            }
+        }
+    }
+
     fn tell_known(&self, message: &ToClient) {
-        let bytes = encode(message);
-        self.known().for_each(|link| link.send_bytes(bytes.clone()));
+        self.tell(self.known(), message);
     }
 
     /// `doc` を開いている、`but` のほかの端末に送る。
     fn tell_others(&self, doc: Doc, but: u64, message: &ToClient) {
-        let bytes = encode(message);
-        self.links
-            .iter()
-            .filter(|link| link.id != but && link.docs.contains(&doc))
-            .for_each(|link| link.send_bytes(bytes.clone()));
+        let others = self.links.iter();
+        let others = others.filter(|link| link.id != but && link.docs.contains(&doc));
+        self.tell(others, message);
+    }
+
+    /// クラウドの部分が替わったことを、替えた端末と、`doc` を開いている端末に伝える。
+    fn tell_compacted(&self, doc: Doc, by: u64, seq: u64, manifest: Vec<u8>) {
+        let here = self.links.iter();
+        let here = here.filter(|link| link.id == by || link.docs.contains(&doc));
+        self.tell(here, &ToClient::Compacted { doc, seq, manifest });
     }
 
     /// 1人だけか、ほかにもいるかが変わったら伝える。
@@ -178,11 +232,11 @@ impl Room {
     }
 
     /// 端末 `which` を外す。`None` なら、すべて外す。切れる前に届いていたものも、もう扱わない。
-    fn remove(&mut self, which: Option<u64>) {
+    fn remove(&mut self, which: Option<u64>, refusal: Refusal) {
         let mut left = Vec::new();
         for link in &mut self.links {
             if which.is_none() || link.device == which {
-                link.send(&ToClient::Refused(Refusal::Removed));
+                link.send(&ToClient::Refused(refusal));
                 link.close.notify_one();
                 link.device = None;
                 left.extend(link.docs.drain());
@@ -190,6 +244,41 @@ impl Room {
         }
         for doc in left {
             self.tell_company(doc, None);
+        }
+    }
+
+    /// いなくなった接続を片付ける。
+    fn leave(&mut self, id: u64) {
+        let Some(at) = self.links.iter().position(|link| link.id == id) else {
+            return;
+        };
+        let link = self.links.swap_remove(at);
+        for doc in link.docs {
+            self.tell_company(doc, None);
+        }
+        // 頼んだ端末も、番号で確かめていた端末も、いなくなったら終わりにする。
+        let gone = |ask: &Ask| ask.from == id || ask.approver == Some(id);
+        while let Some(at) = self.asks.iter().position(gone) {
+            let ask = self.asks.swap_remove(at);
+            self.end_ask(&ask, false);
+            if ask.from != id
+                && let Some(link) = self.link(ask.from)
+            {
+                link.send(&ToClient::Denied);
+            }
+        }
+    }
+
+    /// まだ承認されていない端末の席を1つ空ける。いちばん多く使っているログインの、いちばん古い席にする。
+    /// 新しい人を断ると、ログインだけを持つ人が席を埋めて、持ち主が復元コードで戻るのをふさげる。
+    fn make_seat(&mut self) {
+        let strangers = || self.links.iter().filter(|link| link.device.is_none());
+        let used = |login: &str| strangers().filter(|link| link.login == login).count();
+        let old = strangers().max_by_key(|link| (used(&link.login), std::cmp::Reverse(link.id)));
+        if let Some(link) = old {
+            link.send(&ToClient::Refused(Refusal::TooMany));
+            link.close.notify_one();
+            self.leave(link.id);
         }
     }
 
@@ -211,17 +300,19 @@ impl Hub {
             login,
             rooms: Mutex::default(),
             next: AtomicU64::new(1),
+            space: Arc::new(Semaphore::new(WHOLE_SPACE)),
         }
     }
 
     /// 部屋に入る。`device` は、証明の済んだ端末の番号。初めに伝えることも送る。
     pub async fn enter(
         &self,
-        account: Account,
+        login: Session,
         device: Option<u64>,
         token: String,
         nonce: [u8; 32],
     ) -> Result<Seat, Leave> {
+        let account = login.account;
         let room = {
             let mut rooms = self.rooms.lock().await;
             // だれもいない部屋は片付ける。
@@ -229,21 +320,36 @@ impl Hub {
                 Arc::strong_count(room) > 1
                     || room.try_lock().map_or(true, |room| !room.links.is_empty())
             });
-            rooms.entry(account).or_default().clone()
+            let new = || {
+                Arc::new(Mutex::new(Room {
+                    links: Vec::new(),
+                    asks: Vec::new(),
+                    asked: VecDeque::new(),
+                    budget: Budget {
+                        account: Arc::new(Semaphore::new(SPACE)),
+                        whole: self.space.clone(),
+                    },
+                }))
+            };
+            rooms.entry(account).or_insert_with(new).clone()
         };
-        let (sender, out) = mpsc::channel(256);
+        let (sender, out) = mpsc::channel(WAITING);
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let close = Arc::new(Notify::new());
-        {
+        let budget = {
             let mut inside = room.lock().await;
             let same = |link: &&Link| link.device.is_some() == device.is_some();
-            let most = if device.is_some() { LINKS } else { STRANGERS };
-            if inside.links.iter().filter(same).count() >= most {
+            let count = inside.links.iter().filter(same).count();
+            if device.is_some() && count >= LINKS {
                 return Err(Leave::Refused(Refusal::TooMany));
+            }
+            if device.is_none() && count >= STRANGERS {
+                inside.make_seat();
             }
             let link = Link {
                 id,
                 device,
+                login: login.id.clone(),
                 docs: HashSet::new(),
                 out: sender,
                 close: close.clone(),
@@ -262,7 +368,7 @@ impl Hub {
                     let now = Instant::now();
                     inside.asks.retain(|ask| ask.until > now);
                     let asks = inside.asks.iter().filter(|ask| ask.approver.is_none());
-                    link.send(&ToClient::Welcome {
+                    let welcome = ToClient::Welcome {
                         docs: overview.docs,
                         usage: overview.usage,
                         devices: overview.devices,
@@ -270,12 +376,16 @@ impl Hub {
                             .map(|ask| (ask.request.clone(), ask.label.clone()))
                             .collect(),
                         recovery: sha256(&overview.recovery),
-                    });
+                    };
+                    inside.tell([&link].into_iter(), &welcome);
                 }
             }
             inside.links.push(link);
-        }
+            inside.budget.clone()
+        };
         Ok(Seat {
+            login: Arc::new(login),
+            budget,
             account,
             room,
             id,
@@ -289,25 +399,7 @@ impl Hub {
 
     /// 部屋を出る。
     pub async fn leave(&self, seat: Seat) {
-        let mut room = seat.room.lock().await;
-        let Some(at) = room.links.iter().position(|link| link.id == seat.id) else {
-            return;
-        };
-        let link = room.links.swap_remove(at);
-        for doc in link.docs {
-            room.tell_company(doc, None);
-        }
-        // 頼んだ端末も、番号で確かめていた端末も、いなくなったら終わりにする。
-        let gone = |ask: &Ask| ask.from == seat.id || ask.approver == Some(seat.id);
-        while let Some(at) = room.asks.iter().position(gone) {
-            let ask = room.asks.swap_remove(at);
-            room.end_ask(&ask, false);
-            if ask.from != seat.id
-                && let Some(link) = room.link(ask.from)
-            {
-                link.send(&ToClient::Denied);
-            }
-        }
+        seat.room.lock().await.leave(seat.id);
     }
 
     /// 届いたものを扱う。
@@ -331,15 +423,21 @@ impl Hub {
         };
         match message {
             ToServer::Open { doc, seq } => {
+                // 読む前に枠を取る。部屋にいる間は、だれも書き足せないので、大きさは変わらない。
+                let Some(size) = self.store.size(account, doc, seq).await? else {
+                    reply(&room, &ToClient::Erased { doc });
+                    return Ok(());
+                };
+                let space = room
+                    .budget
+                    .take(usize::try_from(size).unwrap_or(usize::MAX));
+                let space = space.ok_or(Leave::Refused(Refusal::TooMany))?;
                 let opened = self.store.read(account, doc, seq).await?;
-                let bytes = encode(&ToClient::Opened { doc, opened });
-                let size = u32::try_from(bytes.len() >> 10).unwrap_or(u32::MAX);
-                let space = room.space.clone().try_acquire_many_owned(size.min(SENDING));
-                let space = space.map_err(|_| Leave::Refused(Refusal::TooMany))?;
+                let bytes = encode(&ToClient::Opened { doc, opened }).into();
                 if let Some(link) = room.link(seat.id) {
                     link.send_parcel(Parcel {
                         bytes,
-                        space: Some(space),
+                        space: Some(Arc::new(space)),
                     });
                 }
                 let mut links = room.links.iter_mut();
@@ -363,6 +461,7 @@ impl Hub {
                 let answer = match kept {
                     Kept::Stale => ToClient::Stale { doc },
                     Kept::Full => ToClient::Full { doc },
+                    Kept::Erased => ToClient::Erased { doc },
                     Kept::Done(seq) => {
                         let sealed = Sealed {
                             seq,
@@ -383,31 +482,71 @@ impl Hub {
                 parts,
                 manifest,
             } => {
-                let small = |part: &Option<Vec<u8>>| {
-                    part.as_ref().is_some_and(|bytes| bytes.len() < SMALLEST)
-                };
-                if parts.iter().any(|(_, part)| small(part)) {
-                    return Err(Leave::Refused(Refusal::Broken));
-                }
+                check_parts(&parts, &manifest)?;
                 let compacting = self
                     .store
                     .compact(account, doc, (base, seq), parts, &manifest);
                 match compacting.await? {
                     // 先に替えた端末のものが、もう届いている。
                     Kept::Stale => {}
+                    Kept::Erased => reply(&room, &ToClient::Erased { doc }),
                     Kept::Full => reply(&room, &ToClient::Full { doc }),
                     Kept::Done(()) => {
-                        let message = ToClient::Compacted { doc, seq, manifest };
-                        reply(&room, &message);
-                        room.tell_others(doc, seat.id, &message);
+                        room.tell_compacted(doc, seat.id, seq, manifest);
                         let usage = self.store.usage(account).await?;
                         room.tell_known(&ToClient::Usage(usage));
                     }
                 }
             }
+            ToServer::Fold {
+                doc,
+                count,
+                bytes,
+                base,
+                seq,
+                parts,
+                manifest,
+            } => {
+                check_parts(&parts, &manifest)?;
+                if bytes.len() < SMALLEST {
+                    return Err(Leave::Refused(Refusal::Broken));
+                }
+                let batch = (me, count, &bytes[..]);
+                let folding = self
+                    .store
+                    .fold(account, doc, batch, (base, seq), parts, &manifest);
+                match folding.await? {
+                    Kept::Stale => reply(&room, &ToClient::Stale { doc }),
+                    Kept::Full => reply(&room, &ToClient::Full { doc }),
+                    Kept::Erased => reply(&room, &ToClient::Erased { doc }),
+                    Kept::Done(()) => {
+                        let sealed = Sealed {
+                            seq,
+                            device: me,
+                            count,
+                            bytes,
+                        };
+                        room.tell_others(doc, seat.id, &ToClient::Batch { doc, sealed });
+                        reply(&room, &ToClient::Kept { doc, count, seq });
+                        room.tell_compacted(doc, seat.id, seq, manifest);
+                        let usage = self.store.usage(account).await?;
+                        room.tell_known(&ToClient::Usage(usage));
+                    }
+                }
+            }
+            ToServer::Erase { doc } => {
+                // 本棚が無いと、ほかの作品も開けない。
+                if doc == LIBRARY {
+                    return Err(Leave::Refused(Refusal::Broken));
+                }
+                if self.store.erase(account, doc).await? {
+                    let usage = self.store.usage(account).await?;
+                    room.tell_known(&ToClient::Usage(usage));
+                }
+            }
             ToServer::RemoveDevice(device) => {
                 self.store.remove_device(account, device).await?;
-                room.remove(Some(device));
+                room.remove(Some(device), Refusal::Removed);
                 let devices = self.store.devices(account).await?;
                 room.tell_known(&ToClient::Devices(devices));
             }
@@ -418,7 +557,7 @@ impl Hub {
             }
             ToServer::DeleteAccount => {
                 self.store.delete_account(account).await?;
-                room.remove(None);
+                room.remove(None, Refusal::Deleted);
             }
             ToServer::Claim { id, claim } => {
                 let found = room.asks.iter_mut().find(|ask| ask.request.id == id);
@@ -474,6 +613,7 @@ impl Hub {
                     }
                     room.end_ask(&ask, false);
                     drop(room);
+                    self.login.deny(&ask.login);
                     self.login.sign_out(ask.token).await;
                 }
             }
@@ -494,6 +634,10 @@ impl Hub {
     async fn take_stranger(&self, seat: &Seat, message: ToServer) -> Result<(), Leave> {
         let account = &seat.account;
         let mut room = seat.room.lock().await;
+        // 席を空けるために切られた。
+        if room.link(seat.id).is_none() {
+            return Err(Leave::Refused(Refusal::TooMany));
+        }
         let answer = match message {
             ToServer::Create {
                 device,
@@ -526,14 +670,23 @@ impl Hub {
             }
             ToServer::Ask { request, label } => {
                 check_public(&request.public)?;
+                // 断るときに、このログインを取り消せるようにする。
+                if !seat.login.lasts(PAIRING_SECONDS) {
+                    return Err(Leave::Refused(Refusal::Login));
+                }
                 let now = Instant::now();
-                while room.asked.front().is_some_and(|at| now - *at > ASKS_IN) {
+                while room
+                    .asked
+                    .front()
+                    .is_some_and(|(at, _)| now - *at > ASKS_IN)
+                {
                     room.asked.pop_front();
                 }
-                if room.asked.len() >= ASKS {
+                let mine = room.asked.iter().filter(|(_, id)| *id == seat.login.id);
+                if mine.count() >= ASKS || room.asked.len() >= WHOLE_ASKS {
                     return Err(Leave::Refused(Refusal::TooMany));
                 }
-                room.asked.push_back(now);
+                room.asked.push_back((now, seat.login.id.clone()));
                 // 確かめ方を選び直したら、前の頼みは終わりにする。
                 let before = room.asks.iter().position(|ask| ask.from == seat.id);
                 if let Some(at) = before {
@@ -549,6 +702,7 @@ impl Hub {
                     request,
                     label,
                     from: seat.id,
+                    login: seat.login.clone(),
                     token: seat.token.clone(),
                     approver: None,
                     until: now + Duration::from_secs(PAIRING_SECONDS),
@@ -576,6 +730,14 @@ impl Hub {
 
 fn check_public(public: &[u8]) -> Result<(), Leave> {
     match public.len() == PUBLIC_SIZE {
+        true => Ok(()),
+        false => Err(Leave::Refused(Refusal::Broken)),
+    }
+}
+
+fn check_parts(parts: &[(Tag, Option<Vec<u8>>)], manifest: &[u8]) -> Result<(), Leave> {
+    let mut parts = parts.iter().filter_map(|(_, bytes)| bytes.as_ref());
+    match manifest.len() <= MANIFEST && parts.all(|bytes| bytes.len() >= SMALLEST) {
         true => Ok(()),
         false => Err(Leave::Refused(Refusal::Broken)),
     }

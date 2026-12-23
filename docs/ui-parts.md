@@ -31,6 +31,7 @@
 | ログインの欄とボタン、待っている間の印 | `gate.rs` `body` | 対応済み | `form::Input`・`Button`・`Loader` |
 | メールの番号のカード | `gate.rs` `body` | 対応済み | `OTPCard` |
 | うまくいかなかった理由と、この画面に戻ったわけ | `recovery.rs` `message`、`gate.rs` `card` | 対応済み | `Alert`。`form::FormMessage` は長い文を折り返せない |
+| ログインを切り替えられなかったわけと、開き直すボタン | `root.rs` `render` | 対応済み | `Alert`・`Button` |
 | 承認してもらう QR | `qr.rs` | 仮実装 | 未作成 |
 | 24語のコピーとダウンロード、確かめる欄、入力する欄 | `recovery.rs` `NewWords`・`OldWords` | 対応済み | `form::Input`・`form::Textarea`・`Button` |
 | ログインの札の枠、24語の並べ方 | `gate.rs` `card`、`recovery.rs` `sheet` | 対象外 | このアプリだけの配置 |

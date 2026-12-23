@@ -28,6 +28,12 @@ pub trait Host {
     ///
     /// 画面を閉じる直前にも呼ぶので、返したものを待たなくても始める。先に呼んだものを先に残す。
     fn write(&self, parts: Vec<Written>, after: (String, Option<Vec<u8>>)) -> Request<bool>;
+    /// まだ残し終えていない変更を、画面が閉じても残る所に控える。`None` は消す。
+    ///
+    /// 画面を閉じる直前に呼ぶので、返すまでに控え終える。
+    fn jot(&self, name: &str, draft: Option<&[u8]>);
+    /// 控えのうち、名前が `prefix` で始まるもの。
+    fn jotted(&self, prefix: &str) -> Vec<(String, Vec<u8>)>;
     /// 作品などの中身のうち、名前が `prefixes` のどれかで始まるものを、まとめて消す。
     fn erase(&self, prefixes: Vec<String>) -> WriteRequest;
     /// ログインのしかたが変わったので、同じ端末のほかの画面を開き直す。
@@ -131,6 +137,22 @@ pub(crate) fn write(parts: Vec<Written>, after: Written, cx: &App) -> Request<bo
     get(cx).write(parts.into_iter().map(place).collect(), place(after))
 }
 
+/// いまのアカウントの変更を控える。
+pub(crate) fn jot(name: &str, draft: Option<&[u8]>, cx: &App) {
+    let shelf = &cx.global::<Shelf>().0;
+    get(cx).jot(&format!("{shelf}{name}"), draft);
+}
+
+/// いまのアカウントの控えのうち、名前が `prefix` で始まるもの。
+pub(crate) fn jotted(prefix: &str, cx: &App) -> Vec<(String, Vec<u8>)> {
+    let shelf = &cx.global::<Shelf>().0;
+    let mut drafts = get(cx).jotted(&format!("{shelf}{prefix}"));
+    for (name, _) in &mut drafts {
+        name.drain(..shelf.len());
+    }
+    drafts
+}
+
 /// ほかの画面が残したもののうち、いまのアカウントのもの。
 pub(crate) fn own(parts: Vec<Written>, cx: &App) -> Vec<Written> {
     let Some(Shelf(shelf)) = cx.try_global() else {
@@ -140,12 +162,20 @@ pub(crate) fn own(parts: Vec<Written>, cx: &App) -> Vec<Written> {
     parts.into_iter().filter_map(own).collect()
 }
 
+/// いまのアカウントの中身のうち、名前が `prefixes` のどれかで始まるものを、控えも含めて消す。
+pub(crate) fn erase<S: AsRef<str>>(prefixes: &[S], cx: &App) -> WriteRequest {
+    let shelf = &cx.global::<Shelf>().0;
+    let prefixes = prefixes.iter().map(AsRef::as_ref);
+    let drafts = prefixes.clone().flat_map(|prefix| jotted(prefix, cx));
+    drafts.for_each(|(name, _)| jot(&name, None, cx));
+    get(cx).erase(prefixes.map(|prefix| format!("{shelf}{prefix}")).collect())
+}
+
 /// いまのアカウントの中身を、端末からすべて消す。
-pub(crate) fn erase(prefixes: &[&str], cx: &App) -> WriteRequest {
+pub(crate) fn erase_all(prefixes: &[&str], cx: &App) -> WriteRequest {
     let host = get(cx);
     let shelf = cx.global::<Shelf>().0.clone();
-    let prefixes = prefixes.iter().map(|prefix| format!("{shelf}{prefix}"));
-    let erasing = host.erase(prefixes.collect());
+    let erasing = erase(prefixes, cx);
     Box::pin(async move {
         erasing.await?;
         // ほかのアカウントが、消した所を自分のものとして使い始めないようにする。

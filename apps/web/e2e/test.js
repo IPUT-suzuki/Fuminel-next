@@ -139,6 +139,75 @@ const tests = {
     await until('続けて書いた文が残る', () => kept(page, 'と泣いた'))
   },
 
+  async '書いてすぐに閉じても残る'({ page, context, url }) {
+    await begin(page)
+    await page.keyboard.insertText('森の家')
+    await until('書いた文が残る', () => kept(page, '森の家'))
+    // 控えに残っていれば、開き直したときに端末の中身に入る。
+    const leave = {
+      読み直す: async (page) => (await page.reload(), page),
+      別のページに移る: async (page) => {
+        await page.goto('about:blank')
+        await page.goto(url)
+        return page
+      },
+      タブを閉じる: async (page) => {
+        const other = await context.newPage()
+        await page.close({ runBeforeUnload: false })
+        await other.goto(url)
+        return other
+      },
+    }
+    for (const [how, go] of Object.entries(leave)) {
+      await page.waitForTimeout(1000)
+      await page.keyboard.insertText(how)
+      await page.waitForTimeout(100)
+      page = await go(page)
+      await ready(page)
+      await resume(page)
+      await until(`${how}直前に書いた文が残る`, () => kept(page, how))
+      const text = await shown(page)
+      assert.equal(text.split(how).length, 2, text)
+      await until('控えが消える', () => page.evaluate(() => !Object.keys(localStorage).some((name) => name.includes('draft'))))
+      await page.keyboard.press('End')
+    }
+  },
+
+  async '端末との接続が切れても残せる'({ page }) {
+    await begin(page)
+    await page.keyboard.insertText('森の家')
+    await until('書いた文が残る', () => kept(page, '森の家'))
+    // 形を変えようとするタブがあると、開いていた接続は閉じる。
+    await page.evaluate(async () => {
+      const request = indexedDB.open('fuminel', 2)
+      await new Promise((resolve) => {
+        request.onupgradeneeded = () => request.transaction.abort()
+        request.onerror = resolve
+      })
+    })
+    await page.keyboard.insertText('帰り道')
+    await until('続けて書いた文が残る', () => kept(page, '帰り道'))
+  },
+
+  async '2つのタブで同時に鍵を残せる'({ page, context, url }) {
+    const other = await context.newPage()
+    await other.goto(url)
+    const keep = (page, name) => {
+      return page.evaluate(async (name) => {
+        const main = document.querySelector('script[src*="main.js"]').src
+        const { Keys } = await import(new URL('./keys.js', main))
+        const keys = new Keys()
+        await keys.keep(name, new Uint8Array([1, 2, 3]))
+        return (await keys.all()).map(([name]) => name)
+      }, name)
+    }
+    for (let time = 0; time < 5; time++) {
+      await page.evaluate(() => new Promise((resolve) => (indexedDB.deleteDatabase('fuminel-keys').onsuccess = resolve)))
+      await Promise.all([keep(page, 'one'), keep(other, 'two')])
+      assert.deepEqual((await keep(page, 'three')).sort(), ['one', 'three', 'two'])
+    }
+  },
+
   async '縦書きでも書ける'({ page, shot }) {
     await begin(page)
     await shortcut(page, 'e')
@@ -189,6 +258,31 @@ const tests = {
     await type(page, 700, 500, '始めて人間')
     await until('続けて書いた文が残る', () => kept(page, '始めて人間'))
     assert(await kept(page, '吾輩はここで'))
+  },
+}
+
+/** Chromium でだけ動かせるもの。 */
+const chromiumTests = {
+  async '変換している間に、ほかのタブが書いた文が残る'({ page, context, url }) {
+    await begin(page)
+    await page.keyboard.insertText('海')
+    await until('書いた文が残る', () => kept(page, '海'))
+    const second = await context.newPage()
+    await second.goto(url)
+    await ready(second)
+    await resume(second)
+    await type(second, 700, 500, '')
+    await second.keyboard.press('End')
+    const input = await context.newCDPSession(second)
+    await input.send('Input.imeSetComposition', { text: '赤色', selectionStart: 2, selectionEnd: 2 })
+    await second.waitForTimeout(200)
+    await page.keyboard.insertText('青色')
+    await until('変換の間に書いた文が残る', () => kept(page, '青色'))
+    await second.waitForTimeout(500)
+    await input.send('Input.insertText', { text: '赤色' })
+    await until('変換した文が残る', () => kept(second, '赤色'))
+    await second.waitForTimeout(700)
+    assert(await kept(second, '青色'))
   },
 }
 
@@ -290,13 +384,14 @@ if (names.includes('cloud')) {
 const cases = suites.flatMap(([url, tests]) => {
   return Object.entries(tests).map(([title, test]) => [url, title, test])
 })
+const chromiumCases = Object.entries(chromiumTests).map(([title, test]) => [suites[0][0], title, test])
 
 let failed = 0
 await mkdir(shots, { recursive: true })
 /** 1つのブラウザで、すべて確かめる。 */
 async function run(name) {
   const browser = await playwright[name].launch({ args: ARGS[name] })
-  for (const [url, title, test] of cases) {
+  for (const [url, title, test] of name === 'chromium' ? [...cases, ...chromiumCases] : cases) {
     const errors = []
     const contexts = []
     /** 別の端末として開く。 */

@@ -1,8 +1,9 @@
 //! ログインの印（Supabase Auth の JWT）を確かめる。
 
 use std::{
+    collections::HashMap,
     sync::{Arc, RwLock},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use fuminel_crypto::Account;
@@ -14,6 +15,15 @@ use uuid::Uuid;
 /// 知らない鍵の印が来ても、これより短い間には取り直さない。
 const REFETCH: Duration = Duration::from_secs(60);
 
+/// 取れなかったときは、これだけ間を置く。
+const AGAIN: Duration = Duration::from_secs(5);
+
+/// 知っている鍵も、これだけたったら取り直す。
+const RENEW: Duration = Duration::from_secs(10 * 60);
+
+/// 断ったログインを覚えておく長さ。印の期限より長くする。
+const DENIED: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// 公開の鍵は手元に持っておき、確かめるたびに Supabase に聞かない。
 pub struct Login {
     /// Supabase Auth のアドレス。`https://….supabase.co/auth/v1` の形。
@@ -21,14 +31,45 @@ pub struct Login {
     /// 公開してよい鍵（`sb_publishable_…`）。Supabase の入口を通るのに要る。
     key: String,
     keys: RwLock<Arc<JwkSet>>,
-    fetched: Mutex<Option<Instant>>,
+    /// 次に取り直してよい時刻。
+    next: Mutex<Option<Instant>>,
+    /// 承認を断ったログインと、断った時刻。
+    denied: RwLock<HashMap<String, Instant>>,
 }
 
 #[derive(Deserialize)]
 struct Claims {
     sub: Uuid,
+    exp: u64,
+    session_id: Option<String>,
     #[serde(default)]
     is_anonymous: bool,
+}
+
+/// 確かめた印の中身。
+pub struct Session {
+    pub account: Account,
+    /// ログイン1回ごとの番号。印を取り直しても変わらない。
+    pub id: String,
+    /// 印が切れる時刻（1970年からの秒）。
+    pub expires: u64,
+}
+
+impl Session {
+    /// 印が切れるまでの長さ。
+    pub fn left(&self) -> Duration {
+        Duration::from_secs(self.expires.saturating_sub(now()))
+    }
+
+    /// あと `seconds` 秒は切れない。
+    pub fn lasts(&self, seconds: u64) -> bool {
+        self.expires >= now() + seconds
+    }
+}
+
+fn now() -> u64 {
+    let now = SystemTime::UNIX_EPOCH.elapsed();
+    now.unwrap_or_default().as_secs()
 }
 
 impl Login {
@@ -37,12 +78,13 @@ impl Login {
             auth,
             key,
             keys: RwLock::new(Arc::new(JwkSet { keys: Vec::new() })),
-            fetched: Mutex::new(None),
+            next: Mutex::new(None),
+            denied: RwLock::default(),
         }
     }
 
-    /// 印が本物で、期限の内なら、アカウントの番号を返す。
-    pub async fn check(&self, token: &str) -> Option<Account> {
+    /// 印が本物で、期限の内で、断ったログインのものでなければ、中身を返す。
+    pub async fn check(&self, token: &str) -> Option<Session> {
         let kid = decode_header(token).ok()?.kid?;
         if self.find(&kid).is_none() {
             self.fetch().await;
@@ -54,7 +96,22 @@ impl Login {
         rules.set_issuer(&[&self.auth]);
         rules.set_required_spec_claims(&["exp", "aud", "iss", "sub"]);
         let claims = decode::<Claims>(token, &key, &rules).ok()?.claims;
-        (!claims.is_anonymous).then(|| claims.sub.into_bytes())
+        let session = Session {
+            account: claims.sub.into_bytes(),
+            id: claims.session_id.unwrap_or_else(|| token.to_owned()),
+            expires: claims.exp,
+        };
+        let denied = self.denied.read().ok()?.contains_key(&session.id);
+        (!claims.is_anonymous && !denied).then_some(session)
+    }
+
+    /// このログインの印を、もう受け付けない。Supabase で取り消しても、配り終えた印は期限まで本物に見える。
+    pub fn deny(&self, session: &Session) {
+        if let Ok(mut denied) = self.denied.write() {
+            let now = Instant::now();
+            denied.retain(|_, at| now - *at < DENIED);
+            denied.insert(session.id.clone(), now);
+        }
     }
 
     fn find(&self, kid: &str) -> Option<DecodingKey> {
@@ -62,9 +119,17 @@ impl Login {
         DecodingKey::from_jwk(keys.find(kid)?).ok()
     }
 
+    /// 取り消された鍵の印を受け付け続けないように、ときどき取り直す。
+    pub async fn renew(&self) {
+        loop {
+            tokio::time::sleep(RENEW).await;
+            self.fetch().await;
+        }
+    }
+
     async fn fetch(&self) {
-        let mut fetched = self.fetched.lock().await;
-        if fetched.is_some_and(|at| at.elapsed() < REFETCH) {
+        let mut next = self.next.lock().await;
+        if next.is_some_and(|next| Instant::now() < next) {
             return;
         }
         let url = format!("{}/.well-known/jwks.json", self.auth);
@@ -72,9 +137,15 @@ impl Login {
             let request = ureq::get(url).config().timeout_global(Some(TIMEOUT));
             request.build().call()?.body_mut().read_json()
         });
-        match keys.await {
+        let keys = keys.await;
+        let wait = if matches!(keys, Ok(Ok(_))) {
+            REFETCH
+        } else {
+            AGAIN
+        };
+        *next = Some(Instant::now() + wait);
+        match keys {
             Ok(Ok(keys)) => {
-                *fetched = Some(Instant::now());
                 if let Ok(mut kept) = self.keys.write() {
                     *kept = Arc::new(keys);
                 }

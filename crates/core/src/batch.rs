@@ -26,6 +26,15 @@ pub enum Op {
     },
     /// ぶつかった段落の版から、`keep` を選ぶ。`seen` は、選んだ人に見えていた版。
     Choose { id: Id, keep: u64, seen: Vec<u64> },
+    /// 段落 `id` の、選ばれなかった版のうち、文の照合値が `digest` のものを完全に消す。
+    Drop { id: Id, digest: u64 },
+}
+
+impl Op {
+    /// 話や付箋などを、完全に消す。
+    pub(crate) fn erases(&self) -> bool {
+        matches!(self, Self::Set(_, Field::Erased, _))
+    }
 }
 
 /// まとめて当てる変更。当てる順番も、番号も、これを1つとして数える。
@@ -58,18 +67,28 @@ impl Batch {
     pub(crate) fn push(&mut self, op: Op) {
         // 段落の当て方は、ロックや選択の前と後で変わる。その順番が入れ替わるまとめ方はしない。
         let bars = |op: &Op| match op {
-            Op::Set(_, field, _) => matches!(field, Field::Locked | Field::Place),
-            Op::Choose { .. } => true,
+            Op::Set(_, field, _) => {
+                matches!(field, Field::Locked | Field::Place | Field::Erased)
+            }
+            Op::Choose { .. } | Op::Drop { .. } => true,
             Op::Write { .. } => false,
         };
         let writes = |op: &Op| !matches!(op, Op::Set(..));
+        // 消すものに書いた文は、送っても捨てられるだけになる。
+        if let Op::Set(id, Field::Erased, _) = &op {
+            self.ops
+                .retain(|op| !matches!(op, Op::Write { of, .. } if of == id));
+        }
         let since = |stop: &dyn Fn(&Op) -> bool| {
             let last = self.ops.iter().rposition(stop);
             last.map_or(0, |at| at + 1)
         };
         let found = match &op {
             Op::Set(id, field, _) => {
-                let since = if bars(&op) { since(&writes) } else { 0 };
+                let since = match bars(&op) {
+                    true => since(&|op| writes(op) || op.erases()),
+                    false => since(&Op::erases),
+                };
                 let same = |old: &Op| matches!(old, Op::Set(a, b, _) if a == id && b == field);
                 (since..self.ops.len()).find(|at| same(&self.ops[*at]))
             }
@@ -77,7 +96,7 @@ impl Batch {
                 let same = |old: &Op| matches!(old, Op::Write { id: old, .. } if old == id);
                 (since(&bars)..self.ops.len()).rfind(|at| same(&self.ops[*at]))
             }
-            Op::Choose { .. } => None,
+            Op::Choose { .. } | Op::Drop { .. } => None,
         };
         match (found.map(|at| (at, &mut self.ops[at])), op) {
             (
@@ -108,7 +127,7 @@ impl Batch {
     pub(crate) fn renumber(&mut self, from: u64, to: u64) {
         for op in &mut self.ops {
             match op {
-                Op::Set(..) => {}
+                Op::Set(..) | Op::Drop { .. } => {}
                 Op::Write { base, .. } => replace(base, from, to),
                 Op::Choose { keep, seen, .. } => {
                     replace(keep, from, to);
