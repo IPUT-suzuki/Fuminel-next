@@ -18,6 +18,20 @@ pub type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
 /// Supabase で、transaction 方式の接続を受ける番号。
 const TRANSACTION_POOLER: u16 = 6543;
 
+/// 1つのアカウントに登録できる端末の数と、外した記録を残す数。容量に数えないので、数で限る。
+/// ブラウザのデータが消えるたびに1つ増えるので、毎週そうなる人でも何年も届かない数にする。
+const DEVICES: i64 = 1_000;
+
+/// 端末を加えようとした結果。
+#[derive(Debug, PartialEq, Eq)]
+pub enum Added {
+    Done,
+    /// 同じ番号で鍵の違う端末が、もうある。
+    Taken,
+    /// 端末が多すぎる。
+    Full,
+}
+
 /// 残そうとした結果。
 #[derive(Debug, PartialEq, Eq)]
 pub enum Kept<T> {
@@ -162,9 +176,21 @@ impl Store {
         Ok(true)
     }
 
-    /// 端末を加える。同じ番号で鍵の違う端末がもうあれば、加えずに `false`。
-    pub async fn add_device(&self, account: &Account, device: &NewDevice) -> Result<bool> {
-        add_device(&self.0, account, device).await
+    /// 端末を加える。
+    pub async fn add_device(&self, account: &Account, device: &NewDevice) -> Result<Added> {
+        let sql = "select count(*) from fuminel.devices where account = $1 and id <> $2";
+        let others: i64 = sqlx::query_scalar(sql)
+            .bind(uuid(account))
+            .bind(to_db(device.id))
+            .fetch_one(&self.0)
+            .await?;
+        if others >= DEVICES {
+            return Ok(Added::Full);
+        }
+        Ok(match add_device(&self.0, account, device).await? {
+            true => Added::Done,
+            false => Added::Taken,
+        })
     }
 
     /// このログインを断ったことを残す。印の期限より長く、1日残す。
@@ -194,12 +220,16 @@ impl Store {
     pub async fn remove_device(&self, account: &Account, device: u64) -> Result<()> {
         // 外したことを残す。残っていなければ、控えから戻すなどで登録が消えただけだと分かる。
         let sql = "with gone as (delete from fuminel.devices where account = $1 and id = $2 \
-                                 returning account, id) \
+                                 returning account, id), \
+                   old as (delete from fuminel.removed where account = $1 and id in \
+                            (select id from fuminel.removed where account = $1 \
+                              order by at desc offset $3)) \
                    insert into fuminel.removed (account, id) select account, id from gone \
                    on conflict do nothing";
         sqlx::query(sql)
             .bind(uuid(account))
             .bind(to_db(device))
+            .bind(DEVICES - 1)
             .execute(&self.0)
             .await?;
         Ok(())

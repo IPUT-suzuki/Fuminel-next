@@ -26,7 +26,7 @@ use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::{
     login::{Login, Session},
-    store::{Kept, Store},
+    store::{Added, Kept, Store},
 };
 
 /// 1つのアカウントで、同時につなげる数。
@@ -652,13 +652,16 @@ impl Hub {
                     reply(&room, &ToClient::AskEnded { id, approved });
                     return Ok(());
                 };
-                if !self.add(account, &ask).await? {
+                let added = self.add(account, &ask).await?;
+                if let Some(refusal) = why(&added) {
                     if let Some(link) = room.link(ask.from) {
-                        link.send(&ToClient::Refused(Refusal::Taken));
+                        link.send(&ToClient::Refused(refusal));
                     }
                     room.end_ask(&ask, false);
-                    // 承認した端末には、わけも伝える。
-                    reply(&room, &ToClient::AskTaken { id });
+                    if added == Added::Taken {
+                        // 承認した端末には、わけも伝える。
+                        reply(&room, &ToClient::AskTaken { id });
+                    }
                     return Ok(());
                 }
                 if let Some(link) = room.link(ask.from) {
@@ -683,7 +686,7 @@ impl Hub {
         Ok(())
     }
 
-    async fn add(&self, account: &Account, ask: &Ask) -> Result<bool, Leave> {
+    async fn add(&self, account: &Account, ask: &Ask) -> Result<Added, Leave> {
         let device = NewDevice {
             id: ask.request.device,
             public: ask.request.public.clone(),
@@ -726,12 +729,13 @@ impl Hub {
                     Some((public, wrapped))
                         if verify(&public, SIGN_RECOVER, &message, &signature) =>
                     {
-                        if self.store.add_device(account, &device).await? {
+                        let added = self.store.add_device(account, &device).await?;
+                        if let Some(refusal) = why(&added) {
+                            ToClient::Refused(refusal)
+                        } else {
                             let devices = self.store.devices(account).await?;
                             room.tell_known(&ToClient::Devices(devices));
                             ToClient::Joined { wrapped }
-                        } else {
-                            ToClient::Refused(Refusal::Taken)
                         }
                     }
                     _ => ToClient::Refused(Refusal::Recovery),
@@ -794,6 +798,15 @@ impl Hub {
             link.send(&answer);
         }
         Ok(())
+    }
+}
+
+/// 端末を加えられなかったわけ。
+fn why(added: &Added) -> Option<Refusal> {
+    match added {
+        Added::Done => None,
+        Added::Taken => Some(Refusal::Taken),
+        Added::Full => Some(Refusal::TooMany),
     }
 }
 
