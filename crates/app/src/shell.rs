@@ -970,6 +970,7 @@ impl Render for Shell {
                         .px(px(6.))
                         .flex()
                         .items_center()
+                        .justify_end()
                         .child(self.status(cx).badge(cx)),
                 )
             })

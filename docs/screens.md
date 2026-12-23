@@ -268,13 +268,13 @@ sequenceDiagram
 | <img src="screens/notice-conflict.png" width="420" alt="段落がぶつかった"> | **段落がぶつかった**（`notice-conflict`）<br>コード：`notices.rs` `work_alerts`<br><br>「くらべて選ぶ」で次の窓へ。 |
 | <img src="screens/notice-choose.png" width="420" alt="くらべて選ぶ"> | **くらべて選ぶ**（`notice-choose`）<br>コード：`conflict.rs`<br><br>選ばなかったほうはゴミ箱へ。全部選ぶと閉じる。 |
 | <img src="screens/notice-list.png" width="420" alt="お知らせの一覧"> | **お知らせの一覧**（`notice-list`）<br>コード：`notices.rs` `panel`<br><br>帯のベルで開け閉めする。上が、まだわけが続いているもの。ボタンは札と同じ。下が、済んだもの。一覧で見たお知らせは、札では出し直さない。 |
-| <img src="screens/notice-offline.png" width="420" alt="つながっていない"> | **つながっていない**（`notice-offline`）<br>コード：`status.rs`<br><br>左下の状態が「オフライン」になる。書いたものは端末に残り、つながると送る。 |
+| <img src="screens/notice-offline.png" width="420" alt="つながっていない"> | **つながっていない**（`notice-offline`）<br>コード：`status.rs`<br><br>右下の状態が「オフライン」になる。書いたものは端末に残り、つながると送る。 |
 
-左下の状態は、保存中、同期中、保存済み、オフライン、同期できません、保存できません。
+右下の状態は、保存中、同期中、保存済み、オフライン、同期できません、保存できません。
 
 ## 狭い画面（幅640px 未満）
 
-サイドバーは、執筆面や本棚と並べずに、代わりに出る。左下の状態は出ない。設定の分類は、上に並ぶ。
+サイドバーは、執筆面や本棚と並べずに、代わりに出る。右下の状態は出ない。設定の分類は、上に並ぶ。
 
 | 写真 | 画面と、そこからの行き先 |
 |---|---|
@@ -303,6 +303,6 @@ sequenceDiagram
 | 読んだ QR はもう使えない | QR を読むのが遅かった | お知らせ | `notices.rs` `late` |
 | 復元コードが作り直された | ほかの端末で作り直した | お知らせの「自分でした」で済む | `notices.rs` `replaced` |
 | ロックされた | ほかの端末で、開いている話をロックした | お知らせ | `notices.rs` `locked` |
-| この端末に保存できない | 端末の空きが無い、書きかけを控えられない、新しい Fuminel が残したものを読めないなど | お知らせと、左下の「保存できません」。閉じる前に確かめる | `notices.rs` `failed` |
+| この端末に保存できない | 端末の空きが無い、書きかけを控えられない、新しい Fuminel が残したものを読めないなど | お知らせと、右下の「保存できません」。閉じる前に確かめる | `notices.rs` `failed` |
 | 前の登録が残っている | 承認する端末に、同じ端末の登録がある | 承認の窓が「承認できませんでした」になる | `notices.rs` `Stage::Taken` |
 | 復元コードを替えています・替えました | 作り直しの返事を待っている・届いた | 作り直す窓の続き。「もう一度試す」 | `settings/account.rs` |
