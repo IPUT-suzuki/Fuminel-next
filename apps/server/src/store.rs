@@ -1,0 +1,351 @@
+//! データベースとのやり取り。
+
+use fuminel_crypto::Account;
+use fuminel_protocol::{Device, Doc, NewDevice, Opened, Sealed, Tag, Usage};
+use sqlx::{
+    Executor, PgPool, Row,
+    postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
+};
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct Store(PgPool);
+
+pub type Result<T> = std::result::Result<T, sqlx::Error>;
+
+/// 残そうとした結果。
+#[derive(Debug, PartialEq, Eq)]
+pub enum Kept<T> {
+    Done(T),
+    /// 番号が続きになっていない。
+    Stale,
+    /// 容量がいっぱい。
+    Full,
+}
+
+impl<T> Kept<T> {
+    fn new(code: i64, done: T) -> Self {
+        match code {
+            -1 => Self::Stale,
+            -2 => Self::Full,
+            _ => Self::Done(done),
+        }
+    }
+}
+
+/// つながった端末に、初めに知らせること。
+pub struct Overview {
+    pub docs: Vec<(Doc, u64)>,
+    pub usage: Usage,
+    pub devices: Vec<Device>,
+    /// 復元コードを確かめる公開の鍵。
+    pub recovery: Vec<u8>,
+}
+
+// 番号は、データベースでは符号の付いた64ビットとして持つ。
+fn to_db(id: u64) -> i64 {
+    id.cast_signed()
+}
+
+fn from_db(id: i64) -> u64 {
+    id.cast_unsigned()
+}
+
+fn uuid(account: &Account) -> Uuid {
+    Uuid::from_bytes(*account)
+}
+
+impl Store {
+    /// つないで、表を用意する。同じ機械の中でなければ、相手が本物かを必ず確かめる。
+    pub async fn open(url: &str, certificate: Option<&str>) -> Result<Self> {
+        let mut options: PgConnectOptions = url.parse()?;
+        let near = ["localhost", "127.0.0.1", "::1"].contains(&options.get_host())
+            || options.get_socket().is_some();
+        if !near {
+            options = options.ssl_mode(PgSslMode::VerifyFull);
+        }
+        if let Some(certificate) = certificate {
+            options = options.ssl_root_cert(certificate);
+        }
+        let pool = PgPoolOptions::new()
+            .max_connections(10)
+            // 表の版の記録も、外に出ない schema に置く。
+            .after_connect(|connection, _| {
+                Box::pin(async move {
+                    connection
+                        .execute("create schema if not exists fuminel; set search_path to fuminel")
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect_with(options)
+            .await?;
+        sqlx::migrate!().run(&pool).await?;
+        Ok(Self(pool))
+    }
+
+    /// 端末の公開の鍵。外されていれば `None`。
+    pub async fn device(&self, account: &Account, device: u64) -> Result<Option<Vec<u8>>> {
+        let sql = "update fuminel.devices set seen_at = now() where account = $1 and id = $2 \
+                   returning public";
+        sqlx::query_scalar(sql)
+            .bind(uuid(account))
+            .bind(to_db(device))
+            .fetch_optional(&self.0)
+            .await
+    }
+
+    /// 復元コードを確かめる公開の鍵と、包んだ主鍵。アカウントが無ければ `None`。
+    pub async fn recovery(&self, account: &Account) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+        let sql = "select recovery_public, recovery_wrapped from fuminel.accounts where id = $1";
+        sqlx::query_as(sql)
+            .bind(uuid(account))
+            .fetch_optional(&self.0)
+            .await
+    }
+
+    /// アカウントを作る。もうあれば `false`。
+    pub async fn create(
+        &self,
+        account: &Account,
+        device: &NewDevice,
+        recovery: &[u8],
+        wrapped: &[u8],
+    ) -> Result<bool> {
+        let mut transaction = self.0.begin().await?;
+        let made = sqlx::query(
+            "insert into fuminel.accounts (id, recovery_public, recovery_wrapped) \
+             values ($1, $2, $3) on conflict do nothing",
+        )
+        .bind(uuid(account))
+        .bind(recovery)
+        .bind(wrapped)
+        .execute(&mut *transaction)
+        .await?;
+        if made.rows_affected() == 0 {
+            return Ok(false);
+        }
+        add_device(&mut *transaction, account, device).await?;
+        transaction.commit().await?;
+        Ok(true)
+    }
+
+    pub async fn add_device(&self, account: &Account, device: &NewDevice) -> Result<()> {
+        add_device(&self.0, account, device).await
+    }
+
+    pub async fn remove_device(&self, account: &Account, device: u64) -> Result<()> {
+        sqlx::query("delete from fuminel.devices where account = $1 and id = $2")
+            .bind(uuid(account))
+            .bind(to_db(device))
+            .execute(&self.0)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn set_recovery(
+        &self,
+        account: &Account,
+        public: &[u8],
+        wrapped: &[u8],
+    ) -> Result<()> {
+        sqlx::query(
+            "update fuminel.accounts set recovery_public = $2, recovery_wrapped = $3 where id = $1",
+        )
+        .bind(uuid(account))
+        .bind(public)
+        .bind(wrapped)
+        .execute(&self.0)
+        .await?;
+        Ok(())
+    }
+
+    /// アカウントとクラウドの中身を消し、ログインもできなくする。
+    pub async fn delete_account(&self, account: &Account) -> Result<()> {
+        let mut transaction = self.0.begin().await?;
+        for sql in [
+            "delete from fuminel.accounts where id = $1",
+            "delete from auth.users where id = $1",
+        ] {
+            sqlx::query(sql)
+                .bind(uuid(account))
+                .execute(&mut *transaction)
+                .await?;
+        }
+        transaction.commit().await
+    }
+
+    pub async fn overview(&self, account: &Account) -> Result<Overview> {
+        let account = uuid(account);
+        let docs = sqlx::query_as("select id, head from fuminel.docs where account = $1")
+            .bind(account)
+            .fetch_all(&self.0);
+        let recovery =
+            sqlx::query_scalar("select recovery_public from fuminel.accounts where id = $1")
+                .bind(account)
+                .fetch_one(&self.0);
+        let (docs, usage, devices, recovery): (Vec<(i64, i64)>, _, _, _) = tokio::try_join!(
+            docs,
+            self.usage_of(account),
+            self.devices_of(account),
+            recovery
+        )?;
+        Ok(Overview {
+            docs: docs
+                .into_iter()
+                .map(|(doc, head)| (from_db(doc), from_db(head)))
+                .collect(),
+            usage,
+            devices,
+            recovery,
+        })
+    }
+
+    pub async fn usage(&self, account: &Account) -> Result<Usage> {
+        self.usage_of(uuid(account)).await
+    }
+
+    async fn usage_of(&self, account: Uuid) -> Result<Usage> {
+        let (used, limit): (i64, i64) =
+            sqlx::query_as("select used, space from fuminel.accounts where id = $1")
+                .bind(account)
+                .fetch_one(&self.0)
+                .await?;
+        Ok(Usage {
+            used: from_db(used),
+            limit: from_db(limit),
+        })
+    }
+
+    pub async fn devices(&self, account: &Account) -> Result<Vec<Device>> {
+        self.devices_of(uuid(account)).await
+    }
+
+    async fn devices_of(&self, account: Uuid) -> Result<Vec<Device>> {
+        let sql = "select id, label, extract(epoch from seen_at)::bigint from fuminel.devices \
+                   where account = $1 order by seen_at desc";
+        let devices: Vec<(i64, String, i64)> =
+            sqlx::query_as(sql).bind(account).fetch_all(&self.0).await?;
+        let device = |(id, label, seen)| Device {
+            id: from_db(id),
+            label,
+            seen: from_db(seen),
+        };
+        Ok(devices.into_iter().map(device).collect())
+    }
+
+    /// `seq` 番より後のもの。部分がそれより新しければ、変わった部分も返す。
+    pub async fn read(&self, account: &Account, doc: Doc, seq: u64) -> Result<Opened> {
+        let sql = "
+            with doc as (select base, head, manifest from fuminel.docs where account = $1 and id = $2)
+            select 0 as kind, base as seq, head as device,
+                   (select coalesce(sum(octet_length(b.bytes)), 0)::bigint from fuminel.batches b
+                     where b.account = $1 and b.doc = $2) as count,
+                   null::bytea as tag, manifest as bytes from doc
+            union all
+            select 1, p.seq, null, null, p.tag, p.bytes from fuminel.parts p, doc
+             where p.account = $1 and p.doc = $2 and p.seq > $3 and doc.base > $3
+            union all
+            select 2, b.seq, b.device, b.count, null, b.bytes from fuminel.batches b, doc
+             where b.account = $1 and b.doc = $2 and b.seq > $3
+            order by kind, seq";
+        let rows = sqlx::query(sql)
+            .bind(uuid(account))
+            .bind(to_db(doc))
+            .bind(to_db(seq))
+            .fetch_all(&self.0)
+            .await?;
+        let mut opened = Opened::default();
+        for row in rows {
+            let seq = from_db(row.try_get("seq")?);
+            match row.try_get("kind")? {
+                0 => {
+                    opened.base = seq;
+                    opened.head = from_db(row.try_get("device")?);
+                    opened.log_size = from_db(row.try_get("count")?);
+                    opened.manifest = row.try_get("bytes")?;
+                }
+                1 => {
+                    let tag: Vec<u8> = row.try_get("tag")?;
+                    let tag = tag.try_into().unwrap_or_default();
+                    opened.parts.push((tag, seq, row.try_get("bytes")?));
+                }
+                _ => opened.log.push(Sealed {
+                    seq,
+                    device: from_db(row.try_get("device")?),
+                    count: from_db(row.try_get("count")?),
+                    bytes: row.try_get("bytes")?,
+                }),
+            }
+        }
+        Ok(opened)
+    }
+
+    /// 変更のまとまりを残し、番号を返す。
+    pub async fn push(
+        &self,
+        account: &Account,
+        doc: Doc,
+        device: u64,
+        count: u64,
+        bytes: &[u8],
+    ) -> Result<Kept<u64>> {
+        let seq: i64 = sqlx::query_scalar("select fuminel.push($1, $2, $3, $4, $5)")
+            .bind(uuid(account))
+            .bind(to_db(doc))
+            .bind(to_db(device))
+            .bind(to_db(count))
+            .bind(bytes)
+            .fetch_one(&self.0)
+            .await?;
+        Ok(Kept::new(seq, from_db(seq)))
+    }
+
+    pub async fn compact(
+        &self,
+        account: &Account,
+        doc: Doc,
+        (base, seq): (u64, u64),
+        parts: Vec<(Tag, Option<Vec<u8>>)>,
+        manifest: &[u8],
+    ) -> Result<Kept<()>> {
+        let (tags, contents): (Vec<_>, Vec<_>) = parts
+            .into_iter()
+            .map(|(tag, bytes)| (tag.to_vec(), bytes))
+            .unzip();
+        let code = sqlx::query_scalar("select fuminel.compact($1, $2, $3, $4, $5, $6, $7)")
+            .bind(uuid(account))
+            .bind(to_db(doc))
+            .bind(to_db(base))
+            .bind(to_db(seq))
+            .bind(tags)
+            .bind(contents)
+            .bind(manifest)
+            .fetch_one(&self.0)
+            .await?;
+        Ok(Kept::new(code, ()))
+    }
+}
+
+async fn add_device(
+    to: impl sqlx::PgExecutor<'_>,
+    account: &Account,
+    device: &NewDevice,
+) -> Result<()> {
+    // 番号は端末が決める。ほかの端末の鍵を、上から書き替えさせない。
+    let added = sqlx::query(
+        "insert into fuminel.devices as d (account, id, public, label) values ($1, $2, $3, $4) \
+         on conflict (account, id) do update set label = excluded.label \
+         where d.public = excluded.public",
+    )
+    .bind(uuid(account))
+    .bind(to_db(device.id))
+    .bind(&device.public)
+    .bind(&device.label)
+    .execute(to)
+    .await?;
+    match added.rows_affected() {
+        0 => Err(sqlx::Error::RowNotFound),
+        _ => Ok(()),
+    }
+}

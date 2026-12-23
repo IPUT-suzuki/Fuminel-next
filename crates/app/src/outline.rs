@@ -9,9 +9,9 @@ use egpui::{
 use fuminel_core::{Field, Id, Mirror, Parent, Value};
 use fuminel_plugin::fold;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, Focusable, FontWeight,
-    HitboxBehavior, LongPressEvent, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString,
-    Subscription, TouchPhase, Window, canvas, div, prelude::*, px,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, Focusable,
+    FontWeight, HitboxBehavior, LongPressEvent, MouseDownEvent, Pixels, Point, ScrollHandle,
+    SharedString, Subscription, TouchPhase, Window, canvas, div, prelude::*, px,
 };
 
 use crate::{
@@ -100,6 +100,8 @@ pub(crate) struct Outline {
     pins_open: BTreeSet<Id>,
     /// 執筆面にタブが無いときは `None`。
     selected: Option<Id>,
+    /// 開いている間に、ほかの端末でロックされた話。
+    locked_elsewhere: Option<Id>,
     /// 最後に押した章。新しい話はここに足す。話を選ぶか書き始めると外れる。
     chapter: Option<Id>,
     search: Entity<TextInput>,
@@ -132,7 +134,14 @@ impl Outline {
             }
             _ => {}
         });
-        let changed = cx.observe(&document, |outline, _, cx| outline.follow(cx));
+        let changed = cx.observe(&document, |outline, _, cx| {
+            // 自分で変えたときは、もう合わせてある。ここで変わるのは、ほかの端末が変えたとき。
+            let open = outline.selected.filter(|id| !outline.locked(*id));
+            outline.follow(cx);
+            if let Some(id) = open.filter(|id| outline.locked(*id)) {
+                outline.locked_elsewhere = Some(id);
+            }
+        });
         let contents = Contents::new(document.read(cx).replica());
         let selected = document.read(cx).here().filter(|id| contents.has(*id));
         let selected = selected.or_else(|| contents.episodes().next().map(|(id, ..)| id));
@@ -143,6 +152,7 @@ impl Outline {
             folded: BTreeSet::new(),
             pins_open: BTreeSet::new(),
             selected,
+            locked_elsewhere: None,
             chapter: None,
             search,
             rename: None,
@@ -222,6 +232,20 @@ impl Outline {
     /// 話の本文を書き換えられない。
     pub fn locked(&self, id: Id) -> bool {
         self.contents.locked(id)
+    }
+
+    /// 開いている間に、ほかの端末でロックされた話の名前。
+    pub fn locked_elsewhere(&self) -> Option<SharedString> {
+        let id = self.locked_elsewhere?;
+        (self.selected == Some(id) && self.locked(id)).then(|| self.name(id))
+    }
+
+    /// ぶつかった段落の版から、`keep` 番を残す。
+    pub fn choose(&mut self, paragraph: Id, keep: u64, cx: &mut Context<Self>) {
+        self.change(cx, |document, cx| {
+            document.change(cx, |replica| replica.choose(paragraph, keep))
+        });
+        cx.notify();
     }
 
     /// ゴミ箱に入れていない話の、名前と本文。
@@ -729,6 +753,31 @@ pub(crate) fn trash(outline: &Entity<Outline>, cx: &App) -> impl IntoElement + u
                     ),
             );
         }
+    }
+    // ぶつかった段落で、選ばなかった文。置く場所はもう無いので、写して使ってもらう。
+    let state = outline.read(cx).document.read(cx).state();
+    for ((id, seq), scrap) in state.scraps() {
+        let text = SharedString::from(scrap.text.to_string());
+        let line: String = text.chars().take(60).filter(|c| *c != '\n').collect();
+        rows.push(
+            ListRow::new(SharedString::from(format!("scrap-{id}-{seq}")))
+                .child(
+                    Icon::new(IconName::FileText)
+                        .size(px(14.))
+                        .color(cx.theme().text_muted),
+                )
+                .child(row_name(line.into()))
+                .trailing(
+                    IconButton::new(
+                        ("copy-scrap", id ^ seq),
+                        Icon::new(IconName::Copy),
+                        "コピー",
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
+                    }),
+                ),
+        );
     }
     let empty = rows.is_empty();
     div()

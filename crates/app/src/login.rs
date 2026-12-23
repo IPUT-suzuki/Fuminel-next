@@ -1,0 +1,252 @@
+//! ログインの印と、サーバーへのつなぎ方。画面は `gate.rs`、同期は `cloud.rs` にある。
+
+use std::{rc::Rc, time::Duration};
+
+use async_channel::Receiver;
+use fuminel_crypto::{Account, Signer};
+use fuminel_protocol::{ToClient, ToServer, VERSION, decode, split};
+use fuminel_sync::{
+    Identity,
+    login::{self, Config, LoginError, Request, Session},
+};
+use gpui::{App, AsyncApp, FutureExt};
+use web_time::SystemTime;
+
+use crate::host;
+
+/// サーバーの設定を覚えておく名前。つながっていなくても開けるようにする。
+const CONFIG: &str = "config";
+const SESSION: &str = "session";
+/// 加わる手続きの途中の、端末の鍵。途中でやり直しても、同じ端末として扱われるようにする。
+const SIGNER: &str = "signer";
+/// Google のログインの間だけ残す値。
+const VERIFIER: &str = "google";
+/// サーバーの返事を待つ長さ。
+const PATIENCE: Duration = Duration::from_secs(20);
+
+pub(crate) fn now() -> u64 {
+    let now = SystemTime::UNIX_EPOCH.elapsed();
+    now.unwrap_or_default().as_secs()
+}
+
+/// アカウントの番号の、名前に使う形。
+pub(crate) fn account_name(account: &Account) -> String {
+    format!("{:032x}", u128::from_be_bytes(*account))
+}
+
+fn identity_name(account: &Account) -> String {
+    format!("identity-{}", account_name(account))
+}
+
+/// 起動するときに読む、ログインの様子。
+pub(crate) struct Kept {
+    pub session: Option<Session>,
+    identities: Vec<(String, Vec<u8>)>,
+    pub verifier: Option<String>,
+}
+
+impl Kept {
+    pub async fn read(cx: &AsyncApp) -> Result<Self, String> {
+        let mut kept = cx.update(|cx| host::get(cx).kept()).await?;
+        let mut take = |name: &str| {
+            let at = kept.iter().position(|(each, _)| each == name)?;
+            Some(kept.swap_remove(at).1)
+        };
+        Ok(Self {
+            session: take(SESSION).and_then(|bytes| Session::from_bytes(&bytes)),
+            verifier: take(VERIFIER).and_then(|bytes| String::from_utf8(bytes).ok()),
+            identities: kept,
+        })
+    }
+
+    /// このアカウントで承認されている、この端末の鍵。
+    pub fn identity(&self, account: &Account) -> Option<Identity> {
+        let name = identity_name(account);
+        let (_, bytes) = self.identities.iter().find(|(each, _)| *each == name)?;
+        Identity::from_bytes(bytes)
+    }
+}
+
+/// サーバーの設定。クラウドを使わないサーバーなら `None`。
+pub(crate) async fn config(cx: &AsyncApp) -> Result<Option<Config>, String> {
+    let host = cx.update(|cx| host::get(cx));
+    let read = |text: &str| serde_json::from_str(text).map_err(|error| error.to_string());
+    let asking = {
+        let host = host.clone();
+        async move {
+            let (status, body) = host.fetch("/config.json", &[], None).await?;
+            if status != 200 {
+                return Err(format!("サーバーの返事が {status} です"));
+            }
+            let config = read(&body)?;
+            host.save(CONFIG, &body);
+            Ok(config)
+        }
+    };
+    match host.load(CONFIG).map(|kept| read(&kept)) {
+        Some(Ok(config)) => {
+            // 待たずに開き、変わっていれば次に開くときに使う。
+            cx.foreground_executor().spawn(asking).detach();
+            Ok(config)
+        }
+        _ => asking.await,
+    }
+}
+
+async fn send(request: Request, cx: &AsyncApp) -> Result<(u16, String), LoginError> {
+    let Request { url, headers, body } = request;
+    let asking = cx.update(|cx| host::get(cx).fetch(&url, &headers, Some(&body)));
+    let answer = asking.with_timeout(PATIENCE, cx.background_executor());
+    let answer = answer.await.map_err(|_| LoginError::Other)?;
+    answer.map_err(|_| LoginError::Other)
+}
+
+/// ログインを頼み、もらった印を残す。
+pub(crate) async fn enter(request: Request, cx: &AsyncApp) -> Result<Session, LoginError> {
+    let (status, body) = send(request, cx).await?;
+    let session = login::read(status, &body, now())?;
+    keep_session(Some(&session), cx).await;
+    Ok(session)
+}
+
+/// メールの番号を送ってもらうなど、中身の無い返事の頼み。
+pub(crate) async fn ask(request: Request, cx: &AsyncApp) -> Result<(), LoginError> {
+    let (status, body) = send(request, cx).await?;
+    login::check(status, &body)
+}
+
+/// 切れそうなら、新しい印をもらう。
+pub(crate) async fn fresh(
+    config: &Config,
+    session: &Session,
+    cx: &AsyncApp,
+) -> Result<Session, LoginError> {
+    match session.expires > now() + 60 {
+        true => Ok(session.clone()),
+        false => enter(config.refresh(session), cx).await,
+    }
+}
+
+async fn keep(name: &str, secret: Option<Vec<u8>>, cx: &AsyncApp) -> Result<(), String> {
+    cx.update(|cx| host::get(cx).keep(name, secret)).await
+}
+
+pub(crate) async fn keep_session(session: Option<&Session>, cx: &AsyncApp) {
+    // 残せなければ、次に開くときにログインし直すことになるだけ。
+    let _ = keep(SESSION, session.map(Session::to_bytes), cx).await;
+}
+
+pub(crate) async fn keep_verifier(verifier: Option<&str>, cx: &AsyncApp) -> Result<(), String> {
+    keep(VERIFIER, verifier.map(|text| text.as_bytes().to_vec()), cx).await
+}
+
+/// 加わる手続きに使う、端末の鍵。
+pub(crate) async fn signer(cx: &AsyncApp) -> Result<Signer, String> {
+    let kept = cx.update(|cx| host::get(cx).kept()).await?;
+    let seed = kept.into_iter().find(|(name, _)| name == SIGNER);
+    let seed = seed.and_then(|(_, seed)| <[u8; 64]>::try_from(seed).ok());
+    if let Some(seed) = seed {
+        return Ok(Signer::from_seed(&seed.into()));
+    }
+    let signer = Signer::new();
+    keep(SIGNER, Some(signer.seed().to_vec()), cx).await?;
+    Ok(signer)
+}
+
+/// 承認された端末の鍵を残す。残せなければ、次に開くときに使えないので、失敗にする。
+pub(crate) async fn keep_identity(identity: &Identity, cx: &AsyncApp) -> Result<(), String> {
+    let name = identity_name(&identity.account);
+    keep(&name, Some(identity.to_bytes()), cx).await?;
+    keep(SIGNER, None, cx).await
+}
+
+/// 端末から、鍵とログインの印を消す。
+pub(crate) fn forget(account: &Account, cx: &App) -> Vec<host::WriteRequest> {
+    let host = host::get(cx);
+    [identity_name(account), SESSION.into(), SIGNER.into()]
+        .iter()
+        .map(|name| host.keep(name, None))
+        .collect()
+}
+
+// --- つなぐ ---
+
+/// 送る側。捨てると切れる。
+#[derive(Clone)]
+pub(crate) struct Sender(Rc<dyn Fn(Vec<u8>)>);
+
+impl Sender {
+    pub fn send(&self, message: &ToServer) {
+        split(message).into_iter().for_each(|chunk| (self.0)(chunk));
+    }
+}
+
+/// サーバーとの1本の接続。
+pub(crate) struct Wire {
+    pub sender: Sender,
+    heard: Receiver<Vec<u8>>,
+}
+
+impl Wire {
+    /// つないで、証明を送り、初めの返事を受け取る。署名に使う1回限りの値も返す。
+    pub async fn open(
+        hello: impl FnOnce(&[u8; 32]) -> ToServer,
+        cx: &AsyncApp,
+    ) -> Result<(Self, [u8; 32], ToClient), String> {
+        let slow = || "サーバーの返事がありません".to_owned();
+        let executor = cx.background_executor();
+        let line = cx.update(|cx| host::get(cx).dial());
+        let line = line.with_timeout(PATIENCE, executor).await;
+        let line = line.map_err(|_| slow())??;
+        let wire = Self {
+            sender: Sender(line.send.into()),
+            heard: line.heard,
+        };
+        let Some(ToClient::Challenge(nonce)) = wire.next(PATIENCE, cx).await else {
+            return Err(slow());
+        };
+        wire.sender.send(&hello(&nonce));
+        let first = wire.next(PATIENCE, cx).await.ok_or_else(slow)?;
+        Ok((wire, nonce, first))
+    }
+
+    /// まだ承認されていない端末としてつなぐ。
+    pub async fn open_as_new(
+        session: &Session,
+        cx: &AsyncApp,
+    ) -> Result<(Self, [u8; 32], ToClient), String> {
+        let token = session.access.clone();
+        let hello = |_: &[u8; 32]| ToServer::Hello {
+            version: VERSION,
+            token,
+            device: None,
+        };
+        Self::open(hello, cx).await
+    }
+
+    /// 次に届いたもの。切れるか、`patience` の間に何も届かなければ `None`。
+    pub async fn next(&self, patience: Duration, cx: &AsyncApp) -> Option<ToClient> {
+        let heard = self.heard.recv();
+        let bytes = heard.with_timeout(patience, cx.background_executor()).await;
+        decode(&bytes.ok()?.ok()?)
+    }
+}
+
+/// 試すたびに待つ長さを伸ばす。
+pub(crate) struct Backoff(Duration);
+
+impl Backoff {
+    const MOST: Duration = Duration::from_secs(60);
+
+    pub fn new() -> Self {
+        Self(Duration::from_secs(1))
+    }
+
+    /// 次に試すまで待つ長さ。サーバーが戻ったときに、どの端末も同時につながないように散らす。
+    pub fn next(&mut self) -> Duration {
+        let [spread] = fuminel_crypto::random();
+        let wait = self.0.mul_f32(0.5 + f32::from(spread) / 255.);
+        self.0 = (self.0 * 2).min(Self::MOST);
+        wait
+    }
+}

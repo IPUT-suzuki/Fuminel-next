@@ -1,4 +1,6 @@
 import { Disk } from './disk.js'
+import { Keys } from './keys.js'
+import * as net from './net.js'
 import { giveWay, open } from './tab.js'
 
 const status = document.querySelector('#status')
@@ -44,14 +46,14 @@ try {
   loading.catch(() => {})
   await open(status)
   const disk = new Disk()
-  const { start, flush } = await loading
-  start(fonts, gothic, disk, (error) => {
+  const { start, flush, set_visible } = await loading
+  start(fonts, gothic, disk, new Keys(), net, (error) => {
     if (error) return fail(error)
     status.remove()
     giveWay(status, flush, disk)
     // 画面を閉じる前に、必ず呼ばれるのはここだけ。
     addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') flush().catch(console.error)
+      set_visible(document.visibilityState !== 'hidden').catch(console.error)
     })
     addEventListener('pagehide', () => flush().catch(console.error))
     // 空きが少なくなったときに、ブラウザが作品を消さないように頼む。

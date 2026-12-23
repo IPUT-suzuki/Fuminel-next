@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{Batch, Field, Id, Line, Op, Order, Paragraph, Parent, State, Value, text::join};
 
@@ -14,6 +14,32 @@ use crate::{Batch, Field, Id, Line, Op, Order, Paragraph, Parent, State, Value, 
 const SENT: u64 = Batch::SELF - 1;
 /// 残した中身の形の番号。読めなくなる変え方をしたら増やす。
 const FORMAT: u8 = 1;
+
+/// 残す部分の、名前と中身。`None` は消す。
+pub type Part = (String, Option<Vec<u8>>);
+
+/// 端末ごとの、最後に当てた変更のまとまり。同じまとまりを2度当てないために使う。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Last {
+    /// その端末で何番目のまとまりか。
+    count: u64,
+    seq: u64,
+    /// 中身の照合値。端末の中身が前の状態に戻ると、同じ番号で違うまとまりができる。
+    digest: u64,
+}
+
+/// クラウドに置いてある、中身の部分との違い。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Cloud {
+    /// クラウドの部分は、この番号までの変更を当てたもの。
+    base: u64,
+    /// `base` のあとで変わった部分の名前と、最後に変えた変更の番号。
+    changed: BTreeMap<String, u64>,
+}
+
+/// 届いた変更の番号が、続きになっていない。間のものを取り直す。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gap;
 
 /// 残した中身を読めない。壊れているか、新しい Fuminel が書いた。
 #[derive(Debug, PartialEq, Eq)]
@@ -39,6 +65,8 @@ pub struct Replica {
     seq: u64,
     sent: Option<Batch>,
     open: Batch,
+    lasts: BTreeMap<Id, Last>,
+    cloud: Cloud,
     /// 確定した中身に、自分の変更を重ねたもの。
     view: State,
     /// 端末にまだ残していない部分の名前。
@@ -57,6 +85,8 @@ impl Replica {
             seq: 0,
             sent: None,
             open: Batch::default(),
+            lasts: BTreeMap::new(),
+            cloud: Cloud::default(),
             view: State::default(),
             dirty: BTreeSet::new(),
             revision: 0,
@@ -226,10 +256,19 @@ impl Replica {
     fn write(&mut self, op: Op) {
         self.view.apply_op(&op, self.me, Batch::SELF);
         self.touch(&op);
+        let key = key(&op);
         self.open.push(op);
         self.dirty.insert("open".into());
-        // 選んだあとの書き込みは、選べたかどうかで結果が変わる。まとめたあとの変更で作り直す。
-        if self.open.chooses() {
+        // 選んだあとに書いたときなど、同じ段落に変更がいくつもあると、前の変更が当たったかどうかで結果が変わる。
+        // まとめたあとの変更で作り直す。
+        if self
+            .open
+            .ops
+            .iter()
+            .filter(|op| self::key(op) == key)
+            .count()
+            > 1
+        {
             self.replay(&BTreeSet::new());
         }
     }
@@ -253,67 +292,208 @@ impl Replica {
 
     // --- 番号を決める ---
 
-    /// 送るまとまり。もう送ってあれば、番号が決まるまで同じものを返す。
-    pub fn outgoing(&mut self) -> Option<&Batch> {
+    /// 送るまとまりと、それがこの端末の何番目か。もう送ってあれば、番号が決まるまで同じものを返す。
+    pub fn outgoing(&mut self) -> Option<(u64, &Batch)> {
         if self.sent.is_none() && !self.open.is_empty() {
             self.sent = Some(std::mem::take(&mut self.open));
             self.dirty.extend(["sent".into(), "open".into()]);
             self.replay(&BTreeSet::new());
         }
-        self.sent.as_ref()
+        let count = self.next_count(self.me);
+        self.sent.as_ref().map(|sent| (count, sent))
+    }
+
+    /// まだ番号の決まっていない、自分の変更がある。
+    pub fn is_pending(&self) -> bool {
+        self.sent.is_some() || !self.open.is_empty()
+    }
+
+    /// これから送るまとまりにある変更の数。
+    pub fn open_len(&self) -> usize {
+        self.open.len()
+    }
+
+    /// 端末 `by` が次に送るまとまりの番号。
+    fn next_count(&self, by: Id) -> u64 {
+        self.lasts.get(&by).map_or(0, |last| last.count) + 1
     }
 
     /// 送ったまとまりが `seq` 番に決まった。
-    pub fn acknowledge(&mut self, seq: u64) {
-        let Some(sent) = self.sent.take() else { return };
+    pub fn acknowledge(&mut self, seq: u64) -> Result<(), Gap> {
+        if seq != self.seq + 1 {
+            return Err(Gap);
+        }
+        let sent = self.sent.take().ok_or(Gap)?;
         self.open.renumber(SENT, seq);
         self.dirty.extend(["sent".into(), "open".into()]);
         self.confirm(&sent, self.me, seq);
+        Ok(())
     }
 
-    /// ほかの端末 `by` の変更が、`seq` 番として届いた。
-    pub fn receive(&mut self, batch: &Batch, by: Id, seq: u64) {
-        self.confirm(batch, by, seq);
-    }
-
-    /// クラウドにつながずに使うときに、自分の変更へ自分で番号を振る。
-    pub fn settle(&mut self) {
-        if self.outgoing().is_some() {
-            self.acknowledge(self.seq + 1);
+    /// 端末 `by` の `count` 番目の変更が、`seq` 番として届いた。
+    pub fn receive(&mut self, batch: &Batch, by: Id, count: u64, seq: u64) -> Result<(), Gap> {
+        if seq != self.seq + 1 || count != self.next_count(by) {
+            return Err(Gap);
         }
+        // 番号が決まったという返事を、受け取れていなかった。
+        if by == self.me && self.sent.as_ref() == Some(batch) {
+            return self.acknowledge(seq);
+        }
+        self.confirm(batch, by, seq);
+        Ok(())
     }
 
     fn confirm(&mut self, batch: &Batch, by: Id, seq: u64) {
         // 当てる前と後の、どちらの場所も残し直す。
-        for op in &batch.ops {
-            self.mark(op);
-        }
+        let mut parts: BTreeSet<String> =
+            batch.ops.iter().filter_map(|op| self.part_of(op)).collect();
+        // 捨てたものは増えるだけなので、長さで分かる。
+        let scrapped = |state: &State| state.scraps().map(|(_, s)| s.text.len()).sum::<usize>();
+        let before = scrapped(&self.confirmed);
         self.confirmed.apply(batch, by, seq);
+        parts.extend(batch.ops.iter().filter_map(|op| self.part_of(op)));
+        if scrapped(&self.confirmed) != before {
+            parts.insert("scraps".into());
+        }
+        let last = Last {
+            count: self.next_count(by),
+            seq,
+            digest: digest(batch),
+        };
+        self.lasts.insert(by, last);
+        parts.insert("lasts".into());
         self.seq = seq;
-        self.dirty.insert("meta".into());
+        if seq > self.cloud.base {
+            let changed = parts.iter().map(|part| (part.clone(), seq));
+            self.cloud.changed.extend(changed);
+        }
+        self.dirty.extend(parts);
+        self.dirty.extend(["meta".into(), "cloud".into()]);
         for op in &batch.ops {
-            self.mark(op);
             self.touch(op);
         }
         let keys = batch.ops.iter().map(key).collect();
         self.replay(&keys);
     }
 
-    /// 変更が当たる部分を、残し直すことにする。
-    fn mark(&mut self, op: &Op) {
-        let part = match op {
+    /// 変更が当たる部分の名前。
+    fn part_of(&self, op: &Op) -> Option<String> {
+        Some(match op {
             Op::Set(_, Field::Wrote(hour), _) => wrote_part(*hour),
             Op::Set(..) => "fields".into(),
             Op::Write { of, .. } => text_part(*of),
-            Op::Choose { id, .. } => {
-                self.dirty.insert("scraps".into());
-                match self.confirmed.paragraph(*id) {
-                    Some(paragraph) => text_part(paragraph.of),
-                    None => return,
-                }
+            Op::Choose { id, .. } => text_part(self.confirmed.paragraph(*id)?.of),
+        })
+    }
+
+    // --- クラウドの部分 ---
+
+    /// クラウドの部分が、何番までの変更を当てたものか。
+    pub fn base(&self) -> u64 {
+        self.cloud.base
+    }
+
+    /// クラウドの部分をいまの確定した中身に替えるときに、送る部分。`None` は消す。
+    pub fn snapshot(&self) -> Vec<Part> {
+        let names = self.cloud.changed.keys();
+        names.map(|name| (name.clone(), self.part(name))).collect()
+    }
+
+    /// クラウドの部分が、`seq` 番までの変更を当てたものに替わった。
+    pub fn rebased(&mut self, seq: u64) {
+        if seq > self.cloud.base {
+            self.cloud.base = seq;
+            self.cloud.changed.retain(|_, changed| *changed > seq);
+            self.dirty.insert("cloud".into());
+        }
+    }
+
+    /// 長く離れていて、変更の続きがもう無いときに、クラウドの部分に合わせる。
+    ///
+    /// `parts` は、いまの番号より後で変わった部分のすべて。まだ送っていない自分の変更は、その上に重ねる。
+    pub fn adopt(
+        &mut self,
+        seq: u64,
+        parts: impl IntoIterator<Item = Part>,
+    ) -> Result<(), Unreadable> {
+        if seq <= self.seq {
+            return Ok(());
+        }
+        let before = (self.confirmed.clone(), self.lasts.clone());
+        self.revision += 1;
+        for (name, bytes) in parts {
+            self.clear(&name);
+            if let Some(bytes) = bytes
+                && (is_local(&name) || self.read(&name, &bytes).is_none())
+            {
+                (self.confirmed, self.lasts) = before;
+                return Err(Unreadable(name));
             }
+            if let Some(of) = name.strip_prefix('p') {
+                let of = Id::from_str_radix(of, 16).unwrap_or_default();
+                self.texts.insert(of, self.revision);
+            }
+            self.dirty.insert(name);
+        }
+        self.confirmed.index();
+        self.seq = seq;
+        self.cloud = Cloud {
+            base: seq,
+            changed: BTreeMap::new(),
         };
-        self.dirty.insert(part);
+        self.dirty.extend(["meta".into(), "cloud".into()]);
+        // 送ったまとまりが、もう入っていることがある。
+        if let (Some(sent), Some(last)) = (&self.sent, self.lasts.get(&self.me))
+            && last.digest == digest(sent)
+            && before.1.get(&self.me).map_or(0, |last| last.count) + 1 == last.count
+        {
+            self.open.renumber(SENT, last.seq);
+            self.sent = None;
+            self.dirty.extend(["sent".into(), "open".into()]);
+        }
+        self.show_all();
+        Ok(())
+    }
+
+    /// クラウドの部分 `parts` が、手元の中身の続きではない。
+    ///
+    /// クラウドが前の状態に戻ったあとで、ほかの端末が書き進めると起きる。そのまま合わせると、手元の文が消える。
+    pub fn is_forked(&self, parts: &[Part]) -> bool {
+        let found = parts.iter().find(|(name, _)| name == "lasts");
+        let lasts = found.and_then(|(_, bytes)| unpack(bytes.as_deref()?));
+        let theirs: BTreeMap<Id, Last> = lasts.unwrap_or_default();
+        self.lasts.iter().any(|(by, mine)| {
+            theirs.get(by).is_none_or(|theirs| {
+                theirs.count < mine.count
+                    || theirs.count == mine.count && theirs.digest != mine.digest
+            })
+        })
+    }
+
+    /// 部分 `name` にあるものを、確定した中身から外す。
+    fn clear(&mut self, name: &str) {
+        let state = &mut self.confirmed;
+        match name.split_at_checked(1) {
+            _ if name == "fields" => state
+                .fields
+                .retain(|(_, field), _| matches!(field, Field::Wrote(_))),
+            _ if name == "scraps" => state.scraps.clear(),
+            _ if name == "lasts" => self.lasts.clear(),
+            Some(("w", _)) => state.fields.retain(
+                |(_, field), _| !matches!(field, Field::Wrote(hour) if wrote_part(*hour) == name),
+            ),
+            Some(("p", of)) => {
+                let of = Id::from_str_radix(of, 16).unwrap_or_default();
+                state.paragraphs.retain(|_, paragraph| paragraph.of != of);
+            }
+            _ => {}
+        }
+    }
+
+    /// 見せる中身を、すべて作り直す。
+    fn show_all(&mut self) {
+        self.view = self.confirmed.clone();
+        self.replay(&BTreeSet::new());
     }
 
     /// `keys` と、自分の変更のある所の、見せる中身を作り直す。
@@ -363,7 +543,7 @@ impl Replica {
     }
 
     /// 前に呼んでから変わった部分の、名前と中身。`None` は消す。残せなかったら [`Self::mark_dirty`] で戻す。
-    pub fn take_dirty(&mut self) -> Vec<(String, Option<Vec<u8>>)> {
+    pub fn take_dirty(&mut self) -> Vec<Part> {
         let names = std::mem::take(&mut self.dirty);
         names
             .into_iter()
@@ -382,6 +562,8 @@ impl Replica {
         let state = &self.confirmed;
         match name.split_at_checked(1)? {
             _ if name == "meta" => Some(pack(&self.seq)),
+            _ if name == "cloud" => Some(pack(&self.cloud)),
+            _ if name == "lasts" => Some(pack(&self.lasts)),
             _ if name == "sent" => self.sent.as_ref().map(pack),
             _ if name == "open" => (!self.open.is_empty()).then(|| pack(&self.open)),
             _ if name == "fields" => {
@@ -415,15 +597,94 @@ impl Replica {
             replica.read(&name, &bytes).ok_or(Unreadable(name))?;
         }
         replica.confirmed.index();
-        replica.view = replica.confirmed.clone();
-        replica.replay(&BTreeSet::new());
+        replica.show_all();
+        // クラウドにつなぐ前に残したもの。
+        if replica.seq > 0 && replica.lasts.is_empty() {
+            replica.restart();
+        }
         Ok(replica)
+    }
+
+    /// すべてを、これから送る変更に直す。クラウドには、まだ何も無いものとして扱う。
+    ///
+    /// クラウドにつなぐ前の Fuminel が残したものと、クラウドの中身が前の状態に戻っていたときに使う。
+    /// クラウドに同じものがあれば、重ねても増えない。
+    pub fn restart(&mut self) {
+        // まだ送っていない変更も、見せている中身に入っている。
+        self.dirty.extend(self.part_names());
+        self.sent = None;
+        self.open = Batch::default();
+        let state = std::mem::take(&mut self.view);
+        self.confirmed = State::default();
+        self.lasts.clear();
+        self.cloud = Cloud::default();
+        for ((id, field), value) in &state.fields {
+            // 初めからロックしてあると、本文を足せない。
+            if *field != Field::Locked {
+                self.open.push(Op::Set(*id, *field, Some(value.clone())));
+            }
+        }
+        for (id, paragraph) in &state.paragraphs {
+            for version in paragraph.versions.iter().filter(|v| v.text.is_some()) {
+                self.open.push(Op::Write {
+                    id: *id,
+                    of: paragraph.of,
+                    order: paragraph.order.clone(),
+                    base: 0,
+                    text: version.text.clone(),
+                });
+            }
+        }
+        for ((id, field), value) in &state.fields {
+            if *field == Field::Locked {
+                self.open.push(Op::Set(*id, *field, Some(value.clone())));
+            }
+        }
+        // 捨てたものは、同じ段落に2度書いて、もう一度捨てる。
+        for scrap in state.scraps.values() {
+            let id = crate::new_id();
+            for (base, text) in [
+                (0, Some(scrap.text.clone())),
+                (0, Some("".into())),
+                (Batch::SELF, None),
+            ] {
+                self.open.ops.push(Op::Write {
+                    id,
+                    of: scrap.of,
+                    order: Order::default(),
+                    base,
+                    text,
+                });
+            }
+        }
+        self.seq = 0;
+        let local = ["meta", "cloud", "sent", "open"];
+        self.dirty.extend(local.map(String::from));
+        self.revision += 1;
+        let revision = self.revision;
+        let texts = state.paragraphs.values().map(|p| (p.of, revision));
+        self.texts.extend(texts);
+        self.show_all();
+    }
+
+    /// クラウドにも置く部分のうち、いまあるものの名前。
+    pub fn part_names(&self) -> BTreeSet<String> {
+        let state = &self.confirmed;
+        let fields = state.fields.keys().map(|(_, field)| match field {
+            Field::Wrote(hour) => wrote_part(*hour),
+            _ => "fields".into(),
+        });
+        let texts = state.lines.keys().map(|of| text_part(*of));
+        let others = ["fields", "scraps", "lasts"].map(String::from);
+        fields.chain(texts).chain(others).collect()
     }
 
     fn read(&mut self, name: &str, bytes: &[u8]) -> Option<()> {
         let state = &mut self.confirmed;
         match name.split_at_checked(1)? {
             _ if name == "meta" => self.seq = unpack(bytes)?,
+            _ if name == "cloud" => self.cloud = unpack(bytes)?,
+            _ if name == "lasts" => self.lasts = unpack(bytes)?,
             _ if name == "sent" => self.sent = Some(unpack(bytes)?),
             _ if name == "open" => self.open = unpack(bytes)?,
             _ if name == "scraps" => state.scraps = unpack(bytes)?,
@@ -454,6 +715,20 @@ fn key(op: &Op) -> Key {
         Op::Set(id, field, _) => Key::Field(*id, *field),
         Op::Write { id, .. } | Op::Choose { id, .. } => Key::Paragraph(*id),
     }
+}
+
+/// 端末にだけ残す部分か。
+fn is_local(name: &str) -> bool {
+    matches!(name, "meta" | "cloud" | "sent" | "open")
+}
+
+/// まとまりの中身の照合値（FNV-1a）。偽物を見つけるのは暗号の仕事で、ここでは取り違えだけを見つける。
+fn digest(batch: &Batch) -> u64 {
+    pack(batch)
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+        })
 }
 
 fn text_part(of: Id) -> String {

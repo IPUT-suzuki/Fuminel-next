@@ -5,14 +5,30 @@ const EPISODE: Id = 10;
 
 /// サーバーの代わり。届いた順に番号を付けて、みんなに配る。
 #[derive(Default)]
-struct Server(Vec<(Id, Batch)>);
+struct Server {
+    log: Vec<(Id, u64, Batch)>,
+    /// クラウドの部分と、替えたときの番号。
+    parts: BTreeMap<String, (u64, Option<Vec<u8>>)>,
+    /// この番号までの変更は、もう配らない。
+    base: u64,
+}
 
 impl Server {
+    /// 番号を付ける。もう受け取っていれば、何もしない。
+    fn push(&mut self, replica: &mut Replica) {
+        let me = replica.me;
+        let last = self.log.iter().rfind(|(by, ..)| *by == me);
+        let last = last.map_or(0, |(_, count, _)| *count);
+        if let Some((count, batch)) = replica.outgoing()
+            && count == last + 1
+        {
+            self.log.push((me, count, batch.clone()));
+        }
+    }
+
     fn take(&mut self, replica: &mut Replica) {
         self.give(replica);
-        if let Some(batch) = replica.outgoing().cloned() {
-            self.0.push((replica.me, batch));
-        }
+        self.push(replica);
         self.give(replica);
     }
 
@@ -23,16 +39,28 @@ impl Server {
 
     fn give_one(&self, replica: &mut Replica) -> bool {
         let seq = replica.seq() + 1;
-        match self.0.get(seq as usize - 1) {
-            None => false,
-            Some((by, _)) if *by == replica.me => {
-                replica.acknowledge(seq);
-                true
+        if seq <= self.base {
+            let parts = self.parts.iter().filter(|(_, (at, _))| *at >= seq);
+            let parts = parts.map(|(name, (_, bytes))| (name.clone(), bytes.clone()));
+            replica.adopt(self.base, parts.collect::<Vec<_>>()).unwrap();
+            return true;
+        }
+        let Some((by, count, batch)) = self.log.get(seq as usize - 1) else {
+            return false;
+        };
+        replica.receive(batch, *by, *count, seq).unwrap();
+        true
+    }
+
+    /// クラウドの部分を、`replica` の確定した中身に替える。
+    fn compact(&mut self, replica: &mut Replica) {
+        if replica.base() == self.base && replica.seq() > self.base {
+            let seq = replica.seq();
+            for (name, bytes) in replica.snapshot() {
+                self.parts.insert(name, (seq, bytes));
             }
-            Some((by, batch)) => {
-                replica.receive(batch, *by, seq);
-                true
-            }
+            self.base = seq;
+            replica.rebased(seq);
         }
     }
 }
@@ -66,7 +94,7 @@ fn versions(replica: &Replica) -> Vec<Vec<&str>> {
 
 #[test]
 fn text_goes_in_and_out() {
-    let mut replica = Replica::new(1);
+    let (mut server, mut replica) = (Server::default(), Replica::new(1));
     for text in [
         "海",
         "海\n空",
@@ -78,7 +106,7 @@ fn text_goes_in_and_out() {
     ] {
         type_text(&mut replica, text);
         assert_eq!(replica.text(EPISODE), text);
-        replica.settle();
+        server.take(&mut replica);
         assert_eq!(replica.text(EPISODE), text);
     }
 }
@@ -268,11 +296,12 @@ fn any_order_of_syncing_ends_in_the_same_state() {
         let mut server = Server::default();
         let mut replicas: Vec<Replica> = (1..=3).map(Replica::new).collect();
         let mut disks: Vec<BTreeMap<String, Vec<u8>>> = vec![BTreeMap::new(); 3];
+        let mut old_disks = disks.clone();
         replicas[0].add(EPISODE, Parent::Root);
         for step in 0..120 {
             let who = random(3);
             let replica = &mut replicas[who];
-            match random(12) {
+            match random(14) {
                 0..=4 if !replica.state().locked(EPISODE) => {
                     let mut lines: Vec<String> = replica
                         .text(EPISODE)
@@ -286,8 +315,16 @@ fn any_order_of_syncing_ends_in_the_same_state() {
                         _ => lines[at] = format!("{who}-{step}"),
                     }
                     let text = lines.join("\n");
-                    // 版が2つある段落を消すと、もう片方の版が出る。選んだ版が消されていたときも同じ。
-                    let split = replica.split().next().is_some() || replica.open.chooses();
+                    // 版が2つある段落を消すと、もう片方の版が出る。確定した中身にだけ2つあるときや、
+                    // 選んだ版がもう無かったときも同じ。
+                    let ops = || replica.open.ops.iter().map(key);
+                    let split = replica.split().next().is_some()
+                        || replica
+                            .confirmed
+                            .paragraphs
+                            .values()
+                            .any(Paragraph::is_split)
+                        || ops().collect::<BTreeSet<_>>().len() < ops().count();
                     type_text(replica, &text);
                     assert!(split || replica.text(EPISODE) == text, "種 {seed}");
                 }
@@ -305,6 +342,9 @@ fn any_order_of_syncing_ends_in_the_same_state() {
                 }
                 7 => {
                     // 残してあるものから読み直す。
+                    if random(4) == 0 {
+                        old_disks[who] = disks[who].clone();
+                    }
                     for (name, bytes) in replica.take_dirty() {
                         match bytes {
                             Some(bytes) => disks[who].insert(name, bytes),
@@ -317,17 +357,22 @@ fn any_order_of_syncing_ends_in_the_same_state() {
                     *replica = again;
                 }
                 8 | 9 => drop(server.give_one(replica)),
-                _ => {
-                    // 送ったあと、番号が決まるまでの間に書くことがある。
-                    let sent = server
-                        .0
-                        .iter()
-                        .skip(replica.seq() as usize)
-                        .any(|(by, _)| *by == replica.me);
-                    if !sent && let Some(batch) = replica.outgoing().cloned() {
-                        server.0.push((replica.me, batch));
+                10 => {
+                    server.compact(replica);
+                    let base = server.base;
+                    for replica in &mut replicas {
+                        // つながっている端末には、替わったことが伝わる。
+                        if random(2) == 0 && replica.seq() >= base {
+                            replica.rebased(base);
+                        }
                     }
                 }
+                11 if random(8) == 0 => {
+                    // 端末の中身が、前の状態に戻る。
+                    disks[who] = old_disks[who].clone();
+                    *replica = Replica::load(replica.me, disks[who].clone()).unwrap();
+                }
+                _ => server.push(replica),
             }
         }
         for _ in 0..3 {
@@ -337,9 +382,89 @@ fn any_order_of_syncing_ends_in_the_same_state() {
             });
         }
         replicas.iter_mut().for_each(|replica| server.give(replica));
+        // 初めてつないだ端末も、同じ中身になる。
+        replicas.push(Replica::new(4));
+        server.give(&mut replicas[3]);
         for replica in &replicas {
             assert_eq!(replica.state(), replicas[0].state(), "種 {seed}");
             assert_eq!(replica.confirmed, replica.view, "種 {seed}");
+            assert_eq!(replica.lasts, replicas[0].lasts, "種 {seed}");
         }
+    }
+}
+
+/// クラウドにつなぐ前に書いたものは、つないだときにすべて送る。
+#[test]
+fn what_was_written_before_the_cloud_is_sent() {
+    let mut old = Replica::new(1);
+    old.add(EPISODE, Parent::Root);
+    type_text(&mut old, "海\n空");
+    old.set(EPISODE, Field::Locked, Some(Value::Flag(true)));
+    let mut disk: BTreeMap<_, _> = BTreeMap::new();
+    let batch = std::mem::take(&mut old.open);
+    old.confirm(&batch, 1, 1);
+    for (name, bytes) in old.take_dirty() {
+        if let Some(bytes) = bytes.filter(|_| !matches!(&*name, "lasts" | "cloud")) {
+            disk.insert(name, bytes);
+        }
+    }
+    let mut new = Replica::load(1, disk).unwrap();
+    let (mut server, mut other) = (Server::default(), Replica::new(2));
+    assert_eq!((new.seq(), new.is_pending()), (0, true));
+    server.take(&mut new);
+    server.give(&mut other);
+    assert_eq!(other.text(EPISODE), "海\n空");
+    assert!(other.state().locked(EPISODE));
+    assert_eq!(other.split().count(), 0);
+}
+
+#[test]
+fn a_hole_in_what_arrives_is_told() {
+    let (mut server, mut a, mut b) = pair("海");
+    for text in ["空", "山"] {
+        type_text(&mut a, text);
+        server.take(&mut a);
+    }
+    let (by, count, batch) = server.log[2].clone();
+    assert_eq!(b.receive(&batch, by, count, 3), Err(Gap));
+    assert_eq!(b.receive(&batch, by, count, 2), Err(Gap));
+    server.give(&mut b);
+    assert_eq!(b.text(EPISODE), "山");
+}
+
+/// クラウドの中身が、控えから前の状態に戻った。端末にあるものを送り直して、元に戻す。
+#[test]
+fn a_cloud_that_went_back_is_filled_again() {
+    let (mut server, mut a, mut b) = pair("海");
+    type_text(&mut a, "青い海");
+    type_text(&mut b, "赤い海");
+    server.take(&mut a);
+    server.take(&mut b);
+    let (id, keep) = b
+        .split()
+        .map(|(id, p)| (id, p.versions[0].seq))
+        .next()
+        .unwrap();
+    b.choose(id, keep);
+    server.take(&mut b);
+    server.give(&mut a);
+    type_text(&mut a, "青い海\n空");
+    server.take(&mut a);
+    server.give(&mut b);
+    server.log.truncate(1);
+    type_text(&mut a, "青い海\n空\n山");
+    for replica in [&mut a, &mut b] {
+        replica.restart();
+        server.take(replica);
+        server.take(replica);
+    }
+    server.give(&mut a);
+    assert_eq!(a.state(), b.state());
+    assert_eq!(a.lines(EPISODE).len(), 3);
+    let texts: Vec<_> = a.state().scraps().map(|(_, scrap)| &*scrap.text).collect();
+    assert!(texts.contains(&"赤い海"));
+    let kept = versions(&a).concat();
+    for text in ["青い海", "空", "山"] {
+        assert!(kept.contains(&text));
     }
 }

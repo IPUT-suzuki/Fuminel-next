@@ -17,11 +17,11 @@ use gpui::{
 
 use crate::{
     assets::PANEL_RIGHT,
+    cloud,
     desk::{Desk, OpenRight},
-    display::Display,
     frame::{TOP_HEIGHT, is_compact, side_panel},
     library::{self, Library, OpenWork},
-    look::theme,
+    notices::Notices,
     outline::{self, Grabbed, Outline, Selected},
     plugins::{Entry, Plugins},
     settings::{self, Chosen, Settings},
@@ -95,19 +95,15 @@ pub(crate) struct Shell {
     /// 本棚や執筆画面の代わりに、設定を出す。
     settings_open: bool,
     focus: FocusHandle,
-    _appearance: [Subscription; 2],
     _online: Subscription,
+    _cloud: Option<Subscription>,
+    notices: Entity<Notices>,
     _focus_lost: Subscription,
 }
 
 impl Shell {
     pub fn new(plugins: Vec<Rc<dyn Plugin>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.set_global(Frame::default());
-        paint(window, cx);
-        let appearance = [
-            cx.observe_window_appearance(window, |_, window, cx| paint(window, cx)),
-            cx.observe_global_in::<Display>(window, |_, window, cx| paint(window, cx)),
-        ];
         let plugins = cx.new(|cx| Plugins::new(plugins, cx));
         let switched = cx.observe_in(&plugins, window, |shell, _, window, cx| {
             shell.refresh_plugins(window, cx);
@@ -147,7 +143,8 @@ impl Shell {
             _settings: settings_events,
             settings_open: false,
             focus,
-            _appearance: appearance,
+            _cloud: cloud::get(cx).map(|cloud| cx.observe(&cloud, |_, _, cx| cx.notify())),
+            notices: cx.new(|_| Notices::default()),
             _online: cx.observe_global::<Online>(|_, cx| cx.notify()),
             // 焦点のある欄が、サイドバーごと閉じるなどして消えても、キーを受けられるようにする。
             _focus_lost: cx
@@ -378,12 +375,13 @@ impl Shell {
 
     fn status(&self, cx: &App) -> Status {
         let online = cx.try_global::<Online>().is_none_or(|online| online.0);
-        let saved = self.library.read(cx).status(cx);
-        saved.max(if online {
+        let synced = cloud::get(cx).map_or(Status::Saved, |cloud| cloud.read(cx).status());
+        let linked = if online {
             Status::Saved
         } else {
             Status::Offline
-        })
+        };
+        self.library.read(cx).status(cx).max(synced).max(linked)
     }
 
     fn sidebar_open(&self, compact: bool) -> bool {
@@ -740,6 +738,11 @@ impl Render for Shell {
         let frame = cx.global_mut::<Frame>();
         frame.rail_width = px(RAIL_WIDTH);
         frame.right_edge = px(TOP_HEIGHT)..window.viewport_size().height - status;
+        let writing = self.writing_shown();
+        let outline = self.writing().map(|writing| writing.outline.clone());
+        let outline = outline.filter(|_| writing);
+        self.notices
+            .update(cx, |notices, cx| notices.show(outline, cx));
         let left = div()
             .h_full()
             .flex()
@@ -774,8 +777,8 @@ impl Render for Shell {
                             )
                             .child(side)
                     })),
-            );
-        let writing = self.writing_shown();
+            )
+            .when(covered, |left| left.child(self.notices.clone()));
         let overlays: Vec<_> = self
             .contributed(cx)
             .filter(|_| writing)
@@ -797,15 +800,22 @@ impl Render for Shell {
                 self.library.clone().into_any_element()
             }
         };
+        let faces = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .when(!right_covers, |faces| faces.child(page))
+            .when(right_shown, |faces| {
+                faces.child(self.right(compact, widths.right, cx))
+            });
         let work = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
-            .when(!right_covers, |work| work.child(page))
-            .when(right_shown, |work| {
-                work.child(self.right(compact, widths.right, cx))
-            });
+            .flex_col()
+            .child(faces)
+            .child(self.notices.clone());
         let root = div()
             .capture_key_down(cx.listener(Self::press))
             .on_action(cx.listener(|shell, _: &ShowDesk, window, cx| shell.reveal_desk(window, cx)))
@@ -844,13 +854,6 @@ impl Render for Shell {
             .when(!covered, |root| root.children(overlays));
         egpui::focus::root(root, &self.focus, cx)
     }
-}
-
-/// 端末と設定に合わせて、明暗を決める。
-fn paint(window: &Window, cx: &mut App) {
-    let appearance = Display::get(cx).appearance(window.appearance());
-    cx.set_global(theme(appearance));
-    cx.refresh_windows();
 }
 
 /// 左の帯と、その上に置くボタン。

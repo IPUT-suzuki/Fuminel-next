@@ -1,8 +1,11 @@
 // 作品などの中身を、この端末のブラウザに残す（IndexedDB）。
 
 const STORE = 'parts'
+/** いま使っているタブの印を残す所。 */
+const HOLDER = '#tab'
 
-function done(request) {
+/** IndexedDB の頼みを、promise にする。 */
+export function done(request) {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error)
@@ -12,11 +15,15 @@ function done(request) {
 export class Disk {
   #opening
   #closed = false
+  #id = crypto.getRandomValues(new Uint8Array(16)).join()
 
   constructor() {
     const request = indexedDB.open('fuminel', 1)
     request.onupgradeneeded = () => request.result.createObjectStore(STORE)
-    this.#opening = done(request)
+    this.#opening = done(request).then(async (base) => {
+      await done(base.transaction(STORE, 'readwrite').objectStore(STORE).put(this.#id, HOLDER))
+      return base
+    })
     // 使うときに失敗を伝える。
     this.#opening.catch(() => {})
   }
@@ -38,6 +45,8 @@ export class Disk {
     if (this.#closed) throw new Error('ほかのタブで開いています')
     const transaction = base.transaction(STORE, 'readwrite', { durability: 'strict' })
     const store = transaction.objectStore(STORE)
+    // 止まっていたタブが動き出したときに、引き継いだタブの中身を書き替えさせない。
+    if ((await done(store.get(HOLDER))) !== this.#id) throw new Error('ほかのタブで開いています')
     for (const [name, value] of parts) {
       if (value === undefined) store.delete(name)
       else store.put(value, name)

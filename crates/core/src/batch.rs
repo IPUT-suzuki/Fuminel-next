@@ -4,7 +4,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Field, Id, Order, Value};
+use crate::{
+    Field, Id, Order, Value,
+    replica::{pack, unpack},
+};
 
 /// 1つの変更。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,9 +42,16 @@ impl Batch {
         self.ops.is_empty()
     }
 
-    /// 段落の版を選ぶ変更がある。
-    pub(crate) fn chooses(&self) -> bool {
-        self.ops.iter().any(|op| matches!(op, Op::Choose { .. }))
+    pub(crate) fn len(&self) -> usize {
+        self.ops.len()
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        pack(self)
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        unpack(bytes)
     }
 
     /// 変更を足す。同じ所を続けて書いたときは、あとのものだけを残す。

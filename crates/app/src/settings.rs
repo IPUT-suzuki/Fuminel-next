@@ -19,12 +19,14 @@ use gpui::{
 
 use crate::{
     assets::{KEYBOARD, PUZZLE},
+    cloud,
     display::Display,
     frame::{is_compact, page_frame, side_panel},
     plugins::Plugins,
     scroll::stop_at_ends,
     shortcuts::Command,
 };
+use account::Ask;
 use display::Fields;
 use shortcuts::Recording;
 
@@ -34,12 +36,13 @@ const WIDTH: f32 = 760.;
 const TWO_COLUMNS: f32 = 720.;
 
 /// アカウントの項目のうち、検索で当てる言葉。
-const ACCOUNT_ITEMS: [&str; 7] = [
+const ACCOUNT_ITEMS: [&str; 8] = [
     "プロフィール",
-    "名前",
     "メールアドレス",
-    "プラン 無料 Plus",
-    "ログイン中の端末",
+    "プラン 無料",
+    "同期 クラウドの容量",
+    "ログイン中の端末 外す",
+    "復元コード 24語 控えを確かめる 作り直す",
     "ログアウト",
     "アカウントを削除",
 ];
@@ -83,8 +86,7 @@ impl Section {
     /// 題の下に出す説明。
     fn note(self, mac: bool) -> Option<&'static str> {
         match self {
-            Self::Account => Some("仮の画面です。中身は見本で、ボタンはまだ動きません。"),
-            Self::Display => None,
+            Self::Account | Self::Display => None,
             Self::Shortcuts if cfg!(target_family = "wasm") => Some(if mac {
                 "キーを押すと変えられます。⌘ + W・T・N など、ブラウザが先に使うキーは選べません。"
             } else {
@@ -114,6 +116,9 @@ pub(crate) struct Settings {
     /// キーの入力を待っている操作。
     recording: Option<Recording>,
     fields: Fields,
+    /// 「アカウント」で開いている窓。
+    ask: Option<Ask>,
+    _cloud: Option<Subscription>,
     /// プラグインの一覧の絞り込み。`None` なら全部、`Some` ならオンかオフのもの。
     plugin_filter: Option<bool>,
     plugin_search: Entity<TextInput>,
@@ -159,6 +164,8 @@ impl Settings {
             section: Section::Account,
             recording: None,
             fields: Fields::new(window, cx),
+            ask: None,
+            _cloud: cloud::get(cx).map(|cloud| cx.observe(&cloud, |_, _, cx| cx.notify())),
             plugin_filter: None,
             plugin_search,
             search,
@@ -176,6 +183,7 @@ impl Settings {
     /// 開き直したときのために、はじめの分類に戻す。
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.section = Section::Account;
+        self.ask = None;
         self.recording = None;
         self.scroll = ScrollHandle::new();
         self.plugin_filter = None;
@@ -191,6 +199,7 @@ impl Settings {
 
     fn choose(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
+        self.ask = None;
         self.recording = None;
         self.scroll = ScrollHandle::new();
         cx.emit(Chosen);
@@ -274,7 +283,7 @@ impl Render for Settings {
         let (section, compact) = (self.section, is_compact(window));
         let two_columns = self.width >= TWO_COLUMNS;
         let content = match section {
-            Section::Account => account::page(),
+            Section::Account => self.account_page(cx),
             Section::Display => display::page(&self.fields, compact, cx),
             Section::Shortcuts => self.shortcuts_page(two_columns, cx),
             Section::Plugins => self.plugins_page(compact, two_columns, cx),

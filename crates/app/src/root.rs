@@ -1,0 +1,311 @@
+//! 窓のいちばん外側。ログインが要るうちはその画面を、済んだら画面の枠を出す。
+
+use fuminel_crypto::pairing::Scanned;
+use fuminel_sync::{
+    Identity,
+    login::{Config, Session},
+};
+use gpui::{
+    AppContext, AsyncApp, Context, Entity, FocusHandle, Subscription, Window, div, prelude::*, px,
+    relative,
+};
+
+use egpui::ActiveTheme;
+
+use crate::{
+    cloud::{self, Cloud, CloudEvent, Leaving},
+    display::Display,
+    document,
+    gate::{Arrival, Entered, Gate},
+    host,
+    login::{self, Kept},
+    look::paint,
+    shell::Shell,
+};
+
+/// アカウントを消したときに端末から消すもの。文書と、文書と一緒に残すもの。
+const PREFIXES: [&str; 4] = ["library/", "work-", "summary/", "synced/"];
+
+/// 起動して初めに出すもの。
+pub(crate) struct Start {
+    config: Option<Config>,
+    kept: Option<Kept>,
+    arrival: Arrival,
+    /// クラウドを使い始めている。
+    ready: bool,
+}
+
+impl Start {
+    /// 窓を開く前に、初めに出すものを決める。
+    pub async fn read(cx: &AsyncApp) -> Result<Self, String> {
+        let config = login::config(cx).await?;
+        let arrival = cx.update(|cx| Arrival::read(cx));
+        let mut start = Self {
+            config,
+            kept: None,
+            arrival,
+            ready: false,
+        };
+        let Some(config) = &start.config else {
+            return Ok(start);
+        };
+        let mut kept = Kept::read(cx).await?;
+        let session = kept.session.clone();
+        let identity = session.as_ref().and_then(|s| kept.identity(&s.account));
+        // Google から戻ってきたら、先にログインを終える。
+        let google = matches!(start.arrival, Arrival::Google(_));
+        if let (Some(session), Some(identity), false) = (session, identity, google) {
+            let scanned = match &start.arrival {
+                Arrival::Pair(bytes) => Scanned::from_bytes(bytes),
+                _ => None,
+            };
+            kept.session = None;
+            Cloud::start(config.clone(), session, identity, scanned, cx).await?;
+            start.ready = true;
+        }
+        start.kept = Some(kept);
+        Ok(start)
+    }
+}
+
+enum Page {
+    /// ログインの画面。`Shell` は、途中でログインし直しているときの、戻る先。
+    Gate(
+        Entity<Gate>,
+        Option<Box<Page>>,
+        #[expect(dead_code)] Subscription,
+    ),
+    Shell(Entity<Shell>, #[expect(dead_code)] Option<Subscription>),
+    /// 切り替えている途中。
+    Blank,
+}
+
+pub(crate) struct Root {
+    config: Option<Config>,
+    page: Page,
+    arrival: Arrival,
+    /// ログインの画面で、キーを受ける。
+    focus: FocusHandle,
+    _appearance: [Subscription; 2],
+}
+
+impl Root {
+    pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        paint(window, cx);
+        let mut root = Self {
+            config: start.config,
+            page: Page::Blank,
+            arrival: start.arrival,
+            focus: cx.focus_handle(),
+            _appearance: [
+                cx.observe_window_appearance(window, |_, window, cx| paint(window, cx)),
+                cx.observe_global_in::<Display>(window, |_, window, cx| paint(window, cx)),
+            ],
+        };
+        match (&root.config, start.kept) {
+            (Some(config), Some(kept)) if !start.ready => {
+                let can_skip = kept
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| kept.identity(&session.account).is_some());
+                let config = config.clone();
+                root.show_gate(config, &kept, can_skip, window, cx);
+            }
+            _ => root.show_shell(window, cx),
+        }
+        root
+    }
+
+    fn show_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shell = cx.new(|cx| Shell::new(crate::plugins(), window, cx));
+        let left = cloud::get(cx).map(|cloud| {
+            cx.subscribe_in(&cloud, window, |root, cloud, event, window, cx| {
+                if let CloudEvent::Left(leaving) = event {
+                    root.leave(cloud, *leaving, window, cx);
+                }
+            })
+        });
+        self.page = Page::Shell(shell, left);
+        cx.notify();
+    }
+
+    fn show_gate(
+        &mut self,
+        config: Config,
+        kept: &Kept,
+        can_skip: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let arrival = std::mem::replace(&mut self.arrival, Arrival::None);
+        let gate = cx.new(|cx| Gate::new(config, kept, &arrival, can_skip, window, cx));
+        if let Arrival::Pair(_) = arrival {
+            // この端末もまだ加わっていなければ、終わってから答える。
+            self.arrival = arrival;
+        }
+        let entered = cx.subscribe_in(&gate, window, |root, _, entered: &Entered, window, cx| {
+            root.enter(entered, window, cx);
+        });
+        let before = std::mem::replace(&mut self.page, Page::Blank);
+        let before = matches!(before, Page::Shell(..)).then(|| Box::new(before));
+        self.page = Page::Gate(gate, before, entered);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// 切れたログインを、やり直してもらう。
+    pub fn log_in_again(window: &mut Window, cx: &mut gpui::App) {
+        let Some(Some(root)) = window.root::<Self>() else {
+            return;
+        };
+        root.update(cx, |root, cx| {
+            let Some(config) = root.config.clone() else {
+                return;
+            };
+            cx.spawn_in(window, async move |root, cx| {
+                let kept = Kept::read(cx).await;
+                root.update_in(cx, |root, window, cx| {
+                    if let (Ok(kept), Page::Shell(..)) = (kept, &root.page) {
+                        root.show_gate(config, &kept, true, window, cx);
+                    }
+                })
+            })
+            .detach();
+        });
+    }
+
+    /// ログインが終わった。
+    fn enter(&mut self, entered: &Entered, window: &mut Window, cx: &mut Context<Self>) {
+        let Page::Gate(_, before, _) = &mut self.page else {
+            return;
+        };
+        let before = before.take();
+        let Some((session, identity)) = entered.take() else {
+            // ログインしないで、端末の作品を開く。
+            return match before {
+                Some(before) => {
+                    self.page = *before;
+                    cx.notify();
+                }
+                None => self.restart(None, window, cx),
+            };
+        };
+        self.restart(Some((session, identity)), window, cx);
+    }
+
+    /// 書いたものを残し終えてから、このアカウントの中身で始め直す。
+    fn restart(
+        &mut self,
+        account: Option<(Session, Identity)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(config) = self.config.clone() else {
+            return;
+        };
+        self.page = Page::Blank;
+        let scanned = match std::mem::replace(&mut self.arrival, Arrival::None) {
+            Arrival::Pair(bytes) => Scanned::from_bytes(&bytes),
+            _ => None,
+        };
+        let saving = document::flush(cx);
+        cx.spawn_in(window, async move |root, cx| {
+            for saving in saving {
+                let _ = saving.await;
+            }
+            let account = match account {
+                Some(account) => Some(account),
+                None => {
+                    let kept = Kept::read(cx).await?;
+                    let session = kept.session.clone();
+                    session.and_then(|session| {
+                        let identity = kept.identity(&session.account)?;
+                        Some((session, identity))
+                    })
+                }
+            };
+            cx.update(|_, cx| Cloud::stop(cx))
+                .map_err(|e| e.to_string())?;
+            if let Some((session, identity)) = account {
+                Cloud::start(config, session, identity, scanned, cx).await?;
+            }
+            root.update_in(cx, |root, window, cx| root.show_shell(window, cx))
+                .map_err(|error| error.to_string())
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// この端末では開けなくなったので、ログインの画面に戻す。
+    fn leave(
+        &mut self,
+        cloud: &Entity<Cloud>,
+        leaving: Leaving,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(config), Page::Shell(..)) = (self.config.clone(), &self.page) else {
+            return;
+        };
+        let account = cloud.read(cx).account();
+        if leaving == Leaving::SignedOut {
+            let ending = cloud.read(cx).end_session();
+            cx.spawn(async move |_, cx| {
+                let _ = login::ask(ending, cx).await;
+            })
+            .detach();
+        }
+        let mut waiting = document::flush(cx);
+        self.page = Page::Blank;
+        waiting.extend(login::forget(&account, cx));
+        cx.spawn_in(window, async move |root, cx| {
+            for waiting in waiting {
+                let _ = waiting.await;
+            }
+            if leaving == Leaving::Deleted {
+                let erasing = cx.update(|_, cx| host::erase(&PREFIXES, cx));
+                if let Ok(erasing) = erasing {
+                    let _ = erasing.await;
+                }
+            }
+            let kept = Kept::read(cx).await;
+            root.update_in(cx, |root, window, cx| {
+                Cloud::stop(cx);
+                let Ok(kept) = kept else { return };
+                root.show_gate(config, &kept, false, window, cx);
+                if let Page::Gate(gate, ..) = &root.page {
+                    let text = match leaving {
+                        Leaving::SignedOut => return,
+                        Leaving::Removed => {
+                            "ほかの端末から、この端末が外されたか、アカウントが削除されました"
+                        }
+                        Leaving::Deleted => "アカウントを削除しました",
+                    };
+                    gate.update(cx, |gate, cx| gate.say(text, cx));
+                }
+            })
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let gate = match &self.page {
+            Page::Shell(shell, _) => return shell.clone().into_any_element(),
+            Page::Gate(gate, ..) => Some(gate.clone()),
+            Page::Blank => None,
+        };
+        let root = div()
+            .size_full()
+            .bg(theme.surface_raised)
+            .text_color(theme.text_primary)
+            .font_family(theme.font_sans.clone())
+            .text_size(px(14.))
+            .line_height(relative(1.5))
+            .children(gate);
+        egpui::focus::root(root, &self.focus, cx).into_any_element()
+    }
+}

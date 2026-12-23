@@ -43,7 +43,9 @@ export async function open(status) {
   // 使えない古いブラウザでは、そのまま開く。
   if (!navigator.locks) return
   if (await claim({ ifAvailable: true })) return sessionStorage.removeItem(TAKE)
-  if (!sessionStorage.getItem(TAKE)) await ask(status, 'ほかのタブで開いています。')
+  // QR をカメラで読むと、新しいタブで開く。続けて承認できるように、聞かずに引き継ぐ。
+  const scanned = location.hash.startsWith('#pair=')
+  if (!scanned && !sessionStorage.getItem(TAKE)) await ask(status, 'ほかのタブで開いています。')
   sessionStorage.removeItem(TAKE)
   status.textContent = 'Fuminel を開いています…'
   await take()

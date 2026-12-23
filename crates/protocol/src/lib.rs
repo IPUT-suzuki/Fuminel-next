@@ -1,0 +1,369 @@
+//! 端末とサーバーの間で送るもの。1本の WebSocket に、postcard の形でそのまま流す。
+//!
+//! 流れは次のとおり。
+//!
+//! 1. サーバーが、1回限りの値（[`ToClient::Challenge`]）を送る
+//! 2. 端末は、ログインの印と、その値への署名を送る（[`ToServer::Hello`]）
+//! 3. 承認済みの端末なら [`ToClient::Welcome`]、まだなら [`ToClient::New`] が返る
+//! 4. 端末は、文書を開いて続きを受け取り（[`ToServer::Open`]）、変更を送る（[`ToServer::Push`]）
+//!
+//! 中身の封は `fuminel-crypto` がする。サーバーに見えるのは、番号と大きさだけ。
+
+use fuminel_crypto::{
+    Account,
+    pairing::{Claim, Request},
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+
+/// 形を変えたら増やす。サーバーと違えば、画面を読み直してもらう。
+pub const VERSION: u16 = 1;
+/// 端末から送る1つのかたまりの上限。これより大きいものは分けて送る。
+pub const CHUNK: usize = 512 << 10;
+/// 端末から送る1つの全体の上限。
+pub const LARGEST: usize = 32 << 20;
+/// 承認の頼みを待つ時間（秒）。
+pub const PAIRING_SECONDS: u64 = 600;
+/// サーバーは、何も送っていなくても、この間隔（秒）で [`ToClient::Alive`] を送る。
+pub const ALIVE_SECONDS: u64 = 45;
+/// 端末の名前の長さの上限（字）。
+pub const LABEL_LENGTH: usize = 60;
+
+/// 署名の使い道：つなぐとき。
+pub const SIGN_HELLO: &str = "fuminel hello";
+/// 署名の使い道：復元コードで入るとき。
+pub const SIGN_RECOVER: &str = "fuminel recover";
+
+/// 文書の番号。本棚は 0。
+pub type Doc = u64;
+/// 部分の印。
+pub type Tag = [u8; 16];
+
+/// 署名する中身。サーバーの1回限りの値に、だれのためのものかを足す。
+pub fn signed(nonce: &[u8; 32], account: &Account, device: u64, public: &[u8]) -> Vec<u8> {
+    [&nonce[..], account, &device.to_be_bytes(), public].concat()
+}
+
+/// 端末から送るもの。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToServer {
+    Hello {
+        version: u16,
+        /// Supabase のログインの印（JWT）。
+        token: String,
+        /// 承認済みの端末なら、番号と署名。
+        device: Option<(u64, Vec<u8>)>,
+    },
+    /// 文書を開く。`seq` 番より後のものが届き、閉じるまで新しいものも届く。
+    Open {
+        doc: Doc,
+        seq: u64,
+    },
+    Close {
+        doc: Doc,
+    },
+    /// 変更のまとまりを送る。`count` は、この端末がこの文書に送る何番目か。
+    Push {
+        doc: Doc,
+        count: u64,
+        bytes: Vec<u8>,
+    },
+    /// クラウドの部分を、`seq` 番までの変更を当てたものに替える。
+    Compact {
+        doc: Doc,
+        /// いまの部分の番号。ほかの端末が先に替えていたら断られる。
+        base: u64,
+        seq: u64,
+        parts: Vec<(Tag, Option<Vec<u8>>)>,
+        /// 替えたあとの、すべての部分の印と番号の一覧に封をしたもの。サーバーが部分を抜くと分かる。
+        manifest: Vec<u8>,
+    },
+    /// 端末を外す。
+    RemoveDevice(u64),
+    /// 復元コードを作り直した。
+    SetRecovery {
+        public: Vec<u8>,
+        wrapped: Vec<u8>,
+    },
+    /// アカウントとクラウドの中身を、すべて消す。
+    DeleteAccount,
+    /// 承認の頼みに、番号で確かめると返事をする。
+    Claim {
+        id: u64,
+        claim: Claim,
+    },
+    /// 承認して、主鍵を渡す。
+    Approve {
+        id: u64,
+        claim: Claim,
+        wrapped: Vec<u8>,
+    },
+    Deny {
+        id: u64,
+    },
+
+    // --- まだ承認されていない端末が送る ---
+    /// 初めての端末として、アカウントを作る。
+    Create {
+        device: NewDevice,
+        recovery: Vec<u8>,
+        wrapped: Vec<u8>,
+    },
+    /// 復元コードで入る。署名は、復元コードから作った鍵でする。
+    Recover {
+        device: NewDevice,
+        signature: Vec<u8>,
+    },
+    /// ほかの端末に承認を頼む。
+    Ask {
+        request: Request,
+        label: String,
+    },
+    /// 番号で確かめるための乱数を明かす。
+    Reveal {
+        nonce: [u8; 32],
+    },
+}
+
+/// 加わる端末。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewDevice {
+    pub id: u64,
+    pub public: Vec<u8>,
+    pub label: String,
+}
+
+/// 番号の付いた、変更のまとまり。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sealed {
+    pub seq: u64,
+    pub device: u64,
+    pub count: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// クラウドの使用量。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Usage {
+    pub used: u64,
+    pub limit: u64,
+}
+
+/// 承認済みの端末。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Device {
+    pub id: u64,
+    pub label: String,
+    /// 最後につないだ時刻（1970年からの秒）。
+    pub seen: u64,
+}
+
+/// 開いた文書の、`seq` 番より後のもの。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opened {
+    /// いちばん新しい番号。まだ何も無ければ 0。
+    pub head: u64,
+    /// クラウドの部分の番号。
+    pub base: u64,
+    /// 端末の番号が `base` より前のときだけ入る。変わった部分だけを、替わったときの番号と一緒に送る。
+    pub parts: Vec<(Tag, u64, Option<Vec<u8>>)>,
+    /// `base` のときの、部分の目録。`base` が 0 なら空。
+    pub manifest: Vec<u8>,
+    pub log: Vec<Sealed>,
+    /// `base` より後の変更の大きさ。大きくなったら、部分を替える。
+    pub log_size: u64,
+}
+
+/// サーバーから送るもの。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToClient {
+    Challenge([u8; 32]),
+    /// 承認済みの端末がつながった。
+    Welcome {
+        /// 文書ごとの、いちばん新しい番号。
+        docs: Vec<(Doc, u64)>,
+        usage: Usage,
+        devices: Vec<Device>,
+        /// 承認を待っている端末。
+        asks: Vec<(Request, String)>,
+        /// 復元コードの公開の鍵の照合値。控えが正しいかを、端末の中で確かめられる。
+        recovery: [u8; 32],
+    },
+    /// この端末はまだ承認されていない。
+    New {
+        /// アカウントがある。無ければ、この端末が初めての端末になる。
+        exists: bool,
+    },
+    Refused(Refusal),
+    Alive,
+
+    Opened {
+        doc: Doc,
+        opened: Opened,
+    },
+    /// ほかの端末の変更が届いた。
+    Batch {
+        doc: Doc,
+        sealed: Sealed,
+    },
+    /// 送ったまとまりに番号が付き、クラウドに残った。
+    Kept {
+        doc: Doc,
+        count: u64,
+        seq: u64,
+    },
+    /// 送ったまとまりの番号が合わない。開き直して続きを受け取る。
+    Stale {
+        doc: Doc,
+    },
+    /// 容量がいっぱいで、残せなかった。
+    Full {
+        doc: Doc,
+    },
+    /// 同じ文書を、ほかの端末も開いているか。
+    Others {
+        doc: Doc,
+        others: bool,
+    },
+    /// クラウドの部分が `seq` 番のものに替わった。
+    Compacted {
+        doc: Doc,
+        seq: u64,
+        manifest: Vec<u8>,
+    },
+    Usage(Usage),
+    Devices(Vec<Device>),
+    /// 復元コードが替わった。
+    Recovery([u8; 32]),
+
+    /// 新しい端末が承認を待っている。
+    Asked {
+        request: Request,
+        label: String,
+    },
+    Revealed {
+        id: u64,
+        nonce: [u8; 32],
+    },
+    /// 頼みが終わった。`approved` なら、この端末かほかの端末が承認した。
+    AskEnded {
+        id: u64,
+        approved: bool,
+    },
+
+    // --- まだ承認されていない端末に送る ---
+    /// アカウントができたか、復元コードが合った。包んだ主鍵が入っている。つなぎ直すと使える。
+    Joined {
+        wrapped: Vec<u8>,
+    },
+    Claimed(Claim),
+    /// 承認された。つなぎ直すと使える。
+    Approved {
+        claim: Claim,
+        wrapped: Vec<u8>,
+    },
+    Denied,
+}
+
+impl ToClient {
+    /// どの文書のことか。
+    pub fn doc(&self) -> Option<Doc> {
+        match self {
+            Self::Opened { doc, .. }
+            | Self::Batch { doc, .. }
+            | Self::Kept { doc, .. }
+            | Self::Stale { doc }
+            | Self::Full { doc }
+            | Self::Others { doc, .. }
+            | Self::Compacted { doc, .. } => Some(*doc),
+            _ => None,
+        }
+    }
+}
+
+/// サーバーが断った理由。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Refusal {
+    /// 画面が古い。
+    Version,
+    /// ログインの印が切れているか、正しくない。
+    Login,
+    /// この端末は外された。
+    Removed,
+    /// 復元コードが違う。
+    Recovery,
+    /// もうアカウントがある。
+    Exists,
+    /// 短い間に頼みすぎている。
+    TooMany,
+    /// 形が違う。
+    Broken,
+}
+
+pub fn encode(message: &impl Serialize) -> Vec<u8> {
+    postcard::to_allocvec(message).expect("メモリに書くだけなので失敗しない")
+}
+
+pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    postcard::from_bytes(bytes).ok()
+}
+
+/// 大きなものを、分けて送る形にする。初めの1バイトは、続きがあるか。
+pub fn split(message: &ToServer) -> Vec<Vec<u8>> {
+    let bytes = encode(message);
+    let count = bytes.len().div_ceil(CHUNK);
+    let chunks = bytes.chunks(CHUNK).enumerate();
+    chunks
+        .map(|(at, chunk)| [&[u8::from(at + 1 < count)], chunk].concat())
+        .collect()
+}
+
+/// 分けて送られたものを、つなぎ直す。
+#[derive(Default)]
+pub struct Joiner(Vec<u8>);
+
+impl Joiner {
+    /// 全部そろえば、中身を返す。`limit` より大きいか、形が違えば `Err`。
+    pub fn join(&mut self, chunk: &[u8], limit: usize) -> Result<Option<ToServer>, Refusal> {
+        let (more, chunk) = chunk.split_first().ok_or(Refusal::Broken)?;
+        if self.0.len() + chunk.len() > limit {
+            return Err(Refusal::Broken);
+        }
+        self.0.extend_from_slice(chunk);
+        if *more == 1 {
+            return Ok(None);
+        }
+        let whole = std::mem::take(&mut self.0);
+        decode(&whole).map(Some).ok_or(Refusal::Broken)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_large_message_is_split_and_joined() {
+        for size in [0, 10, CHUNK, 3 * CHUNK + 7] {
+            let message = ToServer::Push {
+                doc: 1,
+                count: 2,
+                bytes: vec![7; size],
+            };
+            let (mut joiner, mut joined) = (Joiner::default(), None);
+            for chunk in split(&message) {
+                assert!(joined.is_none() && chunk.len() <= CHUNK + 1);
+                joined = joiner.join(&chunk, LARGEST).unwrap();
+            }
+            assert_eq!(joined, Some(message));
+        }
+    }
+
+    #[test]
+    fn what_is_too_large_or_broken_is_refused() {
+        let mut joiner = Joiner::default();
+        assert_eq!(joiner.join(&[1, 0, 0], 4), Ok(None));
+        assert_eq!(joiner.join(&[1, 0, 0, 0], 4), Err(Refusal::Broken));
+        assert!(Joiner::default().join(&[], 4).is_err());
+        assert!(Joiner::default().join(&[0, 255, 255], 4).is_err());
+    }
+}

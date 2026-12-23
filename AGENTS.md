@@ -26,11 +26,14 @@ fuminel-gpui と fuminel-jlreq は非公開。使う版は `Cargo.toml` の `rev
 ## 構成
 
 - `crates/core`：作品の中身と、変更の重ね方。gpui にも、保存や通信にも依存させない
+- `crates/crypto`：鍵、封、端末の証明、復元コード、新しい端末の承認
+- `crates/protocol`：サーバーとやり取りするものの形
+- `crates/sync`：同期とログインの進め方。通信はせず、送るものを作り、届いたものを扱う
 - `crates/plugin`：プラグインと画面の枠の間の約束
 - `crates/app`：本棚と、執筆画面の枠（左の帯、目次のサイドバー、執筆面、右のサイドバー）。OS にもブラウザにも依存させない。同梱するプラグインは `src/lib.rs` の `plugins()` に並べる
 - `plugins/*`：公式プラグイン。1つを1つの crate にする
 - `apps/web`：Web 版の入口。`e2e/` はブラウザでの試験
-- `apps/server`：サーバー（axum）。いまは Web 版を配信するだけ
+- `apps/server`：サーバー（axum と PostgreSQL）。Web 版を配信し、端末どうしの同期を取り次ぐ
 
 デスクトップ版とスマホ版も、このリポジトリの `apps/` に足す。
 
@@ -42,6 +45,13 @@ fuminel-gpui と fuminel-jlreq は非公開。使う版は `Cargo.toml` の `rev
 - 文書は、項目（あとに書いたものが勝つ）と、段落（同時に書かれたら両方残す）だけでできている。新しい中身も、このどちらかで表す
 - 端末ごとに違うこと（残す場所、フォント）は、`crates/app/src/host.rs` の `Host` に足して `apps/*` で作る
 - 残した中身の形を変えるときは、前の形も読めるようにする
+
+## クラウド
+
+- 作品は、端末で封をしてから送る。サーバーに見せてよいのは、番号と大きさ、端末の名前だけ
+- `crates/protocol` の形を変えるときは `VERSION` を上げる
+- ログインは Supabase、同期は `apps/server`。端末の側は `crates/app/src/cloud.rs` が1本の接続で行う
+- 元に戻せないこと（鍵の作り直し、削除）は、サーバーの返事が届いてから済んだと出す
 
 ## プラグイン
 
@@ -62,6 +72,8 @@ Rust のほかに、Node.js と `wasm-bindgen-cli` 0.2.130 が要る。
 cargo run -p fuminel-server   # http://127.0.0.1:8080
 ```
 
+このままだと、ログイン無しで、端末の中だけに残す。クラウドも使うときの環境変数は `apps/server/src/main.rs` の初めにある。
+
 検査は、パソコン用と Web 用の両方で行う。
 
 ```sh
@@ -72,6 +84,8 @@ cargo clippy -p fuminel-web --target wasm32-unknown-unknown
 ブラウザでの試験は、Chromium と WebKit（Safari の仕組み）の両方で行う。GitHub Actions（`.github/workflows/ci.yml`）でも、同じ検査と試験をする。
 
 ```sh
-cargo test --workspace
-cd apps/web/e2e && npm ci && npx playwright install chromium webkit && npm test -- chromium webkit
+./apps/web/e2e/services.sh    # 同期の試験に使う、使い捨てのサーバー（Docker）。止めるときは down を付ける
+export FUMINEL_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55439/postgres
+cargo test --workspace        # 上の環境変数が無ければ、サーバーの試験は飛ばす
+cd apps/web/e2e && npm ci && npx playwright install chromium webkit && npm test -- chromium webkit cloud
 ```

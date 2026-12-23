@@ -7,6 +7,7 @@ use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Task, WeakEnt
 use web_time::Instant;
 
 use crate::{
+    cloud,
     host::{self, WriteRequest},
     status::Status,
 };
@@ -22,8 +23,14 @@ const DEVICE: &str = "device";
 /// 最後に開いていた話を残す名前。
 const HERE: &str = "here";
 
+/// これから送る変更がこれより多くたまったら区切り、書くたびに残す量を小さく保つ。
+const LONG: usize = 500;
+
 /// 利用者が中身を変えた。
-pub(crate) struct Edited;
+pub(crate) struct Edited {
+    /// ほかの端末に、すぐ見せるもの。書いた字数や開いた時刻は、急がない。
+    pub urgent: bool,
+}
 
 /// 文書と一緒に残すものを作る。名前と中身を返す。
 type Beside = Rc<dyn Fn(&Document) -> (String, Vec<u8>)>;
@@ -54,7 +61,7 @@ struct Opened(Vec<WeakEntity<Document>>);
 impl Global for Opened {}
 
 /// この端末の番号。
-fn device(cx: &App) -> Id {
+pub(crate) fn device(cx: &App) -> Id {
     let host = host::get(cx);
     let saved = host.load(DEVICE);
     let saved = saved.and_then(|id| Id::from_str_radix(&id, 16).ok());
@@ -65,6 +72,14 @@ fn device(cx: &App) -> Id {
     })
 }
 
+/// 開いている文書。
+fn opened(cx: &mut App) -> Vec<Entity<Document>> {
+    let documents = std::mem::take(&mut cx.default_global::<Opened>().0);
+    let documents: Vec<_> = documents.iter().filter_map(WeakEntity::upgrade).collect();
+    cx.default_global::<Opened>().0 = documents.iter().map(Entity::downgrade).collect();
+    documents
+}
+
 /// 作品の中身の文書の名前。
 pub(crate) fn work_name(id: Id) -> String {
     format!("work-{id:016x}")
@@ -72,10 +87,7 @@ pub(crate) fn work_name(id: Id) -> String {
 
 /// 残していない変更を、すべてすぐに残す。
 pub(crate) fn flush(cx: &mut App) -> Vec<WriteRequest> {
-    let documents = std::mem::take(&mut cx.default_global::<Opened>().0);
-    let documents: Vec<_> = documents.iter().filter_map(WeakEntity::upgrade).collect();
-    cx.default_global::<Opened>().0 = documents.iter().map(Entity::downgrade).collect();
-    documents
+    opened(cx)
         .iter()
         .filter_map(|document| document.update(cx, |document, cx| document.write_out(cx)))
         .collect()
@@ -88,8 +100,17 @@ impl Document {
     }
 
     /// 残してある文書を読む。まだ無ければ空になる。読めない中身があれば、上から書いて消さないように開かない。
+    ///
+    /// もう開いていれば、それを返す。同じ文書を2つ開くと、片方の中身が消える。
     pub fn load(name: String, cx: &mut App) -> Task<Result<Entity<Self>, String>> {
-        let parts = host::get(cx).read(&format!("{name}/"));
+        let find = |name: &str, cx: &mut App| {
+            let mut opened = opened(cx).into_iter();
+            opened.find(|document| document.read(cx).name == name)
+        };
+        if let Some(document) = find(&name, cx) {
+            return Task::ready(Ok(document));
+        }
+        let parts = host::read(&format!("{name}/"), cx);
         let device = device(cx);
         cx.spawn(async move |cx| {
             let mut parts: BTreeMap<_, _> = parts
@@ -100,14 +121,23 @@ impl Document {
             let here = parts
                 .remove(HERE)
                 .and_then(|id| Some(Id::from_be_bytes(id.try_into().ok()?)));
-            let replica = Replica::load(device, parts).map_err(|error| error.to_string())?;
-            Ok(cx.update(|cx| Self::with(name, replica, here, cx)))
+            let mut replica = Replica::load(device, parts).map_err(|error| error.to_string())?;
+            Ok(cx.update(|cx| {
+                if let Some(document) = find(&name, cx) {
+                    return document;
+                }
+                // 番号をこの端末の中だけで決めたものは、クラウドの番号とは別のもの。
+                if replica.seq() > 0 && cloud::is_unknown(&name, cx) {
+                    replica.restart();
+                }
+                Self::with(name, replica, here, cx)
+            }))
         })
     }
 
     fn with(name: String, replica: Replica, here: Option<Id>, cx: &mut App) -> Entity<Self> {
         let document = cx.new(|_| Self {
-            name,
+            name: name.clone(),
             replica,
             here,
             moved: false,
@@ -118,6 +148,7 @@ impl Document {
             failed: false,
         });
         cx.default_global::<Opened>().0.push(document.downgrade());
+        cloud::watch(&name, &document, cx);
         document
     }
 
@@ -159,18 +190,45 @@ impl Document {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Replica) -> R,
     ) -> R {
+        self.change_as(true, cx, change)
+    }
+
+    fn change_as<R>(
+        &mut self,
+        urgent: bool,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Replica) -> R,
+    ) -> R {
         let before = self.replica.revision();
         let result = change(&mut self.replica);
         if self.replica.revision() != before {
             self.save_later(cx);
-            cx.emit(Edited);
+            cx.emit(Edited { urgent });
             cx.notify();
         }
         result
     }
 
     pub fn set(&mut self, id: Id, field: Field, value: Option<Value>, cx: &mut Context<Self>) {
-        self.change(cx, |replica| replica.set(id, field, value));
+        let urgent = !matches!(field, Field::Wrote(_) | Field::Edited | Field::Opened);
+        self.change_as(urgent, cx, |replica| replica.set(id, field, value));
+    }
+
+    /// クラウドとやり取りして進める。利用者の変更とは数えない。
+    pub fn sync<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        advance: impl FnOnce(&mut Replica) -> R,
+    ) -> R {
+        let (revision, pending) = (self.replica.revision(), self.replica.is_pending());
+        let result = advance(&mut self.replica);
+        if self.replica.is_dirty() {
+            self.save_later(cx);
+        }
+        if (self.replica.revision(), self.replica.is_pending()) != (revision, pending) {
+            cx.notify();
+        }
+        result
     }
 
     /// `parent` の中の終わりに、新しいものを足す。
@@ -227,8 +285,16 @@ impl Document {
     /// 変わった部分だけを残し始める。残せなければ、残していないことに戻す。
     fn write_out(&mut self, cx: &mut Context<Self>) -> Option<WriteRequest> {
         self.unsaved.take()?;
-        // クラウドにつなぐまでは、この端末の中だけで番号を決める。
-        self.replica.settle();
+        let cloud = cloud::get(cx).is_some();
+        if !cloud {
+            // クラウドが無ければ、この端末の中だけで番号を決める。
+            while self.replica.outgoing().is_some() {
+                let next = self.replica.seq() + 1;
+                self.replica.acknowledge(next).expect("続きの番号にした");
+            }
+        } else if self.replica.open_len() > LONG {
+            self.replica.outgoing();
+        }
         let parts = self.replica.take_dirty();
         let names: Vec<String> = parts.iter().map(|(name, _)| name.clone()).collect();
         let moved = std::mem::take(&mut self.moved);
@@ -243,7 +309,10 @@ impl Document {
             let (name, bytes) = beside(self);
             keyed.push((name, Some(bytes)));
         }
-        let writing = host::get(cx).write(keyed);
+        if cloud {
+            keyed.push(cloud::note(&self.name, &self.replica, cx));
+        }
+        let writing = host::write(keyed, cx);
         self.writing += 1;
         cx.notify();
         let document = cx.weak_entity();

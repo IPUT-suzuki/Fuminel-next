@@ -19,8 +19,21 @@
 | 右のサイドバーの空のときの文 | `shell.rs` `right` | 対応済み | `PanelNote` |
 | サイドバーの幅を変える境目 | `shell.rs` `handles` | 対応済み | `ResizeHandle` |
 | 保存状態の札と、鼓動する丸 | `status.rs` `badge` | 対応済み | `Badge`・`StatusDot` |
+| お知らせ（承認の頼み、ぶつかった段落、ロック、ログイン切れ、容量など） | `notices.rs` `alert` | 対応済み | `Alert`・`Button` |
+| 新しい端末を承認する窓 | `notices.rs` `approval`・`dialog` | 対応済み | `Dialog`・`OTPInput`・`Loader`・`Button` |
 | ゴミ箱の見出し | `shell.rs` `trash` | 対応済み | `PanelHeading` |
 | 帯・サイドバー・執筆面・下のバーの配置と、本棚・設定の面の枠 | `shell.rs` `render`、`frame.rs` | 対象外 | このアプリだけの配置 |
+
+## ログインと復元コード（`crates/app`）
+
+| 場所 | コード | 状態 | egpui の部品・理由 |
+|---|---|---|---|
+| ログインの欄とボタン、待っている間の印 | `gate.rs` `body` | 対応済み | `form::Input`・`Button`・`Loader` |
+| メールの番号のカード | `gate.rs` `body` | 対応済み | `OTPCard` |
+| うまくいかなかった理由と、この画面に戻ったわけ | `recovery.rs` `message`、`gate.rs` `card` | 対応済み | `Alert`。`form::FormMessage` は長い文を折り返せない |
+| 承認してもらう QR | `qr.rs` | 仮実装 | 未作成 |
+| 24語のコピーとダウンロード、確かめる欄、入力する欄 | `recovery.rs` `NewWords`・`OldWords` | 対応済み | `form::Input`・`form::Textarea`・`Button` |
+| ログインの札の枠、24語の並べ方 | `gate.rs` `card`、`recovery.rs` `sheet` | 対象外 | このアプリだけの配置 |
 
 ## 設定（`crates/app/src/settings.rs` と `settings/`）
 
@@ -32,7 +45,8 @@
 | 設定の面のスクロールバー | `render` | 対応済み | `Scrollbar` |
 | プラグインの一覧とスイッチ | `plugins.rs` `plugins_page`・`plugin_card` | 対応済み | `PluginCard`・`StretchSwitch`・`Badge` |
 | プラグインの絞り込みと検索欄、当たりが無いときの文 | `plugins.rs` `plugins_page` | 対応済み | `chart::SegmentedControl`・`SearchField`・`PanelNote` |
-| アカウントの項目とボタン | `account.rs` | 対応済み | `SettingGroup`・`SettingRow`・`Button`。画面の中身は仮 |
+| アカウントの項目とボタン | `account.rs` `account_page` | 対応済み | `SettingGroup`・`SettingRow`・`Button` |
+| 端末を外す・復元コード・ログアウト・削除の窓 | `account.rs` `account_dialog` | 対応済み | `Dialog`・`Button` |
 | 明るさ・書体・はじめの向きの項目 | `display.rs` `page`・`choice` | 対応済み | `SettingGroup`・`SettingRow`・`chart::SegmentedControl`。書体は `form::Select` |
 | 文字の大きさ・行間・最大字数の項目と、「詳細」で開くスライダーと数字の欄 | `display.rs` `Fields` | 対応済み | `SettingRow`・`chart::SegmentedControl`・`Button`・`WaveSlider`・`NumberField` |
 | 本文の見え方の見本 | `display.rs` `page` | 対象外 | 本文と同じ字の大きさ・書体・行間で文を出すだけの枠 |
@@ -70,6 +84,7 @@
 | ピン留め・ロック・非表示の印 | `marks` | 対応済み | `IconButton`（`IconButtonSize::Sm`） |
 | 「ピン留め済み」の見出しと行 | `render`・`pinned_rows` | 対応済み | `PanelHeading`・`ListRow` |
 | ゴミ箱の章と話の行と、戻すボタン、空のときの文 | `trash` | 対応済み | `ListRow`・`IconButton`・`PanelNote` |
+| ゴミ箱の、選ばなかった段落の行と、写すボタン | `trash` | 対応済み | `ListRow`・`IconButton` |
 | 名前を変える欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
 | 「目次」の見出しと、章・話を足すボタン | `render` | 対応済み | `PanelHeading`・`IconButton` |
 | 当たりが無いとき・章が無いときの文 | `render` | 対応済み | `PanelNote` |
@@ -85,6 +100,7 @@
 | 縦書き・横書きの切り替えボタン | `desk.rs` `tabs` | 対応済み | `IconButton` |
 | つかんで動かしているタブの札 | `desk.rs` `lifted` | 対応済み | `DragChip` |
 | タブを離すと入る面の塗り | `desk.rs` `landing` | 対応済み | `DropHighlight` |
+| ぶつかった段落を並べて選ぶ窓 | `conflict.rs` `choice` | 対応済み | `Dialog`・`Button`。並べ方はこのアプリだけの配置 |
 | 左右の面の境目 | `desk.rs` `handle` | 対応済み | `ResizeHandle` |
 | タブが無いときの文 | `desk.rs` `render` | 対応済み | `PanelEmpty` |
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |

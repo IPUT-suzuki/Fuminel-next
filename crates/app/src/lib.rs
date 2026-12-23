@@ -4,20 +4,28 @@
 
 mod activity;
 mod assets;
+mod cloud;
+mod conflict;
 mod contents;
 mod desk;
 mod display;
 mod document;
 mod editor;
 mod frame;
+mod gate;
 mod host;
 mod items;
 mod library;
+mod login;
 mod look;
+mod notices;
 mod openings;
 mod outline;
 mod plugins;
+mod qr;
+mod recovery;
 mod rename;
+mod root;
 mod scroll;
 mod settings;
 mod shell;
@@ -31,11 +39,11 @@ use std::rc::Rc;
 use fuminel_plugin::Plugin;
 use gpui::{App, AppContext, Task, WindowOptions};
 
-use shell::Shell;
+use root::{Root, Start};
 use status::Online;
 
 pub use assets::Assets;
-pub use host::{FontRequest, Host, ReadRequest, WriteRequest};
+pub use host::{FontRequest, Host, Line, ReadRequest, Request, WriteRequest};
 
 /// 同梱するプラグイン。足すときはここに並べる。
 fn plugins() -> Vec<Rc<dyn Plugin>> {
@@ -48,6 +56,25 @@ pub fn set_online(online: bool, cx: &mut App) {
     // 起動の途中には、まだ設定を読んでいない。
     if online && cx.has_global::<display::Display>() {
         display::load_fonts(cx);
+    }
+    if let Some(cloud) = cloud::get(cx) {
+        cloud.update(cx, |cloud, cx| cloud.set_online(online, cx));
+    }
+}
+
+/// 画面が見えているかを伝える。隠れたら、まだ残していない変更を残し、クラウドにも送り始める。返したものを待つ。
+pub fn set_visible(visible: bool, cx: &mut App) -> Vec<WriteRequest> {
+    if let Some(cloud) = cloud::get(cx) {
+        cloud.update(cx, |cloud, cx| {
+            if !visible {
+                cloud.push_all(cx);
+            }
+            cloud.set_visible(visible, cx);
+        });
+    }
+    match visible {
+        true => Vec::new(),
+        false => document::flush(cx),
     }
 }
 
@@ -62,8 +89,15 @@ pub fn open(host: impl Host + 'static, cx: &mut App) -> Task<gpui::Result<()>> {
     host::set(Rc::new(host), cx);
     display::init(cx);
     shortcuts::init(cx);
-    let opening = cx.open_window(WindowOptions::default(), |window, cx| {
-        cx.new(|cx| Shell::new(plugins(), window, cx))
-    });
-    cx.spawn(async move |_| opening.await.map(|_| ()))
+    cx.spawn(async move |cx| {
+        let start = Start::read(cx)
+            .await
+            .map_err(gpui::private::anyhow::Error::msg)?;
+        let opening = cx.update(|cx| {
+            cx.open_window(WindowOptions::default(), |window, cx| {
+                cx.new(|cx| Root::new(start, window, cx))
+            })
+        });
+        opening.await.map(|_| ())
+    })
 }

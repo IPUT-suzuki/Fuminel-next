@@ -1,0 +1,784 @@
+//! 本物のサーバーと PostgreSQL を動かして、端末の側の部品でつなぐ。
+//!
+//! `FUMINEL_TEST_DATABASE_URL` に、空の PostgreSQL の接続文字列を入れたときだけ動く。
+//! ログインの窓口（Supabase Auth）の代わりは、鍵を配るだけの小さなサーバーで済ませる。
+
+use std::{
+    env,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime},
+};
+
+use axum::{Json, Router, routing::get, routing::post};
+use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as BASE64};
+use fuminel_core::{Id, Parent, Replica};
+use fuminel_crypto::{
+    Account, Master, Recovery, Signer,
+    pairing::{Answer, Approver, Newcomer, Route, Scanned},
+    random,
+};
+use fuminel_protocol::{Doc, Refusal, ToClient, ToServer, VERSION, decode, split};
+use fuminel_server::{Cloud, Config, router};
+use fuminel_sync::{Docs, Identity, new_device, recover};
+use futures_util::{SinkExt, StreamExt};
+use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+use p256::{SecretKey, elliptic_curve::sec1::ToSec1Point, pkcs8::EncodePrivateKey};
+use serde_json::{Value, json};
+use sqlx::Executor;
+use tokio::{net::TcpListener, sync::OnceCell, time::timeout};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
+
+const EPISODE: Id = 10;
+const WORK: Doc = 77;
+
+/// 動いているサーバーと、ログインの窓口の代わり。
+struct World {
+    address: String,
+    auth: String,
+    key: EncodingKey,
+    database: String,
+    /// ログインを取り消された印。
+    signed_out: Arc<Mutex<Vec<String>>>,
+}
+
+/// 試験どうしで、データベースの用意を取り合わないようにする。
+static READY: OnceCell<()> = OnceCell::const_new();
+
+async fn world() -> Option<World> {
+    let Ok(database) = env::var("FUMINEL_TEST_DATABASE_URL") else {
+        eprintln!("FUMINEL_TEST_DATABASE_URL が無いので、試験を飛ばします");
+        return None;
+    };
+    let secret = SecretKey::from_bytes(&random().into()).unwrap();
+    let point = secret.public_key().to_sec1_point(false);
+    let jwk = json!({ "keys": [{
+        "kty": "EC", "crv": "P-256", "alg": "ES256", "use": "sig", "kid": "k1",
+        "x": BASE64.encode(point.x().unwrap()), "y": BASE64.encode(point.y().unwrap()),
+    }]});
+    let signed_out = Arc::<Mutex<Vec<String>>>::default();
+    let heard = signed_out.clone();
+    let auth = Router::new()
+        .route("/auth/v1/.well-known/jwks.json", get(async || Json(jwk)))
+        .route(
+            "/auth/v1/logout",
+            post(async move |headers: axum::http::HeaderMap| {
+                let token = headers["authorization"].to_str().unwrap().to_owned();
+                heard.lock().unwrap().push(token);
+            }),
+        );
+    let auth = format!("http://{}", serve(auth).await);
+
+    READY
+        .get_or_init(async || {
+            let pool = sqlx::PgPool::connect(&database).await.unwrap();
+            pool.execute(
+                "create schema if not exists auth;
+                 create table if not exists auth.users (id uuid primary key)",
+            )
+            .await
+            .unwrap();
+        })
+        .await;
+    let cloud = Cloud {
+        url: auth.clone(),
+        key: "sb_publishable_test".into(),
+        database: database.clone(),
+        certificate: None,
+    };
+    let config = Config {
+        site: "/nonexistent".into(),
+        cloud: Some(cloud),
+    };
+    Some(World {
+        address: serve(router(config).await.unwrap()).await,
+        auth,
+        key: EncodingKey::from_ec_der(secret.to_pkcs8_der().unwrap().as_bytes()),
+        database,
+        signed_out,
+    })
+}
+
+async fn serve(app: Router) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+    address
+}
+
+impl World {
+    fn claims(&self, account: &Account) -> Value {
+        let now = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs();
+        json!({
+            "sub": uuid::Uuid::from_bytes(*account), "aud": "authenticated",
+            "iss": format!("{}/auth/v1", self.auth), "exp": now + 600,
+        })
+    }
+
+    fn sign(&self, claims: &Value) -> String {
+        let mut header = Header::new(Algorithm::ES256);
+        header.kid = Some("k1".into());
+        encode(&header, claims, &self.key).unwrap()
+    }
+
+    fn token(&self, account: &Account) -> String {
+        self.sign(&self.claims(account))
+    }
+
+    async fn pool(&self) -> sqlx::PgPool {
+        sqlx::PgPool::connect(&self.database).await.unwrap()
+    }
+
+    /// つないで、1回限りの値を受け取る。
+    async fn dial(&self) -> (Wire, [u8; 32]) {
+        let url = format!("ws://{}/sync", self.address);
+        let (socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let mut wire = Wire(socket);
+        let ToClient::Challenge(nonce) = wire.next().await.unwrap() else {
+            panic!("初めに Challenge が来ない");
+        };
+        (wire, nonce)
+    }
+
+    /// まだ承認されていない端末としてつなぐ。
+    async fn stranger(&self, account: &Account) -> (Wire, [u8; 32], ToClient) {
+        let (mut wire, nonce) = self.dial().await;
+        wire.send(&hello(self.token(account))).await;
+        let first = wire.next().await.unwrap();
+        (wire, nonce, first)
+    }
+
+    /// 承認済みの端末としてつなぐ。
+    async fn known(&self, identity: &Identity) -> (Wire, ToClient) {
+        let (mut wire, nonce) = self.dial().await;
+        let token = self.token(&identity.account);
+        wire.send(&identity.hello(&nonce, token)).await;
+        let first = wire.next().await.unwrap();
+        (wire, first)
+    }
+
+    /// 初めての端末で、アカウントを作る。
+    async fn found(&self) -> (Identity, Recovery) {
+        let identity = identity(random(), 1, Master::new());
+        let recovery = Recovery::new();
+        let (mut wire, _, first) = self.stranger(&identity.account).await;
+        assert_eq!(first, ToClient::New { exists: false });
+        wire.send(&create(&identity, &recovery)).await;
+        assert!(matches!(wire.next().await, Some(ToClient::Joined { .. })));
+        (identity, recovery)
+    }
+}
+
+fn hello(token: String) -> ToServer {
+    ToServer::Hello {
+        version: VERSION,
+        token,
+        device: None,
+    }
+}
+
+fn identity(account: Account, device: u64, master: Master) -> Identity {
+    Identity {
+        account,
+        device,
+        signer: Signer::new(),
+        master,
+    }
+}
+
+fn create(identity: &Identity, recovery: &Recovery) -> ToServer {
+    ToServer::Create {
+        device: new_device(identity.device, &identity.signer, "Chrome\n".into()),
+        recovery: recovery.signer().public(),
+        wrapped: recovery.wrap(&identity.account, &identity.master),
+    }
+}
+
+struct Wire(WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>);
+
+impl Wire {
+    async fn send(&mut self, message: &ToServer) {
+        for chunk in split(message) {
+            // 切られたあとのことは、受け取る側で確かめる。
+            let _ = self.0.send(Message::Binary(chunk.into())).await;
+        }
+    }
+
+    /// 次に届いたもの。切れたら `None`。
+    async fn next(&mut self) -> Option<ToClient> {
+        let next = timeout(Duration::from_secs(5), self.0.next());
+        match next.await.expect("5秒待っても届かない")? {
+            Ok(Message::Binary(bytes)) => Some(decode(&bytes).expect("読めないものが届いた")),
+            _ => None,
+        }
+    }
+
+    /// 待たずに、もう届いているものだけを返す。
+    async fn ready(&mut self) -> Option<ToClient> {
+        let next = timeout(Duration::from_millis(1), self.0.next()).await;
+        match next.ok()?? {
+            Ok(Message::Binary(bytes)) => decode(&bytes),
+            _ => None,
+        }
+    }
+}
+
+/// 1つの作品を開いている端末。
+struct Writer {
+    identity: Identity,
+    wire: Wire,
+    docs: Docs,
+    replica: Replica,
+}
+
+impl Writer {
+    async fn open(world: &World, identity: Identity) -> Self {
+        let (wire, first) = world.known(&identity).await;
+        assert!(matches!(first, ToClient::Welcome { .. }), "{first:?}");
+        let mut writer = Self {
+            replica: Replica::new(identity.device),
+            identity,
+            wire,
+            docs: Docs::default(),
+        };
+        writer.start().await;
+        writer
+    }
+
+    async fn start(&mut self) {
+        let master = &self.identity.master;
+        let open = self.docs.open(WORK, master, &self.replica);
+        self.wire.send(&open).await;
+    }
+
+    async fn reconnect(&mut self, world: &World) {
+        self.docs.disconnect();
+        self.wire = world.known(&self.identity).await.0;
+        self.start().await;
+    }
+
+    fn write(&mut self, text: &str) {
+        let shown = self.replica.lines(EPISODE);
+        self.replica.edit(EPISODE, &shown, text);
+    }
+
+    async fn push(&mut self) {
+        let device = self.identity.device;
+        if let Some(message) = self.docs.push(WORK, device, &mut self.replica) {
+            self.wire.send(&message).await;
+        }
+        if let Some(message) = self.docs.compact(WORK, &self.replica) {
+            self.wire.send(&message).await;
+        }
+    }
+
+    async fn take(&mut self, message: ToClient) {
+        let master = &self.identity.master;
+        let answer = self.docs.receive(WORK, message, master, &mut self.replica);
+        assert_eq!(self.docs.trouble(WORK), None);
+        if let Some(answer) = answer {
+            self.wire.send(&answer).await;
+        }
+    }
+
+    /// 送るものも、返事を待つものも無くなるまで進める。
+    async fn settle(&mut self) {
+        loop {
+            self.push().await;
+            if self.docs.is_settled(WORK, &self.replica) {
+                return;
+            }
+            let message = self.wire.next().await.expect("切れた");
+            self.take(message).await;
+        }
+    }
+
+    /// `seq` 番まで受け取る。
+    async fn catch_up(&mut self, seq: u64) {
+        while self.replica.seq() < seq {
+            let message = self.wire.next().await.expect("切れた");
+            self.take(message).await;
+        }
+    }
+
+    fn text(&self) -> String {
+        self.replica.text(EPISODE)
+    }
+}
+
+/// 同じアカウントの、2台目の端末を足す。
+async fn second(world: &World, first: &Identity, recovery: &Recovery, device: u64) -> Identity {
+    let (mut wire, nonce, answer) = world.stranger(&first.account).await;
+    assert_eq!(answer, ToClient::New { exists: true });
+    let signer = Signer::new();
+    let new = new_device(device, &signer, "iPhone".into());
+    let message = recover(recovery, &nonce, &first.account, new);
+    wire.send(&message).await;
+    let Some(ToClient::Joined { wrapped }) = wire.next().await else {
+        panic!("復元コードで入れない");
+    };
+    let master = recovery.unwrap(&first.account, &wrapped).unwrap();
+    Identity {
+        account: first.account,
+        device,
+        signer,
+        master,
+    }
+}
+
+#[tokio::test]
+async fn only_real_logins_get_in() {
+    let Some(world) = world().await else { return };
+    let account: Account = random();
+    let good = world.claims(&account);
+    let with = |name: &str, value: Value| {
+        let mut claims = good.clone();
+        claims[name] = value;
+        world.sign(&claims)
+    };
+    let mut unsigned = world.token(&account);
+    unsigned.truncate(unsigned.rfind('.').unwrap() + 1);
+    let shared = {
+        let mut header = Header::new(Algorithm::HS256);
+        header.kid = Some("k1".into());
+        encode(&header, &good, &EncodingKey::from_secret(&[1; 64]).unwrap()).unwrap()
+    };
+    let bad = [
+        String::new(),
+        unsigned,
+        shared,
+        with("exp", json!(1)),
+        with("aud", json!("anon")),
+        with("iss", json!("https://other.example/auth/v1")),
+        with("is_anonymous", json!(true)),
+        with("sub", json!("x")),
+    ];
+    for token in bad {
+        let (mut wire, _) = world.dial().await;
+        wire.send(&hello(token)).await;
+        let refused = Some(ToClient::Refused(Refusal::Login));
+        assert_eq!(wire.next().await, refused);
+        assert_eq!(wire.next().await, None);
+    }
+    let (mut wire, _) = world.dial().await;
+    wire.send(&ToServer::DeleteAccount).await;
+    let refused = Some(ToClient::Refused(Refusal::Broken));
+    assert_eq!(wire.next().await, refused);
+}
+
+/// ログインの印を盗んだだけでは、何もできない。
+#[tokio::test]
+async fn a_login_without_the_device_key_can_do_nothing() {
+    let Some(world) = world().await else { return };
+    let (mine, recovery) = world.found().await;
+    // 端末の番号を知っていても、鍵が無い。
+    let thief = identity(mine.account, mine.device, Master::new());
+    let (_, first) = world.known(&thief).await;
+    assert_eq!(first, ToClient::Refused(Refusal::Removed));
+    // 前に使った署名は、もう使えない。
+    let (mut wire, nonce) = world.dial().await;
+    let old = mine.hello(&nonce, world.token(&mine.account));
+    wire.send(&old).await;
+    assert!(matches!(wire.next().await, Some(ToClient::Welcome { .. })));
+    let (mut wire, _) = world.dial().await;
+    wire.send(&old).await;
+    let refused = Some(ToClient::Refused(Refusal::Removed));
+    assert_eq!(wire.next().await, refused);
+
+    for message in [
+        ToServer::Open { doc: 0, seq: 0 },
+        ToServer::RemoveDevice(1),
+        ToServer::DeleteAccount,
+    ] {
+        let (mut wire, ..) = world.stranger(&mine.account).await;
+        wire.send(&message).await;
+        let refused = Some(ToClient::Refused(Refusal::Broken));
+        assert_eq!(wire.next().await, refused);
+        assert_eq!(wire.next().await, None);
+    }
+    // もうあるアカウントは、作り直せない。
+    let (mut wire, nonce, _) = world.stranger(&mine.account).await;
+    wire.send(&create(&thief, &Recovery::new())).await;
+    let refused = Some(ToClient::Refused(Refusal::Exists));
+    assert_eq!(wire.next().await, refused);
+    // 違う復元コードと、ほかの接続の値に付けた署名では入れない。
+    let device = || new_device(9, &thief.signer, "x".into());
+    for (recovery, nonce) in [(&Recovery::new(), &nonce), (&recovery, &random())] {
+        let message = recover(recovery, nonce, &mine.account, device());
+        wire.send(&message).await;
+        let refused = Some(ToClient::Refused(Refusal::Recovery));
+        assert_eq!(wire.next().await, refused);
+    }
+}
+
+#[tokio::test]
+async fn a_new_device_is_approved_by_number() {
+    let Some(world) = world().await else { return };
+    let (mine, _) = world.found().await;
+    let (mut old, _) = world.known(&mine).await;
+    let (mut other, _) = world.known(&mine).await;
+    let (mut new, ..) = world.stranger(&mine.account).await;
+
+    let signer = Signer::new();
+    let mut newcomer = Newcomer::new(mine.account, 2, &signer, Route::Number);
+    let request = newcomer.request().clone();
+    let label = "iPhone の Safari".to_owned();
+    let ask = ToServer::Ask {
+        request,
+        label: label.clone(),
+    };
+    new.send(&ask).await;
+    let Some(ToClient::Asked {
+        request,
+        label: shown,
+    }) = old.next().await
+    else {
+        panic!("頼みが届かない");
+    };
+    assert_eq!(shown, label);
+    assert!(matches!(other.next().await, Some(ToClient::Asked { .. })));
+    let id = request.id;
+    let mut approver = Approver::new(&mine.account, request).unwrap();
+    // 番号を確かめる前には、承認できない。
+    let claim = approver.claim().clone();
+    let approve = |wrapped| ToServer::Approve {
+        id,
+        claim: claim.clone(),
+        wrapped,
+    };
+    let ended = |approved| Some(ToClient::AskEnded { id, approved });
+    old.send(&approve(vec![])).await;
+    assert_eq!(old.next().await, ended(false));
+
+    let claim = approver.claim().clone();
+    old.send(&ToServer::Claim { id, claim }).await;
+    assert_eq!(other.next().await, ended(false));
+    let Some(ToClient::Claimed(claim)) = new.next().await else {
+        panic!("返事が届かない");
+    };
+    let (nonce, code) = newcomer.claimed(claim).unwrap();
+    new.send(&ToServer::Reveal { nonce }).await;
+    let Some(ToClient::Revealed { nonce, .. }) = old.next().await else {
+        panic!("乱数が届かない");
+    };
+    assert!(approver.revealed(&nonce));
+    assert_eq!(approver.enter(&code), Answer::Match);
+    let wrapped = approver.wrap(&mine.master, Some(&code)).unwrap();
+    old.send(&approve(wrapped)).await;
+    let Some(ToClient::Approved { wrapped, .. }) = new.next().await else {
+        panic!("承認が届かない");
+    };
+    assert_eq!(old.next().await, ended(true));
+    let Some(ToClient::Devices(devices)) = old.next().await else {
+        panic!("端末の一覧が届かない");
+    };
+    assert_eq!(devices.len(), 2);
+    let master = newcomer.open_confirmed(&wrapped).unwrap();
+    let (_, first) = world
+        .known(&Identity {
+            account: mine.account,
+            device: 2,
+            signer,
+            master,
+        })
+        .await;
+    assert!(matches!(first, ToClient::Welcome { .. }));
+}
+
+#[tokio::test]
+async fn a_new_device_is_approved_by_scanning_or_denied() {
+    let Some(world) = world().await else { return };
+    let (mine, _) = world.found().await;
+    let signer = Signer::new();
+    let (mut new, ..) = world.stranger(&mine.account).await;
+    let newcomer = Newcomer::new(mine.account, 2, &signer, Route::Scan);
+    let ask = |newcomer: &Newcomer| ToServer::Ask {
+        request: newcomer.request().clone(),
+        label: "x".into(),
+    };
+    new.send(&ask(&newcomer)).await;
+    // 頼んだあとで開いた端末にも、頼みが出る。
+    let mut asks = Vec::new();
+    let mut old = world.known(&mine).await.0;
+    while asks.is_empty() {
+        let (wire, first) = world.known(&mine).await;
+        old = wire;
+        let ToClient::Welcome { asks: now, .. } = first else {
+            panic!("つながらない");
+        };
+        asks = now;
+    }
+    let mut approver = Approver::new(&mine.account, asks[0].0.clone()).unwrap();
+    let scanned = Scanned::from_bytes(&newcomer.scan().unwrap().to_bytes()).unwrap();
+    assert!(approver.scanned(&scanned));
+    let wrapped = approver.wrap(&mine.master, None).unwrap();
+    let (id, claim) = (scanned.id, approver.claim().clone());
+    old.send(&ToServer::Approve { id, claim, wrapped }).await;
+    let Some(ToClient::Approved { claim, wrapped }) = new.next().await else {
+        panic!("承認が届かない");
+    };
+    let master = newcomer.open_scanned(&claim, &wrapped).unwrap();
+    assert_eq!(*master.to_bytes(), *mine.master.to_bytes());
+
+    // 断られた端末は、ログインも取り消される。
+    let (mut new, ..) = world.stranger(&mine.account).await;
+    let newcomer = Newcomer::new(mine.account, 3, &signer, Route::Scan);
+    new.send(&ask(&newcomer)).await;
+    let id = loop {
+        if let Some(ToClient::Asked { request, .. }) = old.next().await {
+            break request.id;
+        }
+    };
+    old.send(&ToServer::Deny { id }).await;
+    assert_eq!(new.next().await, Some(ToClient::Denied));
+    for _ in 0..100 {
+        if !world.signed_out.lock().unwrap().is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("ログインが取り消されない");
+}
+
+#[tokio::test]
+async fn a_removed_device_is_cut_at_once() {
+    let Some(world) = world().await else { return };
+    let (mine, recovery) = world.found().await;
+    let lost = second(&world, &mine, &recovery, 2).await;
+    let (mut wire, _) = world.known(&mine).await;
+    let (mut gone, _) = world.known(&lost).await;
+    wire.send(&ToServer::RemoveDevice(2)).await;
+    let removed = Some(ToClient::Refused(Refusal::Removed));
+    assert_eq!(gone.next().await, removed);
+    assert_eq!(gone.next().await, None);
+    let (_, first) = world.known(&lost).await;
+    assert_eq!(Some(first), removed);
+}
+
+#[tokio::test]
+async fn what_one_device_writes_reaches_the_other() {
+    let Some(world) = world().await else { return };
+    let (mine, recovery) = world.found().await;
+    let theirs = second(&world, &mine, &recovery, 2).await;
+    let mut a = Writer::open(&world, mine).await;
+    a.replica.add(EPISODE, Parent::Root);
+    a.write("海\n空");
+    a.settle().await;
+    let mut b = Writer::open(&world, theirs).await;
+    b.settle().await;
+    assert_eq!(b.text(), "海\n空");
+    while !b.docs.has_others(WORK) {
+        let message = b.wire.next().await.unwrap();
+        b.take(message).await;
+    }
+
+    a.write("青い海\n空");
+    a.settle().await;
+    b.catch_up(a.replica.seq()).await;
+    assert_eq!(b.text(), "青い海\n空");
+
+    // 離れている間に、同じ段落を書いた。
+    a.write("赤い海\n空");
+    a.settle().await;
+    b.write("黒い海\n空");
+    b.reconnect(&world).await;
+    b.settle().await;
+    a.catch_up(b.replica.seq()).await;
+    assert_eq!((&*a.text(), &*b.text()), ("赤い海\n空", "黒い海\n空"));
+    assert_eq!(
+        (a.replica.split().count(), b.replica.split().count()),
+        (1, 1)
+    );
+    assert!(a.replica.state() == b.replica.state());
+
+    // データベースには、読める形では残っていない。
+    let pool = world.pool().await;
+    for sql in [
+        "select bytes from fuminel.batches",
+        "select bytes from fuminel.parts where bytes is not null",
+        "select recovery_wrapped from fuminel.accounts",
+    ] {
+        let rows: Vec<Vec<u8>> = sqlx::query_scalar(sql).fetch_all(&pool).await.unwrap();
+        let sea = "海".as_bytes();
+        assert!(rows.iter().all(|row| !row.windows(3).any(|at| at == sea)));
+    }
+}
+
+/// 3台がでたらめに書き、切れ、つなぎ直しても、終わりには同じ中身になる。
+#[tokio::test]
+async fn devices_that_come_and_go_end_in_the_same_state() {
+    let Some(world) = world().await else { return };
+    for seed in 0..4_u64 {
+        let mut state = seed;
+        let mut random = move |below: usize| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize % below
+        };
+        let (mine, recovery) = world.found().await;
+        let two = second(&world, &mine, &recovery, 2).await;
+        let three = second(&world, &mine, &recovery, 3).await;
+        let mut writers = Vec::new();
+        for identity in [mine, two, three] {
+            writers.push(Writer::open(&world, identity).await);
+        }
+        writers[0].replica.add(EPISODE, Parent::Root);
+        for step in 0..150 {
+            let who = random(3);
+            let writer = &mut writers[who];
+            match random(10) {
+                0..=3 => {
+                    let text = writer.text();
+                    let mut lines: Vec<_> = text.split('\n').map(str::to_owned).collect();
+                    let at = random(lines.len());
+                    match random(3) {
+                        0 => lines.insert(at, format!("新{who}-{step}")),
+                        // 部分を替えるほど、たくさん書く。乱数なので縮まない。
+                        1 => {
+                            let long: [u8; 60_000] = fuminel_crypto::random();
+                            lines[at] = BASE64.encode(long);
+                        }
+                        _ => lines[at] = format!("{who}-{step}"),
+                    }
+                    writer.write(&lines.join("\n"));
+                }
+                4 => writer.reconnect(&world).await,
+                5 | 6 => writer.push().await,
+                _ => {
+                    while let Some(message) = writer.wire.ready().await {
+                        writer.take(message).await;
+                    }
+                }
+            }
+        }
+        for writer in &mut writers {
+            writer.settle().await;
+        }
+        let head = writers.iter().map(|w| w.replica.seq()).max().unwrap();
+        for writer in &mut writers {
+            writer.catch_up(head).await;
+        }
+        let new = second(&world, &writers[0].identity, &recovery, 4).await;
+        writers.push(Writer::open(&world, new).await);
+        writers[3].catch_up(head).await;
+        for writer in &writers {
+            assert!(writer.replica.state() == writers[0].replica.state());
+        }
+        // 使用量は、残っているものの大きさと合う。
+        let pool = world.pool().await;
+        let sizes: (i64, i64, i64) = sqlx::query_as(
+            "select used,
+                (select coalesce(sum(octet_length(bytes)), 0)::bigint from fuminel.batches where account = id),
+                (select coalesce(sum(octet_length(bytes)), 0)::bigint from fuminel.parts where account = id)
+                    + (select sum(octet_length(manifest))::bigint from fuminel.docs where account = accounts.id)
+             from fuminel.accounts where id = $1",
+        )
+        .bind(uuid::Uuid::from_bytes(writers[0].identity.account))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(sizes.0, sizes.1 + sizes.2);
+        assert!(sizes.2 > 0, "部分を1度も替えていない");
+    }
+}
+
+#[tokio::test]
+async fn a_full_account_stops_and_starts_again() {
+    let Some(world) = world().await else { return };
+    let (mine, _) = world.found().await;
+    let account = uuid::Uuid::from_bytes(mine.account);
+    let pool = world.pool().await;
+    let set = async |space: i64| {
+        sqlx::query("update fuminel.accounts set space = $2 where id = $1")
+            .bind(account)
+            .bind(space)
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    set(600).await;
+    let mut writer = Writer::open(&world, mine).await;
+    writer.replica.add(EPISODE, Parent::Root);
+    writer.write("海");
+    writer.settle().await;
+    writer.write("空");
+    writer.push().await;
+    while !writer.docs.is_full(WORK) {
+        let message = writer.wire.next().await.unwrap();
+        writer.take(message).await;
+    }
+    assert_eq!(writer.text(), "空");
+    assert!(writer.replica.is_pending());
+    set(100_000).await;
+    writer.docs.make_room();
+    writer.settle().await;
+    assert!(!writer.replica.is_pending());
+}
+
+#[tokio::test]
+async fn a_deleted_account_leaves_nothing() {
+    let Some(world) = world().await else { return };
+    let (mine, _) = world.found().await;
+    let account = uuid::Uuid::from_bytes(mine.account);
+    let pool = world.pool().await;
+    let add = sqlx::query("insert into auth.users (id) values ($1)").bind(account);
+    add.execute(&pool).await.unwrap();
+    let mut writer = Writer::open(&world, mine).await;
+    writer.replica.add(EPISODE, Parent::Root);
+    writer.settle().await;
+    writer.wire.send(&ToServer::DeleteAccount).await;
+    while writer.wire.next().await.is_some() {}
+    let tables = "select (select count(*) from fuminel.accounts where id = $1)
+        + (select count(*) from fuminel.devices where account = $1)
+        + (select count(*) from fuminel.docs where account = $1)
+        + (select count(*) from fuminel.batches where account = $1)
+        + (select count(*) from auth.users where id = $1)";
+    let left: i64 = sqlx::query_scalar(tables)
+        .bind(account)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// ログインだけを持つ人は、正規の端末を締め出せない。
+#[tokio::test]
+async fn strangers_cannot_crowd_out_known_devices() {
+    let Some(world) = world().await else { return };
+    let (mine, _) = world.found().await;
+    let mut strangers = Vec::new();
+    for _ in 0..5 {
+        strangers.push(world.stranger(&mine.account).await);
+    }
+    let (.., refused) = world.stranger(&mine.account).await;
+    assert_eq!(refused, ToClient::Refused(Refusal::TooMany));
+    let (_wire, first) = world.known(&mine).await;
+    assert!(matches!(first, ToClient::Welcome { .. }), "{first:?}");
+}
+
+/// 受け取らない端末がいくつあっても、サーバーのメモリを使い切らせない。
+#[tokio::test]
+async fn a_device_that_does_not_read_is_cut() {
+    let Some(world) = world().await else { return };
+    let (mine, _) = world.found().await;
+    let (mut wire, _) = world.known(&mine).await;
+    let long: Vec<u8> = (0..500).flat_map(|_| random::<60_000>()).collect();
+    let bytes = long;
+    let push = ToServer::Push {
+        doc: WORK,
+        count: 1,
+        bytes,
+    };
+    wire.send(&push).await;
+    while !matches!(wire.next().await, Some(ToClient::Kept { .. })) {}
+    // 30MB の文書を、受け取らずに何度も頼む。
+    for _ in 0..12 {
+        wire.send(&ToServer::Open { doc: WORK, seq: 0 }).await;
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut opened = 0;
+    while let Ok(Some(Ok(_))) = timeout(Duration::from_secs(5), wire.0.next()).await {
+        opened += 1;
+    }
+    assert!(opened < 12, "{opened}");
+}

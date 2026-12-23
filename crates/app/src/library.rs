@@ -12,11 +12,11 @@ use egpui::{
     PopupMenuItem, ResumeCard, SearchField, TextInput, TextInputEvent, TooltipSide,
     scrollbar::{self, Scrollbar},
 };
-use fuminel_core::{Field, Id, Parent, Replica, Value};
+use fuminel_core::{Field, Id, Parent, Value};
 use fuminel_plugin::{WorkId, fold};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, Focusable, FontWeight,
-    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, Window, div,
+    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, Task, Window, div,
     prelude::*, px, relative, rgb,
 };
 use jiff::{Timestamp, Zoned, civil::Date};
@@ -24,6 +24,7 @@ use jiff::{Timestamp, Zoned, civil::Date};
 use crate::{
     activity::{Record, Span, count_label},
     assets::PENCIL,
+    cloud::{self, CloudEvent},
     contents::Contents,
     document::{Document, Edited, work_name},
     frame::{is_compact, page_frame, side_panel},
@@ -80,6 +81,10 @@ pub(crate) struct Library {
     scroll: ScrollHandle,
     /// 作品が1つも無い間だけ持つ。
     openings: Option<Entity<Openings>>,
+    /// クラウドに追いつかせている、開いていない作品。
+    fetching: Option<(WorkId, Entity<Document>)>,
+    _fetching: Option<Subscription>,
+    _cloud: Option<Subscription>,
     /// 本棚の面の幅。描く前に、画面の枠が入れる。
     pub width: f32,
     _search: Subscription,
@@ -113,7 +118,7 @@ impl Library {
         cx.spawn(async move |library, cx| {
             let read = cx.update(|cx| {
                 (
-                    host::get(cx).read(SUMMARY),
+                    host::read(SUMMARY, cx),
                     Document::load("library".into(), cx),
                 )
             });
@@ -136,6 +141,9 @@ impl Library {
             menu: None,
             scroll: ScrollHandle::new(),
             openings: None,
+            fetching: None,
+            _fetching: None,
+            _cloud: cloud::get(cx).map(|cloud| cx.subscribe(&cloud, Self::follow_cloud)),
             width: 0.,
             _search: events,
             _document: None,
@@ -255,6 +263,84 @@ impl Library {
         self.set(id, Field::Opened, Some(Value::Number(now())), cx);
     }
 
+    /// 作品の中身を読む。残すたびに、本棚に出すものも一緒に残す。
+    fn load(id: WorkId, cx: &mut App) -> Task<Result<Entity<Document>, String>> {
+        let loading = Document::load(work_name(id), cx);
+        cx.spawn(async move |cx| {
+            let document = loading.await?;
+            cx.update(|cx| Self::summarize_beside(id, &document, cx));
+            Ok(document)
+        })
+    }
+
+    fn summarize_beside(id: WorkId, document: &Entity<Document>, cx: &mut App) {
+        document.update(cx, |document, _| {
+            document.set_beside(move |document| {
+                let summary = Self::summary(document);
+                (format!("{SUMMARY}{id:016x}"), summary.write())
+            });
+        });
+    }
+
+    fn summary(document: &Document) -> Summary {
+        Summary::new(&Contents::new(document.replica()), document.here())
+    }
+
+    /// 開いていない作品を、クラウドに追いつかせる。
+    fn follow_cloud(
+        &mut self,
+        cloud: Entity<cloud::Cloud>,
+        event: &CloudEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            CloudEvent::Behind(id) => {
+                let id = *id;
+                // 同じ作品を待っている間に切れて、つなぎ直したときも、読み直せばすぐ同じものが返る。
+                let loading = Self::load(id, cx);
+                cx.spawn(async move |library, cx| {
+                    let document = loading.await;
+                    library.update(cx, |library, cx| match document {
+                        Ok(document) => {
+                            library.fetching = Some((id, document));
+                            // 読む前から開いていれば、もう終わっていることがある。
+                            library.finish_fetching(cx);
+                        }
+                        // 読めない作品は、開いたときに理由を出す。
+                        Err(_) => cloud.update(cx, |cloud, cx| cloud.fetch_next(cx)),
+                    })
+                })
+                .detach();
+            }
+            CloudEvent::Settled => self.finish_fetching(cx),
+            CloudEvent::Left(_) => {}
+        }
+    }
+
+    /// 追いつかせた作品を残し終えたら手放し、次に進む。
+    fn finish_fetching(&mut self, cx: &mut Context<Self>) {
+        let (Some((id, document)), Some(cloud)) = (&self.fetching, cloud::get(cx)) else {
+            return;
+        };
+        let id = *id;
+        if !cloud.read(cx).has_settled(id) {
+            return;
+        }
+        if document.read(cx).status() == Status::Saving {
+            let saved = cx.observe(document, |library, _, cx| library.finish_fetching(cx));
+            self._fetching = Some(saved);
+            return;
+        }
+        let summary = Self::summary(document.read(cx));
+        if let Some(work) = self.work_mut(id) {
+            work.summary = summary;
+        }
+        self._fetching = None;
+        self.fetching = None;
+        cloud.update(cx, |cloud, cx| cloud.fetch_next(cx));
+        cx.notify();
+    }
+
     /// 作品の中身を本棚につなぐ。
     fn connect(
         &mut self,
@@ -263,13 +349,7 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let summarize = |replica: &Replica, here| Summary::new(&Contents::new(replica), here);
-        document.update(cx, |document, _| {
-            document.set_beside(move |document| {
-                let summary = summarize(document.replica(), document.here());
-                (format!("{SUMMARY}{id:016x}"), summary.write())
-            });
-        });
+        Self::summarize_beside(id, &document, cx);
         let edited = cx.subscribe(&document, move |library, _, _: &Edited, cx| {
             let (now, at) = (now(), library.work(id).map_or(0, |work| work.edited));
             if now >= at + EDITED_STEP || now < at {
@@ -337,7 +417,7 @@ impl Library {
         if self.outline(id).is_some() {
             return cx.emit(OpenWork { id, write });
         }
-        let loading = Document::load(work_name(id), cx);
+        let loading = Self::load(id, cx);
         cx.spawn_in(window, async move |library, cx| {
             let document = loading.await;
             library.update_in(cx, |library, window, cx| match document {

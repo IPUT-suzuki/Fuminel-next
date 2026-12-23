@@ -1,0 +1,904 @@
+//! クラウドとの同期。承認済みの端末で、サーバーと1本の接続を保ち、開いている文書の変更をやり取りする。
+//!
+//! 変更はためてから送る。ほかの端末も同じ文書を開いていれば約1秒、この端末だけなら約5秒ごとに、変えた所だけを
+//! 送る。開いていない作品は、つながったときに1つずつ追いつかせる。
+
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    time::Duration,
+};
+
+use fuminel_core::{Id, Parent, Replica};
+use fuminel_crypto::{
+    Recovery,
+    pairing::{Answer, Approver, Request, Route, Scanned},
+    sha256,
+};
+use fuminel_protocol::{Device, Doc, Refusal, ToClient, ToServer, Usage};
+use fuminel_sync::{
+    Docs, Identity, LIBRARY, Trouble, doc_of,
+    login::{Config, LoginError, Session},
+};
+use gpui::{
+    App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, Subscription, Task,
+    WeakEntity,
+};
+use web_time::Instant;
+
+use crate::{
+    document::{Document, Edited},
+    host,
+    login::{self, Backoff, Sender, Wire},
+    status::Status,
+};
+
+/// ほかの端末も開いているときに、書いてから送るまで待つ長さ。
+const SHARED: Duration = Duration::from_secs(1);
+/// この端末だけで書いているとき。
+const ALONE: Duration = Duration::from_secs(5);
+/// 書いた字数など、急がないもの。
+const CALM: Duration = Duration::from_secs(30);
+/// 何も届かなければ、切れているとみなすまでの長さ。サーバーは45秒ごとに何かを送る。
+const SILENCE: Duration = Duration::from_secs(100);
+/// 画面が隠れてから、接続を切るまでの長さ。
+const HIDDEN: Duration = Duration::from_secs(300);
+/// これより長く隠れていたら、切れたのに気づいていないことがあるので、つなぎ直す。
+const DOZED: Duration = Duration::from_secs(60);
+/// 文書ごとに、どこまで同期したかを残す名前。
+const SYNCED: &str = "synced/";
+
+/// 文書ごとの、この端末にある番号と、まだ送っていない変更があるか。
+#[derive(Default)]
+struct Synced(HashMap<Doc, (u64, bool)>);
+
+impl Global for Synced {}
+
+/// いまのアカウントのクラウド。使わなければ `None`。
+#[derive(Default)]
+struct Current(Option<Entity<Cloud>>);
+
+impl Global for Current {}
+
+pub(crate) fn get(cx: &App) -> Option<Entity<Cloud>> {
+    cx.try_global::<Current>()?.0.clone()
+}
+
+/// 文書を開いたので、同期を始める。
+pub(crate) fn watch(name: &str, document: &Entity<Document>, cx: &mut App) {
+    if let (Some(cloud), Some(doc)) = (get(cx), doc_of(name)) {
+        cloud.update(cx, |cloud, cx| cloud.watch(doc, document, cx));
+    }
+}
+
+/// クラウドを使うのに、まだ1度も同期していない文書か。
+pub(crate) fn is_unknown(name: &str, cx: &App) -> bool {
+    let known = |doc| cx.global::<Synced>().0.contains_key(&doc);
+    get(cx).is_some() && !doc_of(name).is_some_and(known)
+}
+
+/// 文書と一緒に残す、どこまで同期したかの記録。
+pub(crate) fn note(name: &str, replica: &Replica, cx: &mut App) -> (String, Option<Vec<u8>>) {
+    let at = (replica.seq(), replica.is_pending());
+    if let Some(doc) = doc_of(name) {
+        cx.default_global::<Synced>().0.insert(doc, at);
+    }
+    let bytes = [&at.0.to_be_bytes()[..], &[u8::from(at.1)]].concat();
+    (format!("{SYNCED}{name}"), Some(bytes))
+}
+
+/// 記録を読む。
+async fn read_synced(cx: &AsyncApp) -> Result<Synced, String> {
+    let parts = cx.update(|cx| host::read(SYNCED, cx)).await?;
+    let parts = parts.into_iter().filter_map(|(name, bytes)| {
+        let (seq, pending) = bytes.split_first_chunk()?;
+        let at = (u64::from_be_bytes(*seq), pending == [1]);
+        Some((doc_of(name.strip_prefix(SYNCED)?)?, at))
+    });
+    Ok(Synced(parts.collect()))
+}
+
+/// 画面の側に頼むこと。
+pub(crate) enum CloudEvent {
+    /// 開いていない作品に、新しい変更がある。読んで、同期が終わるまで持っておいてもらう。
+    Behind(Id),
+    /// 開いた文書の同期が、いったん終わった。
+    Settled,
+    /// この端末では、もう開けない。
+    Left(Leaving),
+}
+
+/// 開けなくなった理由。
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Leaving {
+    SignedOut,
+    /// ほかの端末から外された。
+    Removed,
+    Deleted,
+}
+
+/// 同期が止まっていて、利用者に直してもらうこと。
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Halt {
+    /// ログインが切れた。
+    Login,
+    /// 画面が古い。
+    Outdated,
+}
+
+/// 開いている文書。
+struct Watched {
+    document: WeakEntity<Document>,
+    /// 次に送る時刻。
+    push: Option<Push>,
+    /// 前に送ったものの返事が届いたら、すぐ次を送る。
+    waiting: bool,
+    /// つないでから、1度は続きを受け取り終えた。
+    settled: bool,
+    _events: [Subscription; 2],
+}
+
+struct Push {
+    at: Instant,
+    urgent: bool,
+    _timer: Task<()>,
+}
+
+/// 新しい端末を承認している途中。
+pub(crate) struct Approving {
+    approver: Approver,
+    pub label: String,
+    pub stage: Stage,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Stage {
+    /// QR を読んでもらうのを待っている。
+    Scan,
+    /// 番号が出るのを待っている。
+    Wait,
+    /// 番号を入力してもらう。前に違っていれば、あと何回か。
+    Enter(Option<u8>),
+    /// QR を読んだので、加えるかを聞く。
+    Confirm,
+    /// サーバーの返事を待っている。
+    Sent,
+    Approved,
+    Failed,
+}
+
+/// ボタンを押したときに、クラウドにすること。
+pub(crate) type Act = Box<dyn Fn(&mut Cloud, &mut Context<Cloud>)>;
+
+pub(crate) struct Cloud {
+    config: Config,
+    session: Session,
+    identity: Identity,
+    docs: Docs,
+    watched: HashMap<Doc, Watched>,
+    /// つながっていて、承認済みと認められた。
+    sender: Option<Sender>,
+    linking: Option<Task<()>>,
+    halt: Option<Halt>,
+    hidden: Option<(Instant, Task<()>)>,
+    /// クラウドにある文書の、つないだときの番号。
+    heads: HashMap<Doc, u64>,
+    /// これから追いつかせる作品と、いま追いつかせているもの。
+    behind: VecDeque<Id>,
+    fetching: Option<Id>,
+    pub usage: Option<Usage>,
+    pub devices: Vec<Device>,
+    recovery: Option<[u8; 32]>,
+    pub asks: Vec<(Request, String)>,
+    pub approving: Option<Approving>,
+    /// 読んだ QR。つながったら、頼みと合わせる。
+    scanned: Option<Scanned>,
+    /// ログアウトか削除を頼み、返事を待っている。
+    leaving: Option<Leaving>,
+    /// 復元コードを替えるように頼んだ。
+    renewing: Option<[u8; 32]>,
+    /// ほかの端末で、復元コードが替えられた。
+    replaced: bool,
+}
+
+impl EventEmitter<CloudEvent> for Cloud {}
+
+/// 切れたか、つながらなかったあと。
+#[derive(PartialEq)]
+enum After {
+    Retry,
+    Stop,
+}
+
+impl Cloud {
+    /// このアカウントの中身を使い始める。本棚を読む前に呼ぶ。
+    pub async fn start(
+        config: Config,
+        session: Session,
+        identity: Identity,
+        scanned: Option<Scanned>,
+        cx: &AsyncApp,
+    ) -> Result<Entity<Self>, String> {
+        let name = login::account_name(&identity.account);
+        cx.update(|cx| host::use_shelf(&name, cx));
+        let synced = read_synced(cx).await?;
+        Ok(cx.update(|cx| {
+            cx.set_global(synced);
+            let cloud = cx.new(|cx| {
+                let mut cloud = Self {
+                    config,
+                    session,
+                    identity,
+                    docs: Docs::default(),
+                    watched: HashMap::new(),
+                    sender: None,
+                    linking: None,
+                    halt: None,
+                    hidden: None,
+                    heads: HashMap::new(),
+                    behind: VecDeque::new(),
+                    fetching: None,
+                    usage: None,
+                    devices: Vec::new(),
+                    recovery: None,
+                    asks: Vec::new(),
+                    approving: None,
+                    scanned,
+                    leaving: None,
+                    renewing: None,
+                    replaced: false,
+                };
+                cloud.connect(cx);
+                cloud
+            });
+            cx.set_global(Current(Some(cloud.clone())));
+            cloud
+        }))
+    }
+
+    /// クラウドの使用をやめる。
+    pub fn stop(cx: &mut App) {
+        cx.set_global(Current(None));
+        cx.set_global(Synced::default());
+    }
+
+    pub fn email(&self) -> &str {
+        &self.session.email
+    }
+
+    pub fn me(&self) -> u64 {
+        self.identity.device
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.sender.is_some()
+    }
+
+    pub fn halt(&self) -> Option<Halt> {
+        self.halt
+    }
+
+    /// 画面に出す、同期の様子。
+    pub fn status(&self) -> Status {
+        if self.halt.is_some() || self.trouble().is_some() || self.is_full() {
+            return Status::Halted;
+        }
+        if self.sender.is_none() {
+            return Status::Offline;
+        }
+        let busy = self.watched.iter().any(|(doc, watched)| {
+            !watched.settled
+                || watched.push.as_ref().is_some_and(|push| push.urgent)
+                || self.docs.is_pushing(*doc)
+        });
+        match busy || self.fetching.is_some() {
+            true => Status::Syncing,
+            false => Status::Saved,
+        }
+    }
+
+    /// 容量がいっぱいで、送れないものがある。
+    pub fn is_full(&self) -> bool {
+        self.watched.keys().any(|doc| self.docs.is_full(*doc))
+    }
+
+    pub fn trouble(&self) -> Option<Trouble> {
+        self.watched.keys().find_map(|doc| self.docs.trouble(*doc))
+    }
+
+    /// 端末の名前。もう無い端末なら `None`。
+    pub fn device_name(&self, id: u64) -> Option<&str> {
+        let device = self.devices.iter().find(|device| device.id == id);
+        device.map(|device| &*device.label)
+    }
+
+    fn send(&self, message: &ToServer) {
+        if let Some(sender) = &self.sender {
+            sender.send(message);
+        }
+    }
+
+    // --- つなぐ ---
+
+    /// いまの接続を捨てて、つなぎ直す。
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
+        self.cut(cx);
+        self.halt = None;
+        self.linking = Some(cx.spawn(async move |cloud, cx| {
+            let mut backoff = Backoff::new();
+            loop {
+                let start = Instant::now();
+                if Self::talk(&cloud, cx).await == After::Stop {
+                    return;
+                }
+                // すぐ切られ続けているときは、だんだん間をあける。
+                if start.elapsed() > SILENCE {
+                    backoff = Backoff::new();
+                }
+                cx.background_executor().timer(backoff.next()).await;
+            }
+        }));
+    }
+
+    /// 切れた。
+    fn cut(&mut self, cx: &mut Context<Self>) {
+        self.sender = None;
+        self.docs.disconnect();
+        self.fetching = None;
+        self.behind.clear();
+        for watched in self.watched.values_mut() {
+            watched.push = None;
+            watched.waiting = false;
+            watched.settled = false;
+        }
+        if self
+            .approving
+            .as_ref()
+            .is_some_and(|a| a.stage != Stage::Approved)
+        {
+            self.approving = None;
+        }
+        self.asks.clear();
+        cx.notify();
+    }
+
+    pub fn set_online(&mut self, online: bool, cx: &mut Context<Self>) {
+        match online {
+            true if self.halt.is_none() && self.sender.is_none() => self.connect(cx),
+            true => {}
+            false => {
+                self.linking = None;
+                self.cut(cx);
+            }
+        }
+    }
+
+    /// 画面が隠れたら、しばらくして切る。戻ったら、つなぎ直す。
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if !visible {
+            let timer = cx.background_executor().timer(HIDDEN);
+            let cutting = cx.spawn(async move |cloud, cx| {
+                timer.await;
+                let _ = cloud.update(cx, |cloud, cx| {
+                    cloud.linking = None;
+                    cloud.cut(cx);
+                });
+            });
+            self.hidden.get_or_insert((Instant::now(), cutting));
+        } else if let Some((since, _)) = self.hidden.take()
+            && self.halt.is_none()
+            && (self.linking.is_none() || since.elapsed() > DOZED)
+        {
+            self.connect(cx);
+        }
+    }
+
+    /// つないで、切れるまで届いたものを扱う。
+    async fn talk(cloud: &WeakEntity<Self>, cx: &mut AsyncApp) -> After {
+        let Ok((config, session)) =
+            cloud.read_with(cx, |cloud, _| (cloud.config.clone(), cloud.session.clone()))
+        else {
+            return After::Stop;
+        };
+        let halt = |halt: Halt, cx: &mut AsyncApp| {
+            let _ = cloud.update(cx, |cloud, cx| {
+                cloud.halt = Some(halt);
+                cx.notify();
+            });
+            After::Stop
+        };
+        let session = match login::fresh(&config, &session, cx).await {
+            Ok(session) => session,
+            Err(LoginError::Ended) => return halt(Halt::Login, cx),
+            Err(_) => return After::Retry,
+        };
+        let token = session.access.clone();
+        let _ = cloud.update(cx, |cloud, _| cloud.session = session);
+        let proof = cloud.clone();
+        let app = cx.clone();
+        let hello = move |nonce: &[u8; 32]| {
+            let hello = proof.read_with(&app, |cloud, _| cloud.identity.hello(nonce, token));
+            hello.expect("つなぐ仕事は Cloud が持っている")
+        };
+        let (wire, first) = match Wire::open(hello, cx).await {
+            Ok((wire, _, first)) => (wire, first),
+            Err(_) => return After::Retry,
+        };
+        match first {
+            ToClient::Refused(Refusal::Removed) => {
+                let _ = cloud.update(cx, |_, cx| cx.emit(CloudEvent::Left(Leaving::Removed)));
+                return After::Stop;
+            }
+            ToClient::Refused(Refusal::Version) => return halt(Halt::Outdated, cx),
+            ToClient::Refused(Refusal::Login) => {
+                // 取り消されたか、端末の時計がずれている。印を取り直して、もう一度試す。
+                let ended = cloud.update(cx, |cloud, _| {
+                    std::mem::replace(&mut cloud.session.expires, 0) == 0
+                });
+                return match ended {
+                    Ok(false) => After::Retry,
+                    _ => halt(Halt::Login, cx),
+                };
+            }
+            ToClient::Welcome { .. } => {}
+            _ => return After::Retry,
+        }
+        let welcomed = cloud.update(cx, |cloud, cx| {
+            cloud.sender = Some(wire.sender.clone());
+            cloud.hear(first, cx);
+        });
+        if welcomed.is_err() {
+            return After::Stop;
+        }
+        while let Some(message) = wire.next(SILENCE, cx).await {
+            if cloud
+                .update(cx, |cloud, cx| cloud.hear(message, cx))
+                .is_err()
+            {
+                return After::Stop;
+            }
+        }
+        match cloud.update(cx, |cloud, cx| cloud.cut(cx)) {
+            Ok(()) => After::Retry,
+            Err(_) => After::Stop,
+        }
+    }
+
+    /// 届いたものを扱う。
+    fn hear(&mut self, message: ToClient, cx: &mut Context<Self>) {
+        if let Some(doc) = message.doc() {
+            return self.hear_doc(doc, message, cx);
+        }
+        match message {
+            ToClient::Welcome {
+                docs,
+                usage,
+                devices,
+                asks,
+                recovery,
+            } => {
+                self.heads = docs.into_iter().collect();
+                self.usage = Some(usage);
+                self.devices = devices;
+                self.asks = asks;
+                self.hear_recovery(recovery, cx);
+                self.leaving = None;
+                let open: Vec<_> = self.watched.keys().copied().collect();
+                open.into_iter().for_each(|doc| self.open(doc, cx));
+                self.match_scanned();
+            }
+            ToClient::Usage(usage) => {
+                self.usage = Some(usage);
+                if usage.used < usage.limit && self.is_full() {
+                    self.docs.make_room();
+                    self.push_all(cx);
+                }
+            }
+            ToClient::Devices(devices) => self.devices = devices,
+            ToClient::Recovery(recovery) => self.hear_recovery(recovery, cx),
+            ToClient::Asked { request, label } => {
+                self.asks.push((request, label));
+                self.match_scanned();
+            }
+            ToClient::Revealed { id, nonce } => self.revealed(id, &nonce),
+            ToClient::AskEnded { id, approved } => {
+                self.asks.retain(|(request, _)| request.id != id);
+                if let Some(approving) = self.approving_mut(id) {
+                    // 鍵を渡す前に「承認した」と言われても、信じない。新しい端末は、この端末の画面を見て
+                    // 鍵を受け取るので、偽の鍵を使わせることになる。
+                    approving.stage = match approved && approving.stage == Stage::Sent {
+                        true => Stage::Approved,
+                        false => Stage::Failed,
+                    };
+                }
+            }
+            ToClient::Refused(Refusal::Removed) => {
+                let leaving = self.leaving.unwrap_or(Leaving::Removed);
+                cx.emit(CloudEvent::Left(leaving));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    // --- 文書 ---
+
+    fn watch(&mut self, doc: Doc, document: &Entity<Document>, cx: &mut Context<Self>) {
+        let events = [
+            cx.subscribe(document, move |cloud, _, edited: &Edited, cx| {
+                cloud.push_later(doc, edited.urgent, cx);
+            }),
+            cx.observe_release(document, move |cloud, _, cx| {
+                cloud.watched.remove(&doc);
+                if let Some(close) = cloud.docs.close(doc) {
+                    cloud.send(&close);
+                }
+                cx.notify();
+            }),
+        ];
+        let watched = Watched {
+            document: document.downgrade(),
+            push: None,
+            waiting: false,
+            settled: false,
+            _events: events,
+        };
+        self.watched.insert(doc, watched);
+        self.open(doc, cx);
+    }
+
+    fn document(&self, doc: Doc) -> Option<Entity<Document>> {
+        self.watched.get(&doc)?.document.upgrade()
+    }
+
+    /// 続きを頼む。
+    fn open(&mut self, doc: Doc, cx: &mut Context<Self>) {
+        if self.sender.is_none() {
+            return;
+        }
+        if let Some(document) = self.document(doc) {
+            let master = &self.identity.master;
+            let open = self.docs.open(doc, master, document.read(cx).replica());
+            self.send(&open);
+        }
+    }
+
+    fn hear_doc(&mut self, doc: Doc, message: ToClient, cx: &mut Context<Self>) {
+        // 閉じたあとに、行き違いで届いたもの。
+        let Some(document) = self.document(doc) else {
+            return;
+        };
+        let now = match message {
+            ToClient::Opened { .. } | ToClient::Others { .. } => true,
+            ToClient::Kept { .. } => self.watched.get(&doc).is_some_and(|w| w.waiting),
+            _ => false,
+        };
+        let (docs, master) = (&mut self.docs, &self.identity.master);
+        let answer = document.update(cx, |document, cx| {
+            document.sync(cx, |replica| docs.receive(doc, message, master, replica))
+        });
+        if let Some(answer) = answer {
+            self.send(&answer);
+        }
+        if now {
+            self.push(doc, cx);
+        }
+        self.settle(doc, cx);
+        cx.notify();
+    }
+
+    /// 同期がいったん終わったら、知らせる。
+    fn settle(&mut self, doc: Doc, cx: &mut Context<Self>) {
+        let (Some(document), Some(watched)) = (self.document(doc), self.watched.get_mut(&doc))
+        else {
+            return;
+        };
+        let trouble = self.docs.trouble(doc).is_some() || self.docs.is_full(doc);
+        if watched.settled || !trouble && !self.docs.is_settled(doc, document.read(cx).replica()) {
+            return;
+        }
+        watched.settled = true;
+        cx.emit(CloudEvent::Settled);
+        if doc == LIBRARY {
+            self.find_behind(&document, cx);
+        }
+    }
+
+    /// 開いていない作品のうち、クラウドと違うものを探す。
+    fn find_behind(&mut self, library: &Entity<Document>, cx: &mut Context<Self>) {
+        let mut children = library.read(cx).state().children();
+        let works = children.remove(&Parent::Root).unwrap_or_default();
+        let synced = &cx.global::<Synced>().0;
+        let known: HashSet<Id> = self.heads.keys().copied().collect();
+        let all = known.into_iter().chain(works).chain(synced.keys().copied());
+        let all: HashSet<Id> = all.collect();
+        let same = |doc: &Id| {
+            // クラウドにも手元にも無い作品は、まだだれも送っていない。
+            let head = self.heads.get(doc).copied();
+            synced.get(doc) == Some(&(head.unwrap_or_default(), false))
+        };
+        self.behind = all
+            .into_iter()
+            .filter(|doc| *doc != LIBRARY && !self.watched.contains_key(doc) && !same(doc))
+            .collect();
+        self.fetch_next(cx);
+    }
+
+    /// 文書の同期が、つないでから1度は終わった。
+    pub fn has_settled(&self, doc: Doc) -> bool {
+        // 切れたら、次につないだときに続ける。
+        let watched = self.watched.get(&doc);
+        self.sender.is_none() || watched.is_none_or(|watched| watched.settled)
+    }
+
+    /// 次の作品を追いつかせる。画面の側が、前のものを手放してから呼ぶ。
+    pub fn fetch_next(&mut self, cx: &mut Context<Self>) {
+        self.fetching = self.behind.pop_front().filter(|_| self.sender.is_some());
+        if let Some(doc) = self.fetching {
+            cx.emit(CloudEvent::Behind(doc));
+        }
+        cx.notify();
+    }
+
+    /// 書いたので、しばらくためてから送る。
+    fn push_later(&mut self, doc: Doc, urgent: bool, cx: &mut Context<Self>) {
+        // つながっていなければ、つないだときに送る。
+        if self.sender.is_none() {
+            return;
+        }
+        let wait = match (urgent, self.docs.has_others(doc)) {
+            (false, _) => CALM,
+            (true, true) => SHARED,
+            (true, false) => ALONE,
+        };
+        let Some(watched) = self.watched.get_mut(&doc) else {
+            return;
+        };
+        let at = Instant::now() + wait;
+        if watched.push.as_ref().is_some_and(|push| push.at <= at) {
+            return;
+        }
+        let timer = cx.background_executor().timer(wait);
+        let pushing = cx.spawn(async move |cloud, cx| {
+            timer.await;
+            let _ = cloud.update(cx, |cloud, cx| cloud.push(doc, cx));
+        });
+        watched.push = Some(Push {
+            at,
+            urgent,
+            _timer: pushing,
+        });
+        cx.notify();
+    }
+
+    /// ためた変更を送る。
+    fn push(&mut self, doc: Doc, cx: &mut Context<Self>) {
+        let Some(document) = self.document(doc) else {
+            return;
+        };
+        if let Some(watched) = self.watched.get_mut(&doc) {
+            watched.push = None;
+            watched.waiting = self.docs.is_pushing(doc);
+        }
+        let me = self.identity.device;
+        let docs = &mut self.docs;
+        let (push, compact) = document.update(cx, |document, cx| {
+            document.sync(cx, |replica| {
+                let push = docs.push(doc, me, replica);
+                (push, docs.compact(doc, replica))
+            })
+        });
+        if let (Some(ToServer::Push { bytes, .. }), Some(usage)) = (&push, &mut self.usage) {
+            usage.used += bytes.len() as u64;
+        }
+        for message in [push, compact].into_iter().flatten() {
+            self.send(&message);
+        }
+        cx.notify();
+    }
+
+    /// ためているものを、すべてすぐに送る。画面が隠れるときなどに呼ぶ。
+    pub fn push_all(&mut self, cx: &mut Context<Self>) {
+        let docs: Vec<_> = self.watched.keys().copied().collect();
+        docs.into_iter().for_each(|doc| self.push(doc, cx));
+    }
+
+    // --- 端末とアカウント ---
+
+    pub fn remove_device(&self, id: u64) {
+        self.send(&ToServer::RemoveDevice(id));
+    }
+
+    /// 復元コードの控えが正しいか。
+    pub fn is_recovery(&self, recovery: &Recovery) -> bool {
+        self.recovery == Some(sha256(&recovery.signer().public()))
+    }
+
+    /// 復元コードを替える。
+    pub fn set_recovery(&mut self, recovery: &Recovery) {
+        let Identity {
+            account, master, ..
+        } = &self.identity;
+        let public = recovery.signer().public();
+        let wrapped = recovery.wrap(account, master);
+        self.renewing = Some(sha256(&public));
+        self.send(&ToServer::SetRecovery { public, wrapped });
+    }
+
+    /// クラウドにある復元コードの照合値が届いた。前に見たものと違えば、利用者に知らせる。
+    ///
+    /// 盗んだ端末で替えておけば、その端末を外されても戻れてしまう。
+    fn hear_recovery(&mut self, recovery: [u8; 32], cx: &mut Context<Self>) {
+        self.recovery = Some(recovery);
+        let seen = host::get(cx).load(&self.seen_recovery());
+        self.replaced = seen.is_some_and(|seen| seen != hex(&recovery));
+        if !self.replaced || self.renewing == Some(recovery) {
+            self.accept_recovery(cx);
+        }
+    }
+
+    pub fn is_recovery_replaced(&self) -> bool {
+        self.replaced
+    }
+
+    /// いまの復元コードを、利用者が知っているものとして覚える。
+    pub fn accept_recovery(&mut self, cx: &mut Context<Self>) {
+        self.replaced = false;
+        if let Some(recovery) = &self.recovery {
+            host::get(cx).save(&self.seen_recovery(), &hex(recovery));
+        }
+        cx.notify();
+    }
+
+    fn seen_recovery(&self) -> String {
+        format!("recovery-{}", login::account_name(&self.identity.account))
+    }
+
+    /// ログアウトする。クラウドの一覧から外れたという返事を待って、この端末から鍵を消す。
+    ///
+    /// 待たずに消すと、一覧に残ったときに、この端末では入り直せなくなる。
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.push_all(cx);
+        self.leaving = Some(Leaving::SignedOut);
+        self.remove_device(self.identity.device);
+    }
+
+    /// ログインの印を取り消す頼み。
+    pub fn end_session(&self) -> fuminel_sync::login::Request {
+        self.config.sign_out(&self.session)
+    }
+
+    /// アカウントと、クラウドと端末の作品をすべて消す。端末の作品は、クラウドから消えたという返事を待って消す。
+    pub fn delete_account(&mut self) {
+        self.leaving = Some(Leaving::Deleted);
+        self.send(&ToServer::DeleteAccount);
+    }
+
+    pub fn account(&self) -> fuminel_crypto::Account {
+        self.identity.account
+    }
+
+    // --- 新しい端末の承認 ---
+
+    fn approving_mut(&mut self, id: u64) -> Option<&mut Approving> {
+        let approving = self.approving.as_mut();
+        approving.filter(|approving| approving.approver.request().id == id)
+    }
+
+    /// 承認の頼みに答え始める。
+    pub fn approve(&mut self, id: u64, cx: &mut Context<Self>) {
+        let found = self.asks.iter().find(|(request, _)| request.id == id);
+        let Some((request, label)) = found.cloned() else {
+            return;
+        };
+        let route = request.route;
+        let Some(approver) = Approver::new(&self.identity.account, request) else {
+            return;
+        };
+        if route == Route::Number {
+            let claim = approver.claim().clone();
+            self.send(&ToServer::Claim { id, claim });
+        }
+        self.approving = Some(Approving {
+            approver,
+            label,
+            stage: match route {
+                Route::Scan => Stage::Scan,
+                Route::Number => Stage::Wait,
+            },
+        });
+        cx.notify();
+    }
+
+    /// 読んだ QR を、届いている頼みと合わせる。
+    fn match_scanned(&mut self) {
+        let Some(scanned) = &self.scanned else {
+            return;
+        };
+        let found = self.asks.iter().find(|(each, _)| each.id == scanned.id);
+        let Some((request, label)) = found.cloned() else {
+            return;
+        };
+        let Some(mut approver) = Approver::new(&self.identity.account, request) else {
+            return;
+        };
+        let stage = match approver.scanned(scanned) {
+            true => Stage::Confirm,
+            false => Stage::Failed,
+        };
+        self.approving = Some(Approving {
+            approver,
+            label,
+            stage,
+        });
+        self.scanned = None;
+    }
+
+    /// 読んだ QR の頼みが、もう無い。
+    pub fn is_scan_late(&self) -> bool {
+        self.scanned.is_some() && self.sender.is_some()
+    }
+
+    fn revealed(&mut self, id: u64, nonce: &[u8; 32]) {
+        let Some(approving) = self.approving_mut(id) else {
+            return;
+        };
+        if approving.stage != Stage::Wait {
+            return;
+        }
+        if approving.approver.revealed(nonce) {
+            approving.stage = Stage::Enter(None);
+        } else {
+            approving.stage = Stage::Failed;
+            self.send(&ToServer::Deny { id });
+        }
+    }
+
+    /// 番号を入力したか、QR で読んだ端末を加えると決めた。
+    pub fn confirm(&mut self, code: Option<&str>, cx: &mut Context<Self>) {
+        let Some(approving) = &mut self.approving else {
+            return;
+        };
+        cx.notify();
+        let id = approving.approver.request().id;
+        if let Some(code) = code
+            && let Answer::Wrong(left) = approving.approver.enter(code)
+        {
+            approving.stage = Stage::Enter(Some(left));
+            if left == 0 {
+                approving.stage = Stage::Failed;
+                self.send(&ToServer::Deny { id });
+            }
+            return;
+        }
+        if let Some(wrapped) = approving.approver.wrap(&self.identity.master, code) {
+            approving.stage = Stage::Sent;
+            let claim = approving.approver.claim().clone();
+            self.send(&ToServer::Approve { id, claim, wrapped });
+        }
+    }
+
+    /// 承認しない。新しい端末のログインも取り消される。
+    pub fn deny(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.send(&ToServer::Deny { id });
+        self.asks.retain(|(request, _)| request.id != id);
+        self.approving = None;
+        cx.notify();
+    }
+
+    /// いま答えている頼みの番号。
+    pub fn approving_id(&self) -> Option<u64> {
+        let approving = self.approving.as_ref()?;
+        Some(approving.approver.request().id)
+    }
+
+    /// 承認の窓を閉じる。
+    pub fn close_approving(&mut self, cx: &mut Context<Self>) {
+        self.scanned = None;
+        self.approving = None;
+        cx.notify();
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}

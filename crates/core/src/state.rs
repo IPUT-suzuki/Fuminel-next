@@ -95,6 +95,17 @@ pub struct Scrap {
     pub text: Arc<str>,
 }
 
+fn scrap(scraps: &mut BTreeMap<(Id, u64), Scrap>, id: Id, of: Id, version: Version) {
+    let Some(text) = version.text.filter(|text| !text.is_empty()) else {
+        return;
+    };
+    let scrap = scraps.entry((id, version.seq));
+    // 同じまとまりの中で2度捨てたら、どちらも残す。
+    scrap
+        .and_modify(|scrap| scrap.text = format!("{}\n{text}", scrap.text).into())
+        .or_insert(Scrap { of, text });
+}
+
 /// 文書の中身。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct State {
@@ -313,9 +324,8 @@ impl State {
         let old = paragraph
             .versions
             .extract_if(.., |version| index.next() != Some(at) && version.seq == seq);
-        for text in old.filter_map(|version| version.text) {
-            let of = paragraph.of;
-            self.scraps.insert((id, seq), Scrap { of, text });
+        for version in old {
+            scrap(&mut self.scraps, id, paragraph.of, version);
         }
     }
 
@@ -331,10 +341,7 @@ impl State {
             return;
         }
         for version in paragraph.versions.extract_if(.., |version| gone(version)) {
-            if let Some(text) = version.text.filter(|text| !text.is_empty()) {
-                let of = paragraph.of;
-                self.scraps.insert((id, version.seq), Scrap { of, text });
-            }
+            scrap(&mut self.scraps, id, paragraph.of, version);
         }
         if paragraph.versions.iter().all(|v| v.text.is_none()) {
             self.take(id);

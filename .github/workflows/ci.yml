@@ -57,6 +57,11 @@ jobs:
           gpui-key: ${{ secrets.FUMINEL_GPUI_DEPLOY_KEY }}
           jlreq-key: ${{ secrets.FUMINEL_JLREQ_DEPLOY_KEY }}
       - run: cargo clippy --workspace --all-targets --locked
+      # 同期の試験に使うデータベース。Docker の要る試験は、Linux だけで行う。
+      - if: runner.os == 'Linux'
+        run: |
+          ./apps/web/e2e/services.sh
+          echo 'FUMINEL_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55439/postgres' >>"$GITHUB_ENV"
       - run: cargo test --workspace --locked
       - if: runner.os == 'Linux'
         run: cargo clippy -p fuminel-web --target wasm32-unknown-unknown --locked
@@ -73,6 +78,7 @@ jobs:
     timeout-minutes: 60
     env:
       BROWSERS: ${{ matrix.os == 'macos-15' && 'webkit' || 'chromium webkit' }}
+      CLOUD: ${{ matrix.os == 'ubuntu-latest' && 'cloud' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -102,7 +108,10 @@ jobs:
         working-directory: apps/web/e2e
       - run: npx playwright install --with-deps $BROWSERS
         working-directory: apps/web/e2e
-      - run: npm test -- $BROWSERS
+      - if: env.CLOUD != ''
+        run: ./services.sh
+        working-directory: apps/web/e2e
+      - run: npm test -- $BROWSERS $CLOUD
         working-directory: apps/web/e2e
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

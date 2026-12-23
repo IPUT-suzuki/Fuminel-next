@@ -1,7 +1,9 @@
 //! 画面の色。部品は egpui のものを使う。
 
 use egpui::Theme;
-use gpui::{Hsla, WindowAppearance, rgb};
+use gpui::{App, Hsla, Window, WindowAppearance, rgb};
+
+use crate::display::Display;
 
 /// 明暗ごとの色。`surface_raised` を帯とサイドバーの地、`bg` を執筆面、
 /// `surface_hover` を選んでいるものの地に使う。
@@ -31,4 +33,11 @@ pub(crate) fn theme(appearance: WindowAppearance) -> Theme {
 /// 執筆面の上の、タブを並べる段の地。
 pub(crate) fn tab_strip(theme: &Theme) -> Hsla {
     rgb(if theme.is_dark() { 0x18191b } else { 0xf4f6f7 }).into()
+}
+
+/// 端末と設定に合わせて、明暗を決める。
+pub(crate) fn paint(window: &Window, cx: &mut App) {
+    let appearance = Display::get(cx).appearance(window.appearance());
+    cx.set_global(theme(appearance));
+    cx.refresh_windows();
 }

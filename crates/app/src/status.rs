@@ -13,9 +13,10 @@ impl Global for Online {}
 pub(crate) enum Status {
     Saved,
     Offline,
-    #[expect(dead_code, reason = "同期する仕組みを作るときに使う")]
     Syncing,
     Saving,
+    /// ログインが切れたなど、直してもらうまで同期できない。
+    Halted,
     /// この端末に残せない。
     Failed,
 }
@@ -32,6 +33,7 @@ impl Status {
             Status::Syncing => "同期中",
             Status::Saved => "保存済み",
             Status::Offline => "オフライン",
+            Status::Halted => "同期できません",
             Status::Failed => "保存できません",
         }
     }
@@ -44,7 +46,7 @@ impl Status {
             Status::Syncing => (color(ORANGE), Some(color(ORANGE).opacity(0.25))),
             Status::Saved => (color(GREEN), None),
             Status::Offline => (color(GRAY), None),
-            Status::Failed => (color(RED), None),
+            Status::Halted | Status::Failed => (color(RED), None),
         }
     }
 

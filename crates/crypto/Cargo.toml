@@ -1,0 +1,21 @@
+[package]
+name = "fuminel-crypto"
+description = "原稿の暗号、端末の証明、復元コード、端末の承認。画面にも通信にも依存しない"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc", "zeroize"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
+getrandom = "0.4"
+hkdf = "0.13"
+miniz_oxide = "0.9"
+ml-dsa = { version = "0.1", default-features = false, features = ["alloc", "zeroize"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
+x-wing = { version = "0.1", features = ["getrandom", "zeroize"] }
+zeroize = "1"
+
+[lints]
+workspace = true

@@ -3,20 +3,22 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use fuminel_app::{FontRequest, Host, ReadRequest, WriteRequest};
+use fuminel_app::{FontRequest, Host, Line, ReadRequest, Request, WriteRequest};
 use gpui::{App, Application, AsyncApp};
 use gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
 use js_sys::Promise;
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
-/// 値は `localStorage` に残し、フォントは配信元から取る。
+/// 値は `localStorage` に、作品は IndexedDB に残し、フォントは配信元から取る。
 struct Browser {
     /// フォントを置いてある所。
     fonts: String,
     /// `www/main.js` が先に取り始めたゴシック。使えるのは一度だけ。
     gothic: RefCell<Option<Promise>>,
     disk: Disk,
+    keys: Keys,
+    net: Net,
 }
 
 #[wasm_bindgen]
@@ -30,6 +32,63 @@ extern "C" {
 
     #[wasm_bindgen(method)]
     fn write(this: &Disk, parts: js_sys::Array) -> Promise;
+
+    /// `www/keys.js` の、鍵とログインの印を残す場所。
+    #[wasm_bindgen(js_name = Keys)]
+    pub type Keys;
+
+    #[wasm_bindgen(method)]
+    fn all(this: &Keys) -> Promise;
+
+    #[wasm_bindgen(method)]
+    fn keep(this: &Keys, name: &str, bytes: JsValue) -> Promise;
+
+    /// `www/net.js` にあるもの。
+    #[wasm_bindgen(js_name = Net)]
+    pub type Net;
+
+    #[wasm_bindgen(method)]
+    fn address(this: &Net) -> String;
+
+    #[wasm_bindgen(method)]
+    fn arrival(this: &Net) -> String;
+
+    #[wasm_bindgen(method)]
+    fn label(this: &Net) -> String;
+
+    #[wasm_bindgen(method)]
+    fn download(this: &Net, file: &str, text: &str);
+
+    #[wasm_bindgen(method)]
+    fn ask(this: &Net, url: &str, headers: js_sys::Array, body: Option<&str>) -> Promise;
+
+    #[wasm_bindgen(method, getter, js_name = Line)]
+    fn line(this: &Net) -> js_sys::Function;
+
+    #[wasm_bindgen(js_name = Line)]
+    type Socket;
+
+    #[wasm_bindgen(method, getter)]
+    fn opened(this: &Socket) -> Promise;
+
+    #[wasm_bindgen(method)]
+    fn send(this: &Socket, bytes: &[u8]);
+
+    #[wasm_bindgen(method)]
+    fn close(this: &Socket);
+}
+
+/// 捨てると切れる接続。
+struct Connection {
+    socket: Socket,
+    _hear: Closure<dyn Fn(js_sys::Uint8Array)>,
+    _end: Closure<dyn Fn()>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.socket.close();
+    }
 }
 
 thread_local! {
@@ -40,10 +99,18 @@ thread_local! {
 /// まだ残していない変更を、すべて残す。残し終えたら解決する promise を返す。
 #[wasm_bindgen]
 pub fn flush() -> Promise {
+    wait(fuminel_app::flush)
+}
+
+/// 画面が見えているかを伝える。隠れたら [`flush`] と同じことをし、クラウドにも送る。
+#[wasm_bindgen]
+pub fn set_visible(visible: bool) -> Promise {
+    wait(move |cx| fuminel_app::set_visible(visible, cx))
+}
+
+fn wait(start: impl FnOnce(&mut App) -> Vec<WriteRequest>) -> Promise {
     let app = APP.with_borrow(Clone::clone);
-    let writing = app
-        .map(|app| app.update(fuminel_app::flush))
-        .unwrap_or_default();
+    let writing = app.map(|app| app.update(start)).unwrap_or_default();
     future_to_promise(async move {
         for write in writing {
             write.await?;
@@ -54,7 +121,14 @@ pub fn flush() -> Promise {
 
 /// 画面を開く。開き終えたら `opened` を呼び、開けなければ理由を渡す。
 #[wasm_bindgen]
-pub fn start(fonts: String, gothic: Promise, disk: Disk, opened: js_sys::Function) {
+pub fn start(
+    fonts: String,
+    gothic: Promise,
+    disk: Disk,
+    keys: Keys,
+    net: Net,
+    opened: js_sys::Function,
+) {
     gpui_platform::web_init();
     // 同梱の書体に無い漢字（鷗、髙など）は、ブラウザの書体で描く。
     let platform = WebPlatform::new_with_backend_and_font_fallback(
@@ -73,6 +147,8 @@ pub fn start(fonts: String, gothic: Promise, disk: Disk, opened: js_sys::Functio
                     fonts,
                     gothic: RefCell::new(Some(gothic)),
                     disk,
+                    keys,
+                    net,
                 },
                 cx,
             );
@@ -128,19 +204,7 @@ fn storage_key(key: &str) -> String {
 
 impl Host for Browser {
     fn read(&self, prefix: &str) -> ReadRequest {
-        let reading = JsFuture::from(self.disk.read(prefix));
-        Box::pin(async move {
-            let parts = reading.await.map_err(message)?;
-            let part = |part: JsValue| {
-                let part: js_sys::Array = part.dyn_into().ok()?;
-                let bytes: js_sys::Uint8Array = part.get(1).dyn_into().ok()?;
-                Some((part.get(0).as_string()?, bytes.to_vec()))
-            };
-            let parts = js_sys::Array::from(&parts).into_iter().map(part);
-            parts
-                .collect::<Option<_>>()
-                .ok_or_else(|| "残してある中身の形が違います".to_owned())
-        })
+        parts(self.disk.read(prefix))
     }
 
     fn write(&self, parts: Vec<(String, Option<Vec<u8>>)>) -> WriteRequest {
@@ -171,6 +235,100 @@ impl Host for Browser {
         let path = format!("{}/{file}", self.fonts);
         Box::pin(async move { read(started, &path).await.map_err(message) })
     }
+
+    fn kept(&self) -> ReadRequest {
+        parts(self.keys.all())
+    }
+
+    fn keep(&self, name: &str, secret: Option<Vec<u8>>) -> WriteRequest {
+        let secret = secret.map(|bytes| js_sys::Uint8Array::from(&bytes[..]).into());
+        let keeping = self.keys.keep(name, secret.unwrap_or(JsValue::UNDEFINED));
+        let keeping = JsFuture::from(keeping);
+        Box::pin(async move { keeping.await.map(|_| ()).map_err(message) })
+    }
+
+    fn fetch(
+        &self,
+        url: &str,
+        headers: &[(&str, String)],
+        body: Option<&str>,
+    ) -> Request<(u16, String)> {
+        let headers = headers
+            .iter()
+            .map(|(name, value)| js_sys::Array::of2(&(*name).into(), &value.into()));
+        let asking = JsFuture::from(self.net.ask(url, headers.collect(), body));
+        Box::pin(async move {
+            let answer = js_sys::Array::from(&asking.await.map_err(message)?);
+            let status = answer.get(0).as_f64().unwrap_or_default() as u16;
+            Ok((status, answer.get(1).as_string().unwrap_or_default()))
+        })
+    }
+
+    fn dial(&self) -> Request<Line> {
+        let (sender, heard) = async_channel::unbounded();
+        let ending = sender.clone();
+        let hear = Closure::<dyn Fn(js_sys::Uint8Array)>::new(move |bytes: js_sys::Uint8Array| {
+            let _ = sender.try_send(bytes.to_vec());
+        });
+        let end = Closure::<dyn Fn()>::new(move || {
+            ending.close();
+        });
+        let handlers = js_sys::Array::of2(hear.as_ref(), end.as_ref());
+        let socket = js_sys::Reflect::construct(&self.net.line(), &handlers);
+        Box::pin(async move {
+            let connection = Connection {
+                socket: socket.map_err(message)?.unchecked_into(),
+                _hear: hear,
+                _end: end,
+            };
+            JsFuture::from(connection.socket.opened())
+                .await
+                .map_err(message)?;
+            Ok(Line {
+                send: Box::new(move |bytes| connection.socket.send(&bytes)),
+                heard,
+            })
+        })
+    }
+
+    fn visit(&self, url: &str) {
+        if let Some(window) = web_sys::window() {
+            let _ = window.location().set_href(url);
+        }
+    }
+
+    fn address(&self) -> String {
+        self.net.address()
+    }
+
+    fn arrival(&self) -> String {
+        self.net.arrival()
+    }
+
+    fn download(&self, file: &str, text: &str) {
+        self.net.download(file, text);
+    }
+
+    fn label(&self) -> String {
+        self.net.label()
+    }
+}
+
+/// `[名前, 中身]` の並びを読む。
+fn parts(reading: Promise) -> ReadRequest {
+    let reading = JsFuture::from(reading);
+    Box::pin(async move {
+        let parts = reading.await.map_err(message)?;
+        let part = |part: JsValue| {
+            let part: js_sys::Array = part.dyn_into().ok()?;
+            let bytes: js_sys::Uint8Array = part.get(1).dyn_into().ok()?;
+            Some((part.get(0).as_string()?, bytes.to_vec()))
+        };
+        let parts = js_sys::Array::from(&parts).into_iter().map(part);
+        parts
+            .collect::<Option<_>>()
+            .ok_or_else(|| "残してある中身の形が違います".to_owned())
+    })
 }
 
 /// JavaScript のエラーの説明。

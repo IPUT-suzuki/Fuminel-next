@@ -1,61 +1,381 @@
 //! 「アカウント」の中身。
 
-use egpui::{Button, ButtonSize, ButtonVariant, Icon, IconName, SettingGroup, SettingRow};
-use gpui::{AnyElement, div, prelude::*, px};
+use egpui::{
+    Button, ButtonSize, ButtonVariant, Icon, IconName, PanelNote, SettingGroup, SettingRow,
+};
+use gpui::{
+    AnyElement, Context, Entity, FontWeight, SharedString, Subscription, Window, div, prelude::*,
+    px,
+};
+use jiff::{Timestamp, Zoned, tz::TimeZone};
 
-/// アカウントの仮の画面。中身は見本で、ボタンは何もしない。
-pub(super) fn page() -> AnyElement {
-    let button = |id: &'static str, label: &'static str, variant: ButtonVariant| {
-        Button::new(id)
-            .label(label)
-            .size(ButtonSize::Sm)
-            .variant(variant)
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(18.))
-        .child(
-            SettingGroup::new("プロフィール").row(
-                SettingRow::new("見本の名前")
-                    .icon(Icon::new(IconName::CircleUserRound))
-                    .description("mihon@example.com")
-                    .control(button("edit-name", "変更", ButtonVariant::Outline)),
-            ),
-        )
-        .child(
-            SettingGroup::new("プラン").row(
-                SettingRow::new("無料")
-                    .icon(Icon::new(IconName::CreditCard))
-                    .description("100MB のうち 12MB を使用中")
-                    .control(button("plus", "Plus にする", ButtonVariant::Primary)),
-            ),
-        )
-        .child(
-            SettingGroup::new("ログイン中の端末")
-                .row(SettingRow::new("Windows の Chrome").description("この端末"))
-                .row(
-                    SettingRow::new("iPhone の Safari")
-                        .description("最後に使った日：昨日")
-                        .control(button(
-                            "sign-out-device",
-                            "ログアウト",
-                            ButtonVariant::Outline,
-                        )),
-                ),
-        )
-        .child(
-            SettingGroup::new("アカウントの操作")
-                .row(
-                    SettingRow::new("ログアウト")
-                        .description("この端末では、作品を開けなくなります。")
-                        .control(button("sign-out", "ログアウト", ButtonVariant::Outline)),
+use super::Settings;
+use crate::{
+    cloud::{self, Act, Cloud, Halt},
+    notices::dialog,
+    recovery::{NewWords, OldWords, Typed, Written, actions, note},
+    root::Root,
+};
+
+/// 開いている窓。
+pub(super) enum Ask {
+    RemoveDevice(u64, SharedString),
+    /// 控えが正しいかを確かめる。`true` なら、正しかった。
+    CheckWords(Entity<OldWords>, bool, #[expect(dead_code)] Subscription),
+    /// 復元コードを作り直す。`true` なら、サーバーに送った。替わったかは、サーバーの返事で決まる。
+    RenewWords(Entity<NewWords>, bool, #[expect(dead_code)] Subscription),
+    SignOut,
+    /// ほかに端末が無いので、ログアウトする前に控えを確かめる。
+    SignOutLast(Entity<OldWords>, #[expect(dead_code)] Subscription),
+    Delete,
+}
+
+fn button(id: impl Into<gpui::ElementId>, label: &'static str, variant: ButtonVariant) -> Button {
+    Button::new(id)
+        .label(label)
+        .size(ButtonSize::Sm)
+        .variant(variant)
+}
+
+/// 大きさを、MB で書く。
+fn megabytes(bytes: u64) -> String {
+    match bytes as f64 / 1e6 {
+        size if size < 10. => format!("{size:.1}MB"),
+        size => format!("{size:.0}MB"),
+    }
+}
+
+/// 最後に使った日。
+fn seen(seconds: u64, now: &Zoned) -> String {
+    let at = Timestamp::from_second(seconds as i64).unwrap_or_default();
+    let at = at.to_zoned(TimeZone::system()).date();
+    match (now.date() - at).get_days() {
+        0 if now.date() == at => "最後に使った日：今日".into(),
+        1 => "最後に使った日：昨日".into(),
+        _ => format!(
+            "最後に使った日：{}年{}月{}日",
+            at.year(),
+            at.month(),
+            at.day()
+        ),
+    }
+}
+
+impl Settings {
+    pub(super) fn account_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(cloud) = cloud::get(cx) else {
+            return PanelNote::new(
+                "この Fuminel は、クラウドを使わない設定です。作品は、この端末だけに残ります。",
+            )
+            .into_any_element();
+        };
+        let state = cloud.read(cx);
+        // つながっていないときは、端末や鍵を変えさせない。
+        let online = state.is_connected();
+        let (me, now) = (state.me(), Zoned::now());
+        let sync = match (state.halt(), state.is_full(), state.trouble()) {
+            (Some(Halt::Login), ..) => "ログインが切れています。".into(),
+            (Some(Halt::Outdated), ..) => {
+                "Fuminel が新しくなっています。画面を読み直してください。".into()
+            }
+            (_, true, _) => "クラウドの容量がいっぱいです。".into(),
+            (.., Some(trouble)) => format!("{trouble}。"),
+            _ if online => "つながっています。".into(),
+            _ => "つながっていません。書いたものは、つながったときに送ります。".into(),
+        };
+        let usage = state.usage.map(|usage| {
+            let (used, limit) = (megabytes(usage.used), megabytes(usage.limit));
+            format!("{limit} のうち {used} を使用中")
+        });
+        let again = (state.halt() == Some(Halt::Login)).then(|| {
+            button("log-in-again", "ログイン", ButtonVariant::Primary)
+                .on_click(|_, window, cx| Root::log_in_again(window, cx))
+        });
+        let email = state.email().to_owned();
+        let devices = state.devices.clone();
+        let alone = devices.iter().all(|device| device.id == me);
+        let sync = SettingRow::new("同期").description(sync);
+        let sync = match again {
+            Some(again) => sync.control(again),
+            None => sync,
+        };
+        let devices = devices.into_iter().map(|device| {
+            let label = SharedString::from(device.label);
+            let row = SettingRow::new(label.clone());
+            if device.id == me {
+                return row.description("この端末");
+            }
+            row.description(seen(device.seen, &now)).control(
+                button(("remove", device.id), "外す", ButtonVariant::Outline)
+                    .disabled(!online)
+                    .on_click(cx.listener(move |settings, _, _, cx| {
+                        settings.ask = Some(Ask::RemoveDevice(device.id, label.clone()));
+                        cx.notify();
+                    })),
+            )
+        });
+        let devices = SettingGroup::new("ログイン中の端末").rows(devices);
+        let words = SettingGroup::new("復元コード")
+            .row(
+                SettingRow::new("控えを確かめる")
+                    .description(if alone {
+                        "いまはこの端末だけです。なくすと、復元コードでしか戻せません。"
+                    } else {
+                        "控えた24語が正しいかを確かめます。"
+                    })
+                    .control(
+                        button("check-words", "確かめる", ButtonVariant::Outline)
+                            .disabled(!online)
+                            .on_click(cx.listener(Self::ask_words)),
+                    ),
+            )
+            .row(
+                SettingRow::new("作り直す")
+                    .description(
+                        "控えをなくしたか、だれかに見られたときに。前の24語は使えなくなります。",
+                    )
+                    .control(
+                        button("renew-words", "作り直す", ButtonVariant::Outline)
+                            .disabled(!online)
+                            .on_click(cx.listener(Self::renew_words)),
+                    ),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(18.))
+            .child(
+                SettingGroup::new("プロフィール")
+                    .row(
+                        SettingRow::new(email)
+                            .icon(Icon::new(IconName::CircleUserRound))
+                            .description("無料プラン"),
+                    )
+                    .row(sync)
+                    .rows(usage.map(|usage| SettingRow::new("クラウドの容量").description(usage))),
+            )
+            .child(devices)
+            .child(words)
+            .child(
+                SettingGroup::new("アカウントの操作")
+                    .row(
+                        SettingRow::new("ログアウト")
+                            .description("この端末では、作品を開けなくなります。作品は消えません。")
+                            .control(
+                                button("sign-out", "ログアウト", ButtonVariant::Outline)
+                                    .disabled(!online)
+                                    .on_click(cx.listener(move |settings, _, window, cx| {
+                                        settings.ask_sign_out(alone, window, cx)
+                                    })),
+                            ),
+                    )
+                    .row(
+                        SettingRow::new("アカウントを削除")
+                            .description("すべての作品が消えます。元に戻せません。")
+                            .control(
+                                button("delete-account", "削除", ButtonVariant::Destructive)
+                                    .disabled(!online)
+                                    .on_click(cx.listener(|settings, _, _, cx| {
+                                        settings.ask = Some(Ask::Delete);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(self.account_dialog(&cloud, cx))
+            .into_any_element()
+    }
+
+    fn ask_words(&mut self, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let words = cx.new(|cx| OldWords::new("確かめる", window, cx));
+        let typed = cx.subscribe(&words, |settings, words, typed: &Typed, cx| {
+            if !Self::is_right(&words, typed, cx) {
+                return;
+            }
+            if let Some(Ask::CheckWords(_, right, _)) = &mut settings.ask {
+                *right = true;
+            }
+            cx.notify();
+        });
+        self.ask = Some(Ask::CheckWords(words, false, typed));
+        cx.notify();
+    }
+
+    /// 入力した24語が正しいか。違えば、欄に出す。
+    fn is_right(words: &Entity<OldWords>, typed: &Typed, cx: &mut Context<Self>) -> bool {
+        let right = cloud::get(cx).is_some_and(|cloud| cloud.read(cx).is_recovery(&typed.0));
+        if !right {
+            words.update(cx, |words, cx| {
+                words.fail("このアカウントの復元コードではありません", cx)
+            });
+        }
+        right
+    }
+
+    fn renew_words(&mut self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let words = cx.new(|_| NewWords::new());
+        let written = cx.subscribe(&words, |settings, words, _: &Written, cx| {
+            if let Some(cloud) = cloud::get(cx) {
+                cloud.update(cx, |cloud, cx| {
+                    cloud.set_recovery(words.read(cx).recovery())
+                });
+            }
+            if let Some(Ask::RenewWords(_, sent, _)) = &mut settings.ask {
+                *sent = true;
+            }
+            cx.notify();
+        });
+        self.ask = Some(Ask::RenewWords(words, false, written));
+        cx.notify();
+    }
+
+    fn ask_sign_out(&mut self, alone: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask = Some(match alone {
+            false => Ask::SignOut,
+            true => {
+                let words = cx.new(|cx| OldWords::new("ログアウト", window, cx));
+                let typed = cx.subscribe(&words, |_, words, typed: &Typed, cx| {
+                    if Self::is_right(&words, typed, cx)
+                        && let Some(cloud) = cloud::get(cx)
+                    {
+                        cloud.update(cx, |cloud, cx| cloud.sign_out(cx));
+                    }
+                });
+                Ask::SignOutLast(words, typed)
+            }
+        });
+        cx.notify();
+    }
+
+    fn account_dialog(
+        &self,
+        cloud: &Entity<Cloud>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let close = |label: &'static str| {
+            button("close-ask", label, ButtonVariant::Outline).on_click(cx.listener(
+                |settings, _, _, cx| {
+                    settings.ask = None;
+                    cx.notify();
+                },
+            ))
+        };
+        let act = |id: &'static str, label: &'static str, act: Act| {
+            let cloud = cloud.clone();
+            button(id, label, ButtonVariant::Destructive).on_click(cx.listener(
+                move |settings, _, _, cx| {
+                    settings.ask = None;
+                    cloud.update(cx, |cloud, cx| act(cloud, cx));
+                    cx.notify();
+                },
+            ))
+        };
+        let content = |title: String, text: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
                 )
-                .row(
-                    SettingRow::new("アカウントを削除")
-                        .description("すべての作品が消えます。元に戻せません。")
-                        .control(button("delete-account", "削除", ButtonVariant::Destructive)),
-                ),
-        )
-        .into_any_element()
+                .child(note(text, cx))
+        };
+        let replaced = |words: &Entity<NewWords>| {
+            let state = cloud.read(cx);
+            state.is_recovery(words.read(cx).recovery())
+        };
+        let body = self.ask.as_ref().map(|ask| match ask {
+            Ask::RemoveDevice(id, label) => {
+                let id = *id;
+                content(
+                    format!("「{label}」を外しますか"),
+                    "その端末では、すぐに作品を開けなくなります。もう一度使うには、ログインと承認が要ります。\
+                     なくした端末や盗まれた端末なら、外したあとで、復元コードも作り直してください。",
+                )
+                .child(actions().child(close("やめる")).child(act(
+                    "remove-device",
+                    "外す",
+                    Box::new(move |cloud, _| cloud.remove_device(id)),
+                )))
+            }
+            Ask::CheckWords(_, true, _) => content(
+                "控えは正しいです".into(),
+                "このまま、安全な所に保存しておいてください。",
+            )
+            .child(actions().child(close("閉じる"))),
+            Ask::RenewWords(words, true, _) if replaced(words) => content(
+                "復元コードを替えました".into(),
+                "前の控えは、もう使えません。捨ててください。",
+            )
+            .child(actions().child(close("閉じる"))),
+            // 途中で切れると、替わらないことがある。替わるまでは、前の控えを捨てさせない。
+            Ask::RenewWords(words, true, _) => {
+                let words = words.clone();
+                content(
+                    "復元コードを替えています".into(),
+                    "まだ替わっていません。前の控えも、捨てないでください。",
+                )
+                .child(
+                    actions().child(close("閉じる")).child(
+                        button("renew-again", "もう一度試す", ButtonVariant::Primary)
+                            .disabled(!cloud.read(cx).is_connected())
+                            .on_click({
+                                let cloud = cloud.clone();
+                                move |_, _, cx| {
+                                    cloud.update(cx, |cloud, cx| cloud.set_recovery(words.read(cx).recovery()));
+                                }
+                            }),
+                    ),
+                )
+            }
+            Ask::CheckWords(words, ..) => content(
+                "復元コードの控えを確かめる".into(),
+                "控えた24語を入力してください。この端末の中だけで確かめます。",
+            )
+            .child(words.clone())
+            .child(actions().child(close("やめる"))),
+            Ask::RenewWords(words, ..) => content(
+                "復元コードを作り直す".into(),
+                "新しい24語を控えて、確かめ終わるまで、前の24語がそのまま使えます。",
+            )
+            .child(words.clone())
+            .child(actions().child(close("やめる"))),
+            Ask::SignOut => content(
+                "ログアウトしますか".into(),
+                "この端末から鍵を消します。もう一度使うには、ログインと、ほかの端末での承認が要ります。",
+            )
+            .child(actions().child(close("やめる")).child(act(
+                "sign-out-now",
+                "ログアウト",
+                Box::new(|cloud, cx| cloud.sign_out(cx)),
+            ))),
+            Ask::SignOutLast(words, _) => content(
+                "ログアウトしますか".into(),
+                "ログイン中の端末は、この端末だけです。ログアウトすると、復元コードでしか作品を戻せません。\
+                 控えた24語を入力してください。",
+            )
+            .child(words.clone())
+            .child(actions().child(close("やめる"))),
+            Ask::Delete => content(
+                "アカウントを削除しますか".into(),
+                "クラウドとこの端末から、すべての作品が消えます。元に戻せません。運営でも戻せません。",
+            )
+            .child(actions().child(close("やめる")).child(act(
+                "delete-now",
+                "すべて削除する",
+                Box::new(|cloud, _| cloud.delete_account()),
+            ))),
+        });
+        dialog("account-dialog", body.is_some(), 460., cx)
+            .on_open_change(cx.listener(|settings, open: &bool, _, cx| {
+                if !open {
+                    settings.ask = None;
+                    cx.notify();
+                }
+            }))
+            .children(body)
+    }
 }

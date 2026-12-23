@@ -1,0 +1,63 @@
+# 同期の試験に使う、使い捨てのデータベース・ログインのサーバー・メールの受け口。services.sh で動かす。
+name: fuminel-e2e
+services:
+  database:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: test
+    ports: ["127.0.0.1:55439:5432"]
+    tmpfs: [/var/lib/postgresql/data]
+    configs:
+      - source: schema
+        target: /docker-entrypoint-initdb.d/auth.sql
+    healthcheck:
+      test: pg_isready -h 127.0.0.1 -U postgres
+      interval: 1s
+      retries: 60
+  mail:
+    image: public.ecr.aws/supabase/mailpit:v1.31.3
+    ports: ["127.0.0.1:55441:8025"]
+  # 番号を入れたメールの文面。もとの文面には、リンクしか無い。
+  text:
+    image: busybox:1.37
+    command: httpd -f -p 80 -h /www
+    init: true
+    configs:
+      - source: code
+        target: /www/code.html
+  auth:
+    image: public.ecr.aws/supabase/gotrue:v2.198.0
+    depends_on:
+      database: { condition: service_healthy }
+      mail: { condition: service_started }
+      text: { condition: service_started }
+    ports: ["127.0.0.1:55440:9999"]
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: http://127.0.0.1:55440
+      GOTRUE_SITE_URL: http://127.0.0.1
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_NAMESPACE: auth
+      DATABASE_URL: postgres://postgres:test@database:5432/postgres?search_path=auth
+      GOTRUE_JWT_SECRET: only-for-this-throwaway-test-server
+      GOTRUE_JWT_KEYS: ${FUMINEL_TEST_JWT_KEYS:?services.sh から動かす}
+      GOTRUE_JWT_ISSUER: http://127.0.0.1:55442/auth/v1
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: 3600
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_MAILER_OTP_LENGTH: 6
+      GOTRUE_MAILER_OTP_EXP: 600
+      GOTRUE_SMTP_HOST: mail
+      GOTRUE_SMTP_PORT: 1025
+      GOTRUE_SMTP_ADMIN_EMAIL: test@example.com
+      GOTRUE_SMTP_MAX_FREQUENCY: 1s
+      GOTRUE_MAILER_TEMPLATES_CONFIRMATION: http://text/code.html
+      GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: http://text/code.html
+      GOTRUE_RATE_LIMIT_EMAIL_SENT: 1000
+configs:
+  schema:
+    content: create schema auth;
+  code:
+    content: "<p>番号は {{ .Token }} です。</p>"
