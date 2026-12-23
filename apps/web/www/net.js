@@ -12,9 +12,14 @@ export function arrival() {
   return rest
 }
 
-/** 返事の番号と中身を返す。 */
+/**
+ * 返事の番号と中身を返す。
+ *
+ * 入口にログインの要る所（Cloudflare Access）でも読めるように、同じサーバーには Cookie を付ける。
+ * ほかのサーバーには付かない。
+ */
 export async function ask(url, headers, body) {
-  const options = { headers: Object.fromEntries(headers), cache: 'no-store', credentials: 'omit' }
+  const options = { headers: Object.fromEntries(headers), cache: 'no-store' }
   if (body !== undefined) Object.assign(options, { method: 'POST', body })
   const response = await fetch(url, options)
   return [response.status, await response.text()]
