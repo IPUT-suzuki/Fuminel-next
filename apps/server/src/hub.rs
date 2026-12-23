@@ -7,7 +7,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -49,6 +49,8 @@ const ASKS_IN: Duration = Duration::from_secs(600);
 const SMALLEST: usize = 512;
 /// 包んだ主鍵の大きさの上限。
 const WRAPPED: usize = 1024;
+/// 承認する端末の返事の大きさの上限。
+const CLAIM: usize = 2048;
 /// 部分の目録の大きさの上限。
 const MANIFEST: usize = 4 << 20;
 
@@ -107,6 +109,8 @@ struct Link {
     docs: HashSet<Doc>,
     out: mpsc::Sender<Parcel>,
     close: Arc<Notify>,
+    /// ためきれずに切った。続きが抜けるので、もう何も送らない。
+    cut: Arc<AtomicBool>,
 }
 
 /// 承認の頼み。
@@ -135,6 +139,8 @@ pub struct Seat {
     pub out: mpsc::Receiver<Parcel>,
     /// サーバーの側から切る。
     pub close: Arc<Notify>,
+    /// 送り残しも捨てて切る。
+    pub cut: Arc<AtomicBool>,
 }
 
 /// 接続を切る理由。
@@ -159,11 +165,16 @@ impl Link {
         });
     }
 
-    /// 受け取るのが遅い端末のために、ため込まない。切れば、つなぎ直したときに続きを受け取れる。
     fn send_parcel(&self, parcel: Parcel) {
-        if self.out.try_send(parcel).is_err() {
-            self.close.notify_one();
+        if !self.cut.load(Ordering::Relaxed) && self.out.try_send(parcel).is_err() {
+            self.cut();
         }
+    }
+
+    /// 受け取るのが遅い端末のために、ため込まない。切れば、つなぎ直したときに続きを受け取れる。
+    fn cut(&self) {
+        self.cut.store(true, Ordering::Relaxed);
+        self.close.notify_one();
     }
 }
 
@@ -190,7 +201,7 @@ impl Room {
                     bytes: bytes.clone(),
                     space: None,
                 }),
-                Some(None) => link.close.notify_one(),
+                Some(None) => link.cut(),
                 Some(Some(space)) => link.send_parcel(Parcel {
                     bytes: bytes.clone(),
                     space: Some(space.clone()),
@@ -336,6 +347,7 @@ impl Hub {
         let (sender, out) = mpsc::channel(WAITING);
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let close = Arc::new(Notify::new());
+        let cut = Arc::new(AtomicBool::new(false));
         let budget = {
             let mut inside = room.lock().await;
             let same = |link: &&Link| link.device.is_some() == device.is_some();
@@ -353,6 +365,7 @@ impl Hub {
                 docs: HashSet::new(),
                 out: sender,
                 close: close.clone(),
+                cut: cut.clone(),
             };
             match device {
                 None => {
@@ -394,6 +407,7 @@ impl Hub {
             nonce,
             out,
             close,
+            cut,
         })
     }
 
@@ -560,6 +574,9 @@ impl Hub {
                 room.remove(None, Refusal::Deleted);
             }
             ToServer::Claim { id, claim } => {
+                if encode(&claim).len() > CLAIM {
+                    return Err(Leave::Refused(Refusal::Broken));
+                }
                 let found = room.asks.iter_mut().find(|ask| ask.request.id == id);
                 let ask = found.filter(|ask| {
                     ask.request.route == Route::Number
@@ -585,6 +602,9 @@ impl Hub {
                 others.for_each(|link| link.send(&ended));
             }
             ToServer::Approve { id, claim, wrapped } => {
+                if encode(&claim).len() > CLAIM || wrapped.len() > WRAPPED {
+                    return Err(Leave::Refused(Refusal::Broken));
+                }
                 let allowed = |ask: &Ask| {
                     ask.until > Instant::now()
                         && (ask.request.route == Route::Scan || ask.approver == Some(seat.id))

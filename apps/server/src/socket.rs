@@ -1,6 +1,10 @@
 //! 端末との1本の接続。
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    pin::pin,
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use axum::{
     body::Bytes,
@@ -122,19 +126,33 @@ async fn talk(socket: &mut WebSocket, hub: &Hub, seat: &mut Seat) -> Result<(), 
     let mut alive = interval_at(Instant::now() + every, every);
     let end = tokio::time::sleep(longest);
     tokio::pin!(end);
+    let mut closing = false;
     loop {
         tokio::select! {
             // 切る前に、送り残しを送る。
             biased;
-            Some(Parcel { bytes, space }) = seat.out.recv() => {
-                let sent = send(socket, &bytes).await;
-                drop((bytes, space));
+            Some(Parcel { bytes, space }) = seat.out.recv(), if !seat.cut.load(Ordering::Relaxed) => {
+                let mut sending = pin!(send(socket, &bytes));
+                let sent = loop {
+                    tokio::select! {
+                        sent = &mut sending => break sent,
+                        () = seat.close.notified() => {
+                            if seat.cut.load(Ordering::Relaxed) {
+                                return Ok(());
+                            }
+                            // 送り終えてから切る。
+                            closing = true;
+                        }
+                    }
+                };
+                drop(space);
                 if sent.is_none() {
                     return Ok(());
                 }
                 alive.reset();
             }
-            () = seat.close.notified() => return Ok(()),
+            () = seat.close.notified(), if !closing => return Ok(()),
+            () = std::future::ready(()), if closing => return Ok(()),
             () = &mut end => return Ok(()),
             () = tokio::time::sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
                 return Ok(());
