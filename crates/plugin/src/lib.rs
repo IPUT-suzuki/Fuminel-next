@@ -28,7 +28,7 @@ pub enum Plan {
 
 impl Plan {
     /// この料金プランで `tier` のプラグインを使えるか。
-    pub fn covers(self, tier: Tier) -> bool {
+    fn covers(self, tier: Tier) -> bool {
         tier == Tier::Free || self == Plan::Plus
     }
 }

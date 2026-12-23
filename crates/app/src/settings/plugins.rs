@@ -1,7 +1,7 @@
 //! 「プラグイン」の中身。
 
 use egpui::{Badge, PanelNote, PluginCard, SearchField, StretchSwitch, chart::SegmentedControl};
-use fuminel_plugin::{Access, Tier, fold};
+use fuminel_plugin::{Access, Tier, access, fold};
 use gpui::{AnyElement, Context, div, prelude::*, px};
 
 use super::Settings;
@@ -84,7 +84,8 @@ impl Settings {
         let id = manifest.id;
         let enabled = entry.access != Access::Off;
         // 契約していなければオンにできない。契約が切れたあとに、オフにすることはできる。
-        let locked = !enabled && !self.plugins.read(cx).plan.covers(manifest.tier);
+        let plan = self.plugins.read(cx).plan;
+        let locked = !enabled && access(true, manifest.tier, plan) != Access::Full;
         PluginCard::new(manifest.name)
             .cover((manifest.cover)())
             .description(manifest.description)

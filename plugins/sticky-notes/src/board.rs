@@ -161,7 +161,9 @@ impl Board {
             stowed,
             trashed: false,
         };
-        let id = self.items.add(&note.data(), cx);
+        let Some(id) = self.items.add(&note.data(), cx) else {
+            return;
+        };
         self.follow(window, cx);
         if stowed.is_none() {
             let input = self.fields[&id].input.clone();

@@ -46,6 +46,7 @@ impl Entry {
                 let items = WorkItems {
                     document: document.clone(),
                     plugin: self.manifest().id.into(),
+                    access,
                 };
                 self.plugin.activate(Rc::new(items), access, window, cx)
             }

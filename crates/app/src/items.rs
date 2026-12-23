@@ -3,7 +3,7 @@
 use std::{ops::Range, rc::Rc, sync::Arc};
 
 use fuminel_core::{Field, Id, Mirror, Order, Parent, Value};
-use fuminel_plugin::{Item, ItemText, Items};
+use fuminel_plugin::{Access, Item, ItemText, Items};
 use gpui::{App, Entity, Subscription};
 
 use crate::document::Document;
@@ -13,6 +13,7 @@ pub(crate) struct WorkItems {
     pub document: Entity<Document>,
     /// プラグインの id。
     pub plugin: Arc<str>,
+    pub access: Access,
 }
 
 impl WorkItems {
@@ -23,6 +24,20 @@ impl WorkItems {
     fn ids(&self, cx: &App) -> Vec<Id> {
         let mut children = self.document.read(cx).state().children();
         children.remove(&self.parent()).unwrap_or_default()
+    }
+
+    /// 書いてよいか。このプラグインのものでなければ、書かせない。
+    fn may_write(&self, id: Id, cx: &App) -> bool {
+        let place = self.document.read(cx).state().place(id);
+        let own = place.is_some_and(|(parent, _)| *parent == self.parent());
+        own && self.access == Access::Full
+    }
+
+    fn set(&self, id: Id, field: Field, value: Option<Value>, cx: &mut App) {
+        if self.may_write(id, cx) {
+            self.document
+                .update(cx, |document, cx| document.set(id, field, value, cx));
+        }
     }
 }
 
@@ -42,48 +57,50 @@ impl Items for WorkItems {
             .collect()
     }
 
-    fn add(&self, data: &str, cx: &mut App) -> Id {
-        self.document.update(cx, |document, cx| {
-            let id = document.add(self.parent(), cx);
-            document.set(id, Field::Data, Some(Value::Text(data.into())), cx);
-            id
-        })
+    fn add(&self, data: &str, cx: &mut App) -> Option<Id> {
+        if self.access != Access::Full {
+            return None;
+        }
+        let parent = self.parent();
+        let id = self
+            .document
+            .update(cx, |document, cx| document.add(parent, cx));
+        self.set_data(id, data, cx);
+        Some(id)
     }
 
     fn set_data(&self, id: Id, data: &str, cx: &mut App) {
-        self.document.update(cx, |document, cx| {
-            document.set(id, Field::Data, Some(Value::Text(data.into())), cx)
-        });
+        self.set(id, Field::Data, Some(Value::Text(data.into())), cx);
     }
 
     fn set_trashed(&self, id: Id, trashed: bool, cx: &mut App) {
         let value = trashed.then(|| Value::Text("".into()));
-        self.document.update(cx, |document, cx| {
-            document.set(id, Field::Trashed, value, cx)
-        });
+        self.set(id, Field::Trashed, value, cx);
     }
 
     fn erase(&self, id: Id, cx: &mut App) {
-        self.document.update(cx, |document, cx| {
-            document.change(cx, |replica| replica.erase(id))
-        });
+        if self.may_write(id, cx) {
+            self.document.update(cx, |document, cx| {
+                document.change(cx, |replica| replica.erase(id))
+            });
+        }
     }
 
     fn raise(&self, id: Id, cx: &mut App) {
         let last = self.ids(cx).last().copied();
         if last.is_some_and(|last| last != id) {
-            self.document.update(cx, |document, cx| {
-                let last = last.and_then(|last| document.state().place(last));
-                let order = Order::between(last.map(|(_, order)| order), None);
-                let place = Value::Place(self.parent(), order);
-                document.set(id, Field::Place, Some(place), cx)
-            });
+            let state = self.document.read(cx).state();
+            let last = last.and_then(|last| state.place(last));
+            let order = Order::between(last.map(|(_, order)| order), None);
+            let place = Value::Place(self.parent(), order);
+            self.set(id, Field::Place, Some(place), cx);
         }
     }
 
     fn text(&self, id: Id, cx: &App) -> Box<dyn ItemText> {
         Box::new(ItemField {
-            document: self.document.clone(),
+            items: self.clone(),
+            id,
             mirror: Mirror::new(id, self.document.read(cx).replica()),
         })
     }
@@ -114,19 +131,22 @@ impl Items for WorkItems {
 
 /// 付箋などの、文を書く欄。
 struct ItemField {
-    document: Entity<Document>,
+    items: WorkItems,
+    id: Id,
     mirror: Mirror,
 }
 
 impl ItemText for ItemField {
     fn write(&mut self, text: &str, cx: &mut App) {
-        let mirror = &mut self.mirror;
-        self.document
-            .update(cx, |document, cx| document.write(mirror, text, cx));
+        if self.items.may_write(self.id, cx) {
+            let mirror = &mut self.mirror;
+            let document = &self.items.document;
+            document.update(cx, |document, cx| document.write(mirror, text, cx));
+        }
     }
 
     fn follow(&mut self, cx: &App) -> Vec<(Range<usize>, String)> {
-        let edits = self.mirror.follow(self.document.read(cx).replica());
+        let edits = self.mirror.follow(self.items.document.read(cx).replica());
         edits
             .into_iter()
             .map(|edit| (edit.range, edit.new))

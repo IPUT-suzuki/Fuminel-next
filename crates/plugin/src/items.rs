@@ -16,11 +16,13 @@ pub struct Item {
 }
 
 /// 作品ごとに、プラグインのものを残す場所。端末に残り、つながっていれば、ほかの端末にも届く。
+///
+/// 書けるのは、自分のものだけ。[`crate::Access::Full`] でなければ、何も書かない。
 pub trait Items {
     /// 残してあるもの。[`Items::add`] か [`Items::raise`] したのが新しいものほど、後ろに並ぶ。
     fn list(&self, cx: &App) -> Vec<Item>;
-    /// 終わりに足し、その番号を返す。
-    fn add(&self, data: &str, cx: &mut App) -> u64;
+    /// 終わりに足し、その番号を返す。書けなければ `None`。
+    fn add(&self, data: &str, cx: &mut App) -> Option<u64>;
     fn set_data(&self, id: u64, data: &str, cx: &mut App);
     fn set_trashed(&self, id: u64, trashed: bool, cx: &mut App);
     /// ゴミ箱に入っているものを、完全に消す。元に戻せない。ゴミ箱に無ければ、何もしない。
