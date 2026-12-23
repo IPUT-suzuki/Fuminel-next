@@ -188,8 +188,9 @@ impl Docs {
         if link.full {
             return link.fold(doc, me, replica);
         }
+        let seen = replica.seq();
         let (count, batch) = replica.outgoing()?;
-        let bytes = link.key.seal_batch(me, count, &batch.to_bytes());
+        let bytes = link.key.seal_batch(me, count, seen, &batch.to_bytes());
         link.pushing = Some((batch.clone(), bytes.len() as u64, mark(&bytes)));
         Some(ToServer::Push { doc, count, bytes })
     }
@@ -207,14 +208,15 @@ impl Docs {
         if seq <= base || link.manifest.base != base {
             return None;
         }
-        link.compacting = true;
         let parts = link.seal(replica, seq);
+        let manifest = link.manifest.seal_with(&link.key, seq, &parts);
+        link.compacting = true;
         Some(ToServer::Compact {
             doc,
             base,
             seq,
-            manifest: link.manifest.seal_with(&link.key, seq, &parts),
             parts,
+            manifest,
         })
     }
 
@@ -330,7 +332,8 @@ impl Link {
         }
         let (count, batch) = replica.outgoing()?;
         let batch = batch.clone();
-        let seq = replica.seq() + 1;
+        let seen = replica.seq();
+        let seq = seen + 1;
         let mut after = replica.clone();
         after.acknowledge(seq).ok()?;
         let size = after.size();
@@ -339,7 +342,7 @@ impl Link {
         }
         self.tried = Some(size);
         let parts = self.seal(&after, seq);
-        let bytes = self.key.seal_batch(me, count, &batch.to_bytes());
+        let bytes = self.key.seal_batch(me, count, seen, &batch.to_bytes());
         let large = parts.iter().filter_map(|(_, bytes)| bytes.as_ref());
         if large.map(Vec::len).sum::<usize>() + bytes.len() > LARGEST / 2 {
             return None;
@@ -401,7 +404,7 @@ impl Link {
             }
         }
         replica.rebased(opened.base);
-        self.log_size = opened.log_size;
+        self.log_size = self.log_size.max(opened.log_size);
         self.live = true;
         Ok(())
     }
@@ -414,11 +417,23 @@ impl Link {
             bytes,
         } = sealed;
         let opened = self.key.open_batch(*device, *count, bytes);
-        let batch = Batch::from_bytes(&opened.ok_or(Trouble::Sealed)?).ok_or(Trouble::Newer)?;
+        let (seen, opened) = opened.ok_or(Trouble::Sealed)?;
+        let batch = Batch::from_bytes(&opened).ok_or(Trouble::Newer)?;
         self.log_size += bytes.len() as u64;
         if *seq <= replica.seq() {
             // 同じ端末のほかの画面が、先に受け取っていた。
             return Ok(());
+        }
+        // 送った端末が先に見ていたはずのものが、後ろに並んでいる。
+        if seen.is_some_and(|seen| seen >= *seq) {
+            if self.live || self.asked > 0 {
+                return Err(Problem::Gap);
+            }
+            if !replica.is_pending() {
+                return Err(Trouble::Sealed.into());
+            }
+            // 端末にあるものをすべて送り直すので、このまま当てても消えない。部分を替えて、この並びを残さない。
+            self.log_size += LOG_LIMIT;
         }
         let received = replica.receive(&batch, *device, *count, *seq);
         received.map_err(|_| Problem::Gap)?;
@@ -454,6 +469,8 @@ impl Link {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+
     use fuminel_core::Parent;
     use fuminel_crypto::random;
 
@@ -597,5 +614,348 @@ mod tests {
         let text = forgotten.replica.text(EPISODE);
         assert!(text.contains('海') && text.contains('空'), "{text}");
         assert!(forgotten.replica.is_pending());
+    }
+
+    /// サーバーの代わり。届いた順に番号を付ける。
+    #[derive(Clone, Default)]
+    struct Cloud {
+        log: Vec<Sealed>,
+        head: u64,
+        base: u64,
+        base_mark: Option<Mark>,
+        parts: BTreeMap<Tag, (u64, Option<Vec<u8>>)>,
+        manifest: Vec<u8>,
+        counts: HashMap<u64, u64>,
+        full: bool,
+    }
+
+    impl Cloud {
+        fn read(&self, seq: u64) -> Opened {
+            let sealed = self.log.iter().find(|sealed| sealed.seq == seq);
+            let parts = self.parts.iter();
+            let parts = parts.filter(|(_, (at, _))| self.base > seq && *at > seq);
+            let log = self.log.iter().filter(|sealed| sealed.seq > seq);
+            Opened {
+                head: self.head,
+                base: self.base,
+                mark: match self.base >= seq {
+                    true => self.base_mark,
+                    false => sealed.map(|sealed| mark(&sealed.bytes)),
+                },
+                parts: parts
+                    .map(|(tag, (at, bytes))| (*tag, *at, bytes.clone()))
+                    .collect(),
+                manifest: self.manifest.clone(),
+                log: log.cloned().collect(),
+                log_size: self
+                    .log
+                    .iter()
+                    .map(|sealed| sealed.bytes.len() as u64)
+                    .sum(),
+            }
+        }
+
+        fn keep(&mut self, device: u64, count: u64, bytes: Vec<u8>) -> Option<Sealed> {
+            let last = self.counts.entry(device).or_default();
+            if count != *last + 1 {
+                return None;
+            }
+            *last = count;
+            self.head += 1;
+            let sealed = Sealed {
+                seq: self.head,
+                device,
+                count,
+                bytes,
+            };
+            self.log.push(sealed.clone());
+            Some(sealed)
+        }
+
+        fn compact(&mut self, seq: u64, parts: Vec<(Tag, Option<Vec<u8>>)>, manifest: Vec<u8>) {
+            for (tag, bytes) in parts {
+                if bytes.is_some() || self.parts.contains_key(&tag) {
+                    self.parts.insert(tag, (seq, bytes));
+                }
+            }
+            let last = self.log.iter().find(|sealed| sealed.seq == seq);
+            self.base_mark = last.map(|sealed| mark(&sealed.bytes));
+            self.log.retain(|sealed| sealed.seq > seq);
+            (self.base, self.manifest) = (seq, manifest);
+        }
+
+        /// 送った端末への返事と、ほかの端末に配るもの。
+        fn take(&mut self, me: u64, message: ToServer) -> (Vec<ToClient>, Vec<ToClient>) {
+            let doc = DOC;
+            let stale = (vec![ToClient::Stale { doc }], Vec::new());
+            match message {
+                ToServer::Open { seq, .. } => {
+                    let opened = self.read(seq);
+                    (vec![ToClient::Opened { doc, opened }], Vec::new())
+                }
+                ToServer::Push { .. } if self.full => (vec![ToClient::Full { doc }], Vec::new()),
+                ToServer::Push { count, bytes, .. } => match self.keep(me, count, bytes) {
+                    Some(sealed) => {
+                        let seq = sealed.seq;
+                        let kept = ToClient::Kept { doc, count, seq };
+                        (vec![kept], vec![ToClient::Batch { doc, sealed }])
+                    }
+                    None => stale,
+                },
+                ToServer::Compact {
+                    base,
+                    seq,
+                    parts,
+                    manifest,
+                    ..
+                } => {
+                    if base != self.base || seq > self.head {
+                        return Default::default();
+                    }
+                    self.compact(seq, parts, manifest.clone());
+                    let told = ToClient::Compacted { doc, seq, manifest };
+                    (vec![told.clone()], vec![told])
+                }
+                ToServer::Fold {
+                    count,
+                    bytes,
+                    base,
+                    seq,
+                    parts,
+                    manifest,
+                    ..
+                } => {
+                    if base != self.base || seq != self.head + 1 {
+                        return stale;
+                    }
+                    let Some(sealed) = self.keep(me, count, bytes) else {
+                        return stale;
+                    };
+                    self.compact(seq, parts, manifest.clone());
+                    let told = ToClient::Compacted { doc, seq, manifest };
+                    let kept = ToClient::Kept { doc, count, seq };
+                    let batch = ToClient::Batch { doc, sealed };
+                    (vec![kept, told.clone()], vec![batch, told])
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// 端末と、行き来している途中のもの。
+    struct Peer {
+        device: Device,
+        online: bool,
+        sent: VecDeque<ToServer>,
+        coming: VecDeque<ToClient>,
+    }
+
+    impl Peer {
+        fn connect(&mut self, master: &Master) {
+            self.cut();
+            self.online = true;
+            let open = self.device.docs.open(DOC, master, &self.device.replica);
+            self.sent.push_back(open);
+        }
+
+        fn cut(&mut self) {
+            self.device.docs.disconnect();
+            self.online = false;
+            self.sent.clear();
+            self.coming.clear();
+        }
+
+        /// 届いたものを1つ扱う。中身をすべて送り直すことになったら `true`。
+        fn hear(&mut self, master: &Master) -> bool {
+            let Some(message) = self.coming.pop_front() else {
+                return false;
+            };
+            let Device { docs, replica } = &mut self.device;
+            let before = replica.seq();
+            let answer = docs.receive(DOC, message, master, replica);
+            self.sent.extend(answer);
+            assert_eq!(docs.trouble(DOC), None);
+            before > 0 && replica.seq() == 0
+        }
+
+        fn push(&mut self) {
+            let Device { docs, replica } = &mut self.device;
+            if docs.is_full(DOC) {
+                replica.unsend();
+            }
+            let me = replica.me();
+            self.sent.extend(docs.push(DOC, me, replica));
+            // 部分を替えるのは、変更がたまったとき。
+            if let Some(link) = docs.0.get_mut(&DOC)
+                && random::<1>()[0] < 40
+            {
+                link.log_size += LOG_LIMIT;
+            }
+            self.sent.extend(docs.compact(DOC, replica));
+        }
+    }
+
+    /// サーバーが1つ受け取り、返事とほかの端末への知らせを送る。
+    fn serve(cloud: &mut Cloud, peers: &mut [Peer], at: usize) {
+        let Some(message) = peers[at].sent.pop_front() else {
+            return;
+        };
+        let (answers, news) = cloud.take(peers[at].device.replica.me(), message);
+        peers[at].coming.extend(answers);
+        for (other, peer) in peers.iter_mut().enumerate() {
+            if other != at && peer.online {
+                peer.coming.extend(news.iter().cloned());
+            }
+        }
+    }
+
+    /// 同時に書いても、切れても、容量がいっぱいでも、控えから戻しても、同期は止まらず、書いた文は消えない。
+    #[test]
+    fn honest_clouds_never_look_wrong() {
+        for round in 0..100 {
+            let master = Master::new();
+            let mut cloud = Cloud::default();
+            let mut peers: Vec<Peer> = (1..4)
+                .map(|me| Peer {
+                    device: Device::new(me, &master),
+                    online: false,
+                    sent: VecDeque::new(),
+                    coming: VecDeque::new(),
+                })
+                .collect();
+            let mut backup = None;
+            let mut restored = false;
+            let mut written = Vec::new();
+            for step in 0..300 {
+                let [at, what] = random::<2>().map(usize::from);
+                let at = at % peers.len();
+                let peer = &mut peers[at];
+                match what % 32 {
+                    0 => peer.connect(&master),
+                    1 => peer.cut(),
+                    2 => cloud.full = !cloud.full,
+                    3 if step < 200 => backup = Some(cloud.clone()),
+                    // 控えから戻す。サーバーを止めて行うので、どの端末も切れる。
+                    4 if round % 3 == 0 && step > 200 && !restored => {
+                        if let Some(backup) = backup.take() {
+                            cloud = backup;
+                            restored = true;
+                            peers.iter_mut().for_each(Peer::cut);
+                        }
+                    }
+                    5..10 => {
+                        let text = format!("{at}の{step}番目");
+                        let shown = peer.device.replica.lines(EPISODE);
+                        let mut lines: Vec<&str> = shown.iter().map(|line| &*line.text).collect();
+                        lines.insert(what % (lines.len() + 1), &text);
+                        let whole = lines.join("\n");
+                        peer.device.replica.edit(EPISODE, &shown, &whole);
+                        written.push(text);
+                    }
+                    10..15 => peer.push(),
+                    15..23 => {
+                        let again = peer.hear(&master);
+                        assert!(restored || !again);
+                    }
+                    _ => serve(&mut cloud, &mut peers, at),
+                }
+            }
+            // つながって、落ち着くまで続ける。
+            cloud.full = false;
+            peers.iter_mut().for_each(|peer| peer.connect(&master));
+            for turn in 0..200 {
+                for at in 0..peers.len() {
+                    if turn % 20 == 0 {
+                        peers[at].connect(&master);
+                    }
+                    peers[at].push();
+                    while !peers[at].sent.is_empty() {
+                        serve(&mut cloud, &mut peers, at);
+                    }
+                    while !peers[at].coming.is_empty() {
+                        peers[at].hear(&master);
+                    }
+                }
+            }
+            for peer in &peers {
+                let Device { docs, replica } = &peer.device;
+                assert!(docs.is_settled(DOC, replica));
+                assert_eq!(replica.seq(), cloud.head);
+                let text = replica.text(EPISODE);
+                for each in &written {
+                    assert!(text.lines().any(|line| line == each), "{each}\n{text}");
+                }
+            }
+        }
+    }
+
+    /// 端末1が書き、端末2がそれを見てから書いた、2つのまとまり。
+    fn answered(master: &Master) -> (Cloud, Vec<Sealed>) {
+        let mut cloud = Cloud::default();
+        for me in [1, 2] {
+            let mut device = Device::new(me, master);
+            device.hear(cloud.read(0), master);
+            let shown = device.replica.lines(EPISODE);
+            device
+                .replica
+                .edit(EPISODE, &shown, &format!("{me}が書いた"));
+            let push = device.docs.push(DOC, me, &mut device.replica).unwrap();
+            cloud.take(me, push);
+        }
+        let log = cloud.log.clone();
+        (cloud, log)
+    }
+
+    #[test]
+    fn a_changed_order_is_noticed_and_nothing_is_lost() {
+        let master = Master::new();
+        let (mut cloud, mut log) = answered(&master);
+        assert_eq!(Device::new(3, &master).hear(cloud.read(0), &master), None);
+
+        log.swap(0, 1);
+        (log[0].seq, log[1].seq) = (1, 2);
+        cloud.log = log.clone();
+        // 初めて開く端末は、合わせずに止まる。
+        let mut new = Device::new(3, &master);
+        assert_eq!(new.hear(cloud.read(0), &master), None);
+        assert_eq!(new.docs.trouble(DOC), Some(Trouble::Sealed));
+
+        // もう中身のある端末は、すべて送り直す。
+        let mut known = Device::new(4, &master);
+        let mut other = Cloud::default();
+        known.hear(Opened::default(), &master);
+        let shown = known.replica.lines(EPISODE);
+        known.replica.edit(EPISODE, &shown, "4が書いた");
+        let push = known.docs.push(DOC, 4, &mut known.replica).unwrap();
+        for answer in other.take(4, push).0 {
+            known.docs.receive(DOC, answer, &master, &mut known.replica);
+        }
+        for (at, sealed) in log.iter_mut().enumerate() {
+            sealed.seq = at as u64 + 2;
+        }
+        // 端末2は1番まで見ているので、2番なら合う。もっと後ろを見ていたことにする。
+        let key = master.doc(DOC);
+        let (_, bytes) = key.open_batch(2, 1, &log[0].bytes).unwrap();
+        log[0].bytes = key.seal_batch(2, 1, 2, &bytes);
+        other.log.extend(log.clone());
+        other.head = 3;
+        let batch = ToClient::Batch {
+            doc: DOC,
+            sealed: log[0].clone(),
+        };
+        let mut answer = known.docs.receive(DOC, batch, &master, &mut known.replica);
+        let mut asked = Vec::new();
+        while let Some(ToServer::Open { seq, .. }) = answer {
+            asked.push(seq);
+            answer = known.hear(other.read(seq), &master);
+        }
+        assert_eq!((asked, answer), (vec![1, 0], None));
+        assert_eq!(known.docs.trouble(DOC), None);
+        assert!(known.replica.is_pending());
+        let text = known.replica.text(EPISODE);
+        assert!(
+            text.contains("4が書いた") && text.contains("2が書いた"),
+            "{text}"
+        );
     }
 }

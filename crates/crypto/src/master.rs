@@ -51,18 +51,29 @@ pub struct DocKey {
 }
 
 impl DocKey {
-    /// 端末 `device` の `count` 番目の、変更のまとまりに封をする。
-    pub fn seal_batch(&self, device: u64, count: u64, bytes: &[u8]) -> Vec<u8> {
+    /// 端末 `device` の `count` 番目の、変更のまとまりに封をする。`seen` は、その端末が最後に見た番号。
+    pub fn seal_batch(&self, device: u64, count: u64, seen: u64, bytes: &[u8]) -> Vec<u8> {
         seal::seal(
             &self.seal,
-            &self.batch(device, count),
-            bytes,
+            &self.batch(b"batch after", device, count),
+            &[&seen.to_be_bytes(), bytes].concat(),
             BATCH_UNIT - 41,
         )
     }
 
-    pub fn open_batch(&self, device: u64, count: u64, sealed: &[u8]) -> Option<Vec<u8>> {
-        seal::open(&self.seal, &self.batch(device, count), sealed)
+    /// 送った端末が最後に見た番号と、中身を返す。番号を入れる前の形なら、番号は `None`。
+    pub fn open_batch(
+        &self,
+        device: u64,
+        count: u64,
+        sealed: &[u8],
+    ) -> Option<(Option<u64>, Vec<u8>)> {
+        let open = |about: &[u8]| seal::open(&self.seal, &self.batch(about, device, count), sealed);
+        if let Some(opened) = open(b"batch after") {
+            let (seen, bytes) = opened.split_first_chunk()?;
+            return Some((Some(u64::from_be_bytes(*seen)), bytes.to_vec()));
+        }
+        Some((None, open(b"batch")?))
     }
 
     /// `seq` 番までの変更を当てた、中身の部分 `name` に封をする。
@@ -98,9 +109,9 @@ impl DocKey {
         *derive(&*self.name, &[], &[name.as_bytes()])
     }
 
-    fn batch(&self, device: u64, count: u64) -> Vec<u8> {
+    fn batch(&self, about: &[u8], device: u64, count: u64) -> Vec<u8> {
         let numbers = [self.doc, device, count].map(u64::to_be_bytes);
-        [b"batch", numbers.as_flattened()].concat()
+        [about, numbers.as_flattened()].concat()
     }
 
     fn manifest(&self, seq: u64) -> Vec<u8> {
@@ -122,8 +133,9 @@ mod tests {
     fn a_batch_opens_only_where_it_belongs() {
         let master = Master::new();
         let key = master.doc(7);
-        let sealed = key.seal_batch(1, 2, "海".as_bytes());
-        assert_eq!(key.open_batch(1, 2, &sealed).unwrap(), "海".as_bytes());
+        let sealed = key.seal_batch(1, 2, 5, "海".as_bytes());
+        let opened = key.open_batch(1, 2, &sealed).unwrap();
+        assert_eq!(opened, (Some(5), "海".as_bytes().to_vec()));
         assert!(key.open_batch(2, 2, &sealed).is_none());
         assert!(key.open_batch(1, 3, &sealed).is_none());
         assert!(master.doc(8).open_batch(1, 2, &sealed).is_none());
@@ -137,12 +149,21 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_sealed_before_still_opens() {
+        let key = Master::new().doc(7);
+        let about = key.batch(b"batch", 1, 2);
+        let sealed = seal::seal(&key.seal, &about, b"a", BATCH_UNIT - 41);
+        assert_eq!(key.open_batch(1, 2, &sealed), Some((None, b"a".to_vec())));
+        assert!(key.open_batch(1, 3, &sealed).is_none());
+    }
+
+    #[test]
     fn the_length_does_not_tell_how_much_was_written() {
         let key = Master::new().doc(7);
-        let length = |count| key.seal_batch(1, 1, &random::<256>()[..count]).len();
+        let length = |count| key.seal_batch(1, 1, 0, &random::<256>()[..count]).len();
         assert_eq!((length(1), length(256)), (512, 512));
         // 同じ中身でも、毎回違うものになる。
-        assert_ne!(key.seal_batch(1, 1, b"a"), key.seal_batch(1, 1, b"a"));
+        assert_ne!(key.seal_batch(1, 1, 0, b"a"), key.seal_batch(1, 1, 0, b"a"));
     }
 
     #[test]
