@@ -6,16 +6,15 @@ use egpui::{
 };
 use fuminel_crypto::pairing::DIGITS;
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, SharedString, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, FontWeight, SharedString, Subscription, Window,
+    div, prelude::*, px,
 };
 
 use crate::{
-    cloud::{self, Act, Cloud, Halt, Stage},
+    cloud::{self, Act, Cloud, Halt, LogInAgain, Stage},
     conflict, document,
     outline::{Outline, Revised},
     recovery::{actions, message, note},
-    root::Root,
 };
 
 #[derive(Default)]
@@ -32,6 +31,8 @@ pub(crate) struct Notices {
     /// 閉じたお知らせ。わけが無くなれば忘れ、次に起きたときはまた出す。
     dismissed: Vec<SharedString>,
 }
+
+impl EventEmitter<LogInAgain> for Notices {}
 
 impl Notices {
     /// 執筆画面に出ている作品を合わせる。
@@ -142,7 +143,7 @@ impl Notices {
         match halt {
             Some(Halt::Login) => {
                 let again = button("log-in-again", "ログイン")
-                    .on_click(|_, window, cx| Root::log_in_again(window, cx));
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(LogInAgain)));
                 alerts.extend(self.alert(
                     "ended",
                     AlertTone::Warning,

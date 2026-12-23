@@ -152,6 +152,9 @@ pub(crate) enum Leaving {
     DeletedElsewhere,
 }
 
+/// 切れたログインを、やり直してもらう。画面のいちばん外側まで送る。
+pub(crate) struct LogInAgain;
+
 /// 同期が止まっていて、利用者に直してもらうこと。
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Halt {

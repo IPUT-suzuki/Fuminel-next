@@ -11,13 +11,14 @@ use egpui::{
 };
 use fuminel_plugin::{Access, Contributions, Frame, Manifest, Plugin, ShowDesk, WorkId};
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, FocusHandle, FontWeight, KeyDownEvent, Pixels,
-    SharedString, Subscription, Task, Window, canvas, div, prelude::*, px, relative,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, FontWeight,
+    KeyDownEvent, Pixels, SharedString, Subscription, Task, Window, canvas, div, prelude::*, px,
+    relative,
 };
 
 use crate::{
     assets::PANEL_RIGHT,
-    cloud,
+    cloud::{self, LogInAgain},
     desk::{Desk, OpenRight, Tabs},
     frame::{TOP_HEIGHT, is_compact, kept, side_panel},
     library::{self, Erased, Library, OpenWork},
@@ -106,8 +107,11 @@ pub(crate) struct Shell {
     _online: Subscription,
     _cloud: Option<Subscription>,
     notices: Entity<Notices>,
+    _log_in: [Subscription; 2],
     _focus_lost: Subscription,
 }
+
+impl EventEmitter<LogInAgain> for Shell {}
 
 impl Shell {
     pub fn new(plugins: Vec<Rc<dyn Plugin>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -151,6 +155,11 @@ impl Shell {
                 cx.notify();
             }),
         ];
+        let notices = cx.new(|_| Notices::default());
+        let log_in = [
+            cx.subscribe(&notices, |_, _, _: &LogInAgain, cx| cx.emit(LogInAgain)),
+            cx.subscribe(&settings, |_, _, _: &LogInAgain, cx| cx.emit(LogInAgain)),
+        ];
         Self {
             plugins,
             _plugins: switched,
@@ -171,7 +180,8 @@ impl Shell {
             settings_open: false,
             focus,
             _cloud: cloud::get(cx).map(|cloud| cx.observe(&cloud, |_, _, cx| cx.notify())),
-            notices: cx.new(|_| Notices::default()),
+            notices,
+            _log_in: log_in,
             _online: cx.observe_global::<Online>(|_, cx| cx.notify()),
             // 焦点のある欄が、サイドバーごと閉じるなどして消えても、キーを受けられるようにする。
             _focus_lost: cx

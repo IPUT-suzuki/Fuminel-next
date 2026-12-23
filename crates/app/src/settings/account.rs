@@ -11,11 +11,10 @@ use jiff::{Timestamp, Zoned, tz::TimeZone};
 
 use super::Settings;
 use crate::{
-    cloud::{self, Act, Cloud, Halt},
+    cloud::{self, Act, Cloud, Halt, LogInAgain},
     host,
     notices::dialog,
     recovery::{NewWords, OldWords, Typed, Written, actions, note},
-    root::Root,
 };
 
 /// ログアウトの前に伝えること。端末に残す作品は、封をしていない。
@@ -105,7 +104,7 @@ impl Settings {
         });
         let again = (state.halt() == Some(Halt::Login)).then(|| {
             button("log-in-again", "ログイン", ButtonVariant::Primary)
-                .on_click(|_, window, cx| Root::log_in_again(window, cx))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(LogInAgain)))
         });
         let email = state.email().to_owned();
         let devices = state.devices.clone();

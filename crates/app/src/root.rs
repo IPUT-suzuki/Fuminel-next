@@ -13,7 +13,7 @@ use gpui::{
 use egpui::{ActiveTheme, Button, ButtonSize};
 
 use crate::{
-    cloud::{self, Cloud, CloudEvent, Leaving},
+    cloud::{self, Cloud, CloudEvent, Leaving, LogInAgain},
     display::Display,
     document,
     gate::{Arrival, Entered, Gate},
@@ -76,7 +76,11 @@ enum Page {
         Option<Box<Page>>,
         #[expect(dead_code)] Subscription,
     ),
-    Shell(Entity<Shell>, #[expect(dead_code)] Option<Subscription>),
+    Shell(
+        Entity<Shell>,
+        #[expect(dead_code)] Subscription,
+        #[expect(dead_code)] Option<Subscription>,
+    ),
     /// 切り替えている途中。
     Blank,
     /// 切り替えられなかった。
@@ -128,7 +132,10 @@ impl Root {
                 }
             })
         });
-        self.page = Page::Shell(shell, left);
+        let again = cx.subscribe_in(&shell, window, |root, _, _: &LogInAgain, window, cx| {
+            root.log_in_again(window, cx);
+        });
+        self.page = Page::Shell(shell, again, left);
         cx.notify();
     }
 
@@ -157,24 +164,19 @@ impl Root {
     }
 
     /// 切れたログインを、やり直してもらう。
-    pub fn log_in_again(window: &mut Window, cx: &mut gpui::App) {
-        let Some(Some(root)) = window.root::<Self>() else {
+    fn log_in_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(config) = self.config.clone() else {
             return;
         };
-        root.update(cx, |root, cx| {
-            let Some(config) = root.config.clone() else {
-                return;
-            };
-            cx.spawn_in(window, async move |root, cx| {
-                let kept = Kept::read(cx).await;
-                root.update_in(cx, |root, window, cx| {
-                    if let (Ok(kept), Page::Shell(..)) = (kept, &root.page) {
-                        root.show_gate(config, &kept, true, window, cx);
-                    }
-                })
+        cx.spawn_in(window, async move |root, cx| {
+            let kept = Kept::read(cx).await;
+            root.update_in(cx, |root, window, cx| {
+                if let (Ok(kept), Page::Shell(..)) = (kept, &root.page) {
+                    root.show_gate(config, &kept, true, window, cx);
+                }
             })
-            .detach();
-        });
+        })
+        .detach();
     }
 
     /// ログインが終わった。
@@ -334,7 +336,7 @@ impl Render for Root {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let gate = match &self.page {
-            Page::Shell(shell, _) => return shell.clone().into_any_element(),
+            Page::Shell(shell, ..) => return shell.clone().into_any_element(),
             Page::Gate(gate, ..) => Some(gate.clone().into_any_element()),
             Page::Blank => None,
             Page::Failed(error) => Some(

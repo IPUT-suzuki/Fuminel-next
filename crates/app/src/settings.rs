@@ -19,7 +19,7 @@ use gpui::{
 
 use crate::{
     assets::{KEYBOARD, PUZZLE},
-    cloud,
+    cloud::{self, LogInAgain},
     display::Display,
     frame::{is_compact, page_frame, side_panel},
     plugins::Plugins,
@@ -135,6 +135,7 @@ pub(crate) struct Settings {
 }
 
 impl EventEmitter<Chosen> for Settings {}
+impl EventEmitter<LogInAgain> for Settings {}
 
 impl Settings {
     pub fn new(
