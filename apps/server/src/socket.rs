@@ -17,7 +17,7 @@ use fuminel_protocol::{
 };
 use tokio::{
     sync::{Semaphore, watch},
-    time::{Instant, interval_at, timeout},
+    time::{Instant, interval_at, sleep, timeout},
 };
 
 use crate::{
@@ -33,6 +33,11 @@ const GREETING: Duration = Duration::from_secs(10);
 const SENDING: Duration = Duration::from_secs(30);
 /// 分けて送られているものの、次のかたまりを待つ長さ。
 const NEXT: Duration = Duration::from_secs(60);
+/// 分けて送られているものを、すべて受け取るまで待つ長さ。いちばん大きいもの（32MiB）でも、
+/// 1秒に 40KiB ほど送れる回線なら間に合う。
+const WHOLE: Duration = Duration::from_secs(15 * 60);
+/// 口が閉じてから、扱っている途中のものを待つ長さ。
+const CLOSING: Duration = Duration::from_secs(5);
 /// 承認される前に送れる大きさ。
 const SMALL: usize = 32 << 10;
 
@@ -59,8 +64,20 @@ pub async fn serve(
         refuse(&mut socket, Leave::Refused(Refusal::TooMany)).await;
         return hub.leave(seat).await;
     };
-    if let Err(leave) = talk(&mut socket, &hub, &mut seat, &mut open).await {
-        refuse(&mut socket, leave).await;
+    let mut closed = open.clone();
+    let talking = async {
+        if let Err(leave) = talk(&mut socket, &hub, &mut seat, &mut open).await {
+            refuse(&mut socket, leave).await;
+        }
+    };
+    // 1本が動けなくなっても、口を開き直すのを待たせない。
+    let late = async {
+        turned(&mut closed, false).await;
+        sleep(CLOSING).await;
+    };
+    tokio::select! {
+        () = talking => {}
+        () = late => {}
     }
     hub.leave(seat).await;
 }
@@ -128,12 +145,12 @@ async fn talk(
         false => (
             Meter::stranger(),
             SMALL,
-            Duration::from_secs(PAIRING_SECONDS),
+            seat.login.left().min(Duration::from_secs(PAIRING_SECONDS)),
         ),
     };
     let mut joiner = Joiner::default();
-    // 分けて送られているものが使っている枠と、次のかたまりを待つ期限。
-    let (mut held, mut due) = (Vec::new(), None);
+    // 分けて送られているものが使っている枠と、すべて受け取る期限と、次のかたまりを待つ期限。
+    let (mut held, mut whole, mut due) = (Vec::new(), None, None);
     let every = Duration::from_secs(ALIVE_SECONDS);
     let mut alive = interval_at(Instant::now() + every, every);
     let end = tokio::time::sleep(longest);
@@ -150,6 +167,7 @@ async fn talk(
                     tokio::select! {
                         sent = &mut sending => break sent,
                         () = turned(open, false) => return Ok(()),
+                        () = &mut end => return Ok(()),
                         () = seat.close.notified() => {
                             if seat.cut.load(Ordering::Relaxed) {
                                 return Ok(());
@@ -184,15 +202,21 @@ async fn talk(
                 if more && chunk.len() != CHUNK + 1 {
                     return Err(Leave::Refused(Refusal::Broken));
                 }
-                due = more.then(|| Instant::now() + NEXT);
+                let now = Instant::now();
+                due = more.then(|| (*whole.get_or_insert(now + WHOLE)).min(now + NEXT));
                 if more || !held.is_empty() {
                     let space = seat.coming.take(chunk.len());
                     held.push(space.ok_or(Leave::Refused(Refusal::TooMany))?);
                 }
                 if let Some(message) = joiner.join(&chunk, limit).map_err(Leave::Refused)? {
                     drop(chunk);
+                    // 送りすぎて待っている間に、印が切れた。
+                    if seat.login.left().is_zero() {
+                        return Ok(());
+                    }
                     hub.take(seat, message).await?;
                     held.clear();
+                    whole = None;
                 }
             }
         }
