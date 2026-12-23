@@ -8,6 +8,7 @@ pub(crate) const KEYBOARD: &str = "fuminel/icons/keyboard.svg";
 pub(crate) const PENCIL: &str = "fuminel/icons/pencil.svg";
 pub(crate) const PANEL_RIGHT: &str = "fuminel/icons/panel-right.svg";
 pub(crate) const PUZZLE: &str = "fuminel/icons/puzzle.svg";
+pub(crate) const REDO: &str = "fuminel/icons/redo.svg";
 pub(crate) const TEXT_HORIZONTAL: &str = "fuminel/icons/text-horizontal.svg";
 pub(crate) const TEXT_VERTICAL: &str = "fuminel/icons/text-vertical.svg";
 
@@ -28,6 +29,9 @@ impl AssetSource for Assets {
             )))),
             PUZZLE => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/puzzle.svg"
+            )))),
+            REDO => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/redo.svg"
             )))),
             TEXT_HORIZONTAL => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/text-horizontal.svg"

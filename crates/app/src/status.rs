@@ -8,16 +8,16 @@ pub(crate) struct Online(pub bool);
 
 impl Global for Online {}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// 後ろのものほど、先に知らせる。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Status {
-    /// 保存していない変更がある。
-    Unsaved,
-    #[expect(dead_code, reason = "保存する仕組みを作るときに使う")]
-    Saving,
-    #[expect(dead_code, reason = "同期する仕組みを作るときに使う")]
-    Syncing,
     Saved,
     Offline,
+    #[expect(dead_code, reason = "同期する仕組みを作るときに使う")]
+    Syncing,
+    Saving,
+    /// この端末に残せない。
+    Failed,
 }
 
 const GREEN: u32 = 0x34a853;
@@ -28,11 +28,11 @@ const RED: u32 = 0xef4444;
 impl Status {
     fn label(self) -> &'static str {
         match self {
-            Status::Unsaved => "未保存",
             Status::Saving => "保存中",
             Status::Syncing => "同期中",
             Status::Saved => "保存済み",
             Status::Offline => "オフライン",
+            Status::Failed => "保存できません",
         }
     }
 
@@ -40,11 +40,11 @@ impl Status {
     fn colors(self) -> (Hsla, Option<Hsla>) {
         let color = |hex: u32| -> Hsla { rgb(hex).into() };
         match self {
-            Status::Unsaved => (color(GRAY), None),
             Status::Saving => (color(GREEN), Some(color(GRAY))),
             Status::Syncing => (color(ORANGE), Some(color(ORANGE).opacity(0.25))),
             Status::Saved => (color(GREEN), None),
-            Status::Offline => (color(RED), None),
+            Status::Offline => (color(GRAY), None),
+            Status::Failed => (color(RED), None),
         }
     }
 

@@ -3,30 +3,28 @@
 //! 左の帯とサイドバーは同じ地に置き、本棚と執筆面と設定だけを縁の付いた1枚の面にする。
 //! 窓の一番下には細い帯がある。
 
-use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use egpui::{
     ActiveTheme, Icon, IconButton, IconButtonSize, IconName, PanelHeading, PanelNote, ResizeHandle,
-    TextInput, TextInputEvent, Theme, TooltipSide,
+    TooltipSide,
 };
-use fuminel_plugin::{
-    Access, Contributions, Frame, Manifest, Plan, Plugin, ShowDesk, WorkId, access,
-};
+use fuminel_plugin::{Access, Contributions, Frame, Manifest, Plugin, ShowDesk, WorkId};
 use gpui::{
-    AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, Pixels, ScrollHandle, SharedString, Stateful, Subscription, Window, canvas, div,
-    prelude::*, px, relative,
+    AnyElement, App, Context, ElementId, Entity, FocusHandle, FontWeight, KeyDownEvent, Pixels,
+    SharedString, Subscription, Window, canvas, div, prelude::*, px, relative,
 };
 
 use crate::{
     assets::PANEL_RIGHT,
     desk::{Desk, OpenRight},
     display::Display,
-    host,
+    frame::{TOP_HEIGHT, is_compact, side_panel},
     library::{self, Library, OpenWork},
     look::theme,
     outline::{self, Grabbed, Outline, Selected},
-    settings::{Fields, Recording, Section},
+    plugins::{Entry, Plugins},
+    settings::{self, Chosen, Settings},
     shortcuts::{Command, Keys, Shortcuts},
     status::{Online, Status},
 };
@@ -39,28 +37,7 @@ const RIGHT_WIDTH: f32 = 260.;
 const MIN_SIDE_WIDTH: f32 = 160.;
 /// 執筆面がこれより狭くなるなら、右のサイドバーを執筆面の代わりに出す。
 const DESK_WIDTH: f32 = 320.;
-/// 左上の段と、執筆面のタブの段の高さ。
-pub(crate) const TOP_HEIGHT: f32 = 36.;
 const STATUS_HEIGHT: f32 = 24.;
-/// オンにしているプラグインの id を残す名前。
-const ENABLED: &str = "enabled-plugins";
-/// これより狭い窓では、サイドバーを執筆面の代わりに出す。
-const COMPACT_WIDTH: f32 = 640.;
-
-pub(crate) struct Entry {
-    pub plugin: Box<dyn Plugin>,
-    pub access: Access,
-}
-
-impl Entry {
-    /// 作品の執筆画面に差し込むもの。オフなら空。
-    fn contribute(&self, work: WorkId, window: &mut Window, cx: &mut App) -> Contributions {
-        match self.access {
-            Access::Off => Contributions::default(),
-            access => self.plugin.activate(work, access, window, cx),
-        }
-    }
-}
 
 /// サイドバーの代わりに出す面。
 #[derive(Clone, Copy, PartialEq)]
@@ -92,19 +69,14 @@ struct Writing {
     work: WorkId,
     outline: Entity<Outline>,
     desk: Entity<Desk>,
-    /// プラグインが差し込むもの。`Shell::entries` と同じ順に並べる。
-    contributions: Vec<Contributions>,
+    /// プラグインが差し込むものと、作ったときに許されていたこと。`Plugins::entries` と同じ順に並べる。
+    contributions: Vec<(Access, Contributions)>,
     _events: [Subscription; 4],
 }
 
 pub(crate) struct Shell {
-    pub entries: Vec<Entry>,
-    /// 知らない id も残す。新しい版で足したプラグインの設定を、古い版で消さないため。
-    enabled: BTreeSet<String>,
-    pub plan: Plan,
-    pub shortcuts: Shortcuts,
-    /// 設定でキーの入力を待っている操作。
-    pub recording: Option<Recording>,
+    plugins: Entity<Plugins>,
+    _plugins: Subscription,
     /// 利用者が開閉するまでは `None`。広い窓では開き、執筆面を隠す狭い窓では閉じておく。
     sidebar_open: Option<bool>,
     /// サイドバーと同じ場所に出し、閉じるとサイドバーに戻す。
@@ -118,15 +90,10 @@ pub(crate) struct Shell {
     writings: Vec<Writing>,
     /// 開いている作品。`None` なら本棚を出す。
     open: Option<WorkId>,
-    /// 開いている設定の分類。`None` でなければ、本棚や執筆画面の代わりに設定を出す。
-    settings: Option<Section>,
-    pub settings_scroll: ScrollHandle,
-    pub settings_search: Entity<TextInput>,
-    pub fields: Fields,
-    /// プラグインの一覧の絞り込み。`None` なら全部、`Some` ならオンかオフのもの。
-    pub plugin_filter: Option<bool>,
-    pub plugin_search: Entity<TextInput>,
-    _searches: [Subscription; 2],
+    settings: Entity<Settings>,
+    _settings: [Subscription; 2],
+    /// 本棚や執筆画面の代わりに、設定を出す。
+    settings_open: bool,
     focus: FocusHandle,
     _appearance: [Subscription; 2],
     _online: Subscription,
@@ -134,60 +101,39 @@ pub(crate) struct Shell {
 }
 
 impl Shell {
-    pub fn new(plugins: Vec<Box<dyn Plugin>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(plugins: Vec<Rc<dyn Plugin>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.set_global(Frame::default());
         paint(window, cx);
         let appearance = [
             cx.observe_window_appearance(window, |_, window, cx| paint(window, cx)),
-            cx.observe_global_in::<Display>(window, |shell, window, cx| {
-                shell.fields.follow(cx);
-                paint(window, cx);
-            }),
+            cx.observe_global_in::<Display>(window, |_, window, cx| paint(window, cx)),
         ];
-        // id をコンマで並べて残す。
-        let enabled = host::get(cx).load(ENABLED).unwrap_or_default();
-        let enabled = enabled
-            .split(',')
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
-            .collect();
+        let plugins = cx.new(|cx| Plugins::new(plugins, cx));
+        let switched = cx.observe_in(&plugins, window, |shell, _, window, cx| {
+            shell.refresh_plugins(window, cx);
+            cx.notify();
+        });
         let library = cx.new(|cx| Library::new(window, cx));
         let changed = cx.observe(&library, |_, _, cx| cx.notify());
         let opened = cx.subscribe_in(&library, window, |shell, _, work: &OpenWork, window, cx| {
             shell.open_work(work.id, work.write, window, cx);
         });
-        let [settings_search, plugin_search] = ["検索", "プラグインを検索"].map(|placeholder| {
-            cx.new(|cx| {
-                TextInput::new(window, cx)
-                    .placeholder(placeholder)
-                    .text_size(px(13.))
-            })
-        });
-        let searches = [&settings_search, &plugin_search].map(|search| {
-            cx.subscribe(search, |_, search, event, cx| match event {
-                TextInputEvent::Change => cx.notify(),
-                TextInputEvent::Escape => {
-                    search.update(cx, |search, cx| search.clear(cx));
-                    cx.notify();
-                }
-                _ => {}
-            })
-        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let mut shell = Self {
-            entries: plugins
-                .into_iter()
-                .map(|plugin| Entry {
-                    plugin,
-                    access: Access::Off,
-                })
-                .collect(),
-            enabled,
-            // 契約の確認は、アカウントを作るときにサーバーとつなぐ。
-            plan: Plan::Free,
-            shortcuts: Shortcuts::load(cx),
-            recording: None,
+        let settings = cx.new(|cx| Settings::new(plugins.clone(), focus.clone(), window, cx));
+        let settings_events = [
+            cx.observe(&settings, |_, _, cx| cx.notify()),
+            // 狭い窓では左の面を閉じて、選んだ分類の中身を見せる。
+            cx.subscribe_in(&settings, window, |shell, _, _: &Chosen, window, cx| {
+                if is_compact(window) {
+                    shell.sidebar_open = Some(false);
+                }
+                cx.notify();
+            }),
+        ];
+        Self {
+            plugins,
+            _plugins: switched,
             sidebar_open: None,
             panel: None,
             right_open: false,
@@ -197,22 +143,16 @@ impl Shell {
             _library: [changed, opened],
             writings: Vec::new(),
             open: None,
-            settings: None,
-            settings_scroll: ScrollHandle::new(),
-            settings_search,
-            fields: Fields::new(window, cx),
-            plugin_filter: None,
-            plugin_search,
-            _searches: searches,
+            settings,
+            _settings: settings_events,
+            settings_open: false,
             focus,
             _appearance: appearance,
             _online: cx.observe_global::<Online>(|_, cx| cx.notify()),
             // 焦点のある欄が、サイドバーごと閉じるなどして消えても、キーを受けられるようにする。
             _focus_lost: cx
                 .on_focus_lost(window, |shell, window, cx| window.focus(&shell.focus, cx)),
-        };
-        shell.refresh_plugins(window, cx);
-        shell
+        }
     }
 
     fn writing(&self) -> Option<&Writing> {
@@ -233,7 +173,7 @@ impl Shell {
             .update(cx, |library, cx| library.note_opened(id, cx));
         self.open = Some(id);
         self.panel = None;
-        self.settings = None;
+        self.settings_open = false;
         self.reveal_desk(window, cx);
         // 右のサイドバーは、作品が替わっても開いたままにする。
         self.set_right_open(self.right_open, cx);
@@ -272,14 +212,15 @@ impl Shell {
         let open_right = cx.subscribe(&desk, |shell, _, _: &OpenRight, cx| {
             shell.set_right_open(true, cx);
         });
+        let document = outline.read(cx).document().clone();
+        let entries = self.plugins.read(cx).entries().to_vec();
         Writing {
             work,
             outline,
             desk,
-            contributions: self
-                .entries
+            contributions: entries
                 .iter()
-                .map(|entry| entry.contribute(work, window, cx))
+                .map(|entry| (entry.access, entry.contribute(&document, window, cx)))
                 .collect(),
             _events: [selected, grabbed, changed, open_right],
         }
@@ -287,7 +228,7 @@ impl Shell {
 
     /// 本棚に戻る。もう本棚なら、サイドバーを出す。
     fn show_library(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let settings = self.settings.take().is_some();
+        let settings = std::mem::take(&mut self.settings_open);
         if self.open.take().is_none() && !settings {
             return self.show_sidebar(cx);
         }
@@ -301,15 +242,8 @@ impl Shell {
 
     /// 設定を開く。もう開いていれば閉じて、元の画面に戻る。
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.recording = None;
-        if self.settings.take().is_none() {
-            self.settings = Some(Section::Account);
-            self.settings_scroll = ScrollHandle::new();
-            self.plugin_filter = None;
-            for search in [&self.settings_search, &self.plugin_search] {
-                search.update(cx, |search, cx| search.clear(cx));
-            }
-        }
+        self.settings_open ^= true;
+        self.settings.update(cx, |settings, cx| settings.reset(cx));
         self.panel = None;
         if is_compact(window) {
             self.sidebar_open = Some(false);
@@ -319,34 +253,21 @@ impl Shell {
         cx.notify();
     }
 
-    /// 設定の分類を選ぶ。狭い窓では左の面を閉じて、中身を見せる。
-    pub fn show_settings(&mut self, section: Section, window: &Window, cx: &mut Context<Self>) {
-        self.settings = Some(section);
-        self.recording = None;
-        self.settings_scroll = ScrollHandle::new();
-        if is_compact(window) {
-            self.sidebar_open = Some(false);
-        }
-        cx.notify();
-    }
-
     /// キーの入力を待っていればそのキーを割り当て、そうでなければ、割り当てた操作をする。
     fn press(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keys = Keys::pressed(&event.keystroke, cx);
-        if self.settings == Some(Section::Shortcuts) && self.recording.is_some() {
+        if self.settings_open && self.settings.read(cx).is_recording() {
             cx.stop_propagation();
-            return self.record(keys, cx);
+            return self
+                .settings
+                .update(cx, |settings, cx| settings.record(keys, cx));
         }
-        if let Some(command) = self.shortcuts.find(&keys) {
+        if let Some(command) = Shortcuts::get(cx).find(&keys) {
             cx.stop_propagation();
             if !event.is_held {
                 self.run(command, window, cx);
             }
         }
-    }
-
-    pub fn focus_frame(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.focus, cx);
     }
 
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -363,18 +284,19 @@ impl Shell {
             Command::Settings => return self.toggle_settings(window, cx),
             Command::LeftSide => return self.toggle_side(is_compact(window), cx),
             Command::Search => {
-                let settings = self.settings;
+                let settings = self.settings_open;
                 self.show_sidebar(cx);
-                self.settings = settings;
-                return match (settings, self.writing()) {
-                    (Some(_), _) => {
-                        window.focus(&self.settings_search.focus_handle(cx), cx);
+                self.settings_open = settings;
+                return match self.writing() {
+                    _ if settings => {
+                        self.settings
+                            .update(cx, |settings, cx| settings.focus_search(window, cx));
                     }
-                    (None, Some(writing)) => {
+                    Some(writing) => {
                         let outline = writing.outline.clone();
                         outline.update(cx, |outline, cx| outline.focus_search(window, cx));
                     }
-                    (None, None) => {
+                    None => {
                         // 本棚の検索欄は、右の面にある。
                         if is_compact(window) {
                             self.sidebar_open = Some(false);
@@ -413,7 +335,7 @@ impl Shell {
 
     /// 執筆画面を出しているか。
     fn writing_shown(&self) -> bool {
-        self.open.is_some() && self.settings.is_none()
+        self.open.is_some() && !self.settings_open
     }
 
     /// 右のサイドバーは、執筆画面にだけ出す。
@@ -423,63 +345,45 @@ impl Shell {
 
     /// 許されることが変わったプラグインだけ、差し込むものを作り直す。
     fn refresh_plugins(&mut self, window: &mut Window, cx: &mut App) {
-        for (index, entry) in self.entries.iter_mut().enumerate() {
-            let manifest = entry.plugin.manifest();
-            let next = access(self.enabled.contains(manifest.id), manifest.tier, self.plan);
-            if next != entry.access {
-                entry.access = next;
-                for writing in &mut self.writings {
-                    writing.contributions[index] = entry.contribute(writing.work, window, cx);
+        let entries = self.plugins.read(cx).entries().to_vec();
+        for writing in &mut self.writings {
+            let document = writing.outline.read(cx).document().clone();
+            for (entry, held) in entries.iter().zip(&mut writing.contributions) {
+                if held.0 != entry.access {
+                    *held = (entry.access, entry.contribute(&document, window, cx));
                 }
             }
         }
     }
 
     /// 開いている作品に、プラグインが差し込むもの。
-    fn contributed(&self) -> impl Iterator<Item = (&'static Manifest, &Contributions)> {
+    fn contributed<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> impl Iterator<Item = (&'static Manifest, &'a Contributions)> {
         let contributions = self
             .writing()
             .into_iter()
-            .flat_map(|writing| &writing.contributions);
-        self.entries
-            .iter()
-            .map(|entry| entry.plugin.manifest())
-            .zip(contributions)
+            .flat_map(|writing| &writing.contributions)
+            .map(|(_, contributions)| contributions);
+        let entries = self.plugins.read(cx).entries().iter();
+        entries.map(Entry::manifest).zip(contributions)
     }
 
-    pub fn set_enabled(
-        &mut self,
-        id: &'static str,
-        on: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if on {
-            self.enabled.insert(id.to_owned());
-        } else {
-            self.enabled.remove(id);
-        }
-        let ids: Vec<_> = self.enabled.iter().map(String::as_str).collect();
-        host::get(cx).save(ENABLED, &ids.join(","));
-        self.refresh_plugins(window, cx);
-        cx.notify();
-    }
-
-    pub fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+    fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.panel = (self.panel != Some(panel)).then_some(panel);
-        self.settings = None;
+        self.settings_open = false;
         cx.notify();
     }
 
     fn status(&self, cx: &App) -> Status {
         let online = cx.try_global::<Online>().is_none_or(|online| online.0);
-        if !online {
-            Status::Offline
-        } else if self.library.read(cx).saved(cx) {
+        let saved = self.library.read(cx).status(cx);
+        saved.max(if online {
             Status::Saved
         } else {
-            Status::Unsaved
-        }
+            Status::Offline
+        })
     }
 
     fn sidebar_open(&self, compact: bool) -> bool {
@@ -494,7 +398,7 @@ impl Shell {
     }
 
     fn show_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.settings = None;
+        self.settings_open = false;
         self.sidebar_open = Some(true);
         self.panel = None;
         cx.notify();
@@ -598,7 +502,7 @@ impl Shell {
     fn top_left(&self, compact: bool, open: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = cx.entity();
         let title = match self.open {
-            _ if self.settings.is_some() => "設定".into(),
+            _ if self.settings_open => "設定".into(),
             Some(work) => self.library.read(cx).name(work),
             None => "Fuminel".into(),
         };
@@ -640,7 +544,7 @@ impl Shell {
     fn rail(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let shell = cx.entity();
         let writing = self.open.is_some();
-        let items = self.contributed().flat_map(|(manifest, contributions)| {
+        let items = self.contributed(cx).flat_map(|(manifest, contributions)| {
             let plugin = manifest.id;
             let shell = shell.clone();
             contributions.rail.iter().map(move |item| {
@@ -696,7 +600,7 @@ impl Shell {
             // 上は作品の中の切り替え、下は作品の外のもの。
             .child(
                 rail_button("library", IconName::Library, "本棚")
-                    .selected(!writing && self.panel.is_none() && self.settings.is_none())
+                    .selected(!writing && self.panel.is_none() && !self.settings_open)
                     .on_click(move |_, window, cx| {
                         library.update(cx, |shell, cx| shell.show_library(window, cx))
                     }),
@@ -710,7 +614,7 @@ impl Shell {
             )
             .child(
                 rail_button("settings", IconName::Settings, "設定")
-                    .selected(self.settings.is_some())
+                    .selected(self.settings_open)
                     .on_click(move |_, window, cx| {
                         settings.update(cx, |shell, cx| shell.toggle_settings(window, cx))
                     }),
@@ -723,10 +627,12 @@ impl Shell {
             None => vec![("作品", library::trash(&self.library, cx).into_any_element())],
             Some(writing) => {
                 let outline = outline::trash(&writing.outline, cx).into_any_element();
-                let plugins = self.contributed().filter_map(|(manifest, contributions)| {
-                    let list = contributions.trash.clone()?;
-                    Some((manifest.name, list.into_any_element()))
-                });
+                let plugins = self
+                    .contributed(cx)
+                    .filter_map(|(manifest, contributions)| {
+                        let list = contributions.trash.clone()?;
+                        Some((manifest.name, list.into_any_element()))
+                    });
                 std::iter::once(("章と話", outline))
                     .chain(plugins)
                     .collect()
@@ -750,9 +656,9 @@ impl Shell {
             .children(sections)
     }
 
-    fn plugin_panel(&self, plugin: &str, item: &str) -> Option<AnyElement> {
+    fn plugin_panel(&self, plugin: &str, item: &str, cx: &App) -> Option<AnyElement> {
         let (_, contributions) = self
-            .contributed()
+            .contributed(cx)
             .find(|(manifest, _)| manifest.id == plugin)?;
         let item = contributions.rail.iter().find(|i| i.id == item)?;
         Some(
@@ -817,14 +723,12 @@ impl Render for Shell {
         let compact = is_compact(window);
         let side = match self.panel {
             Some(Panel::Trash) => Some(self.trash(cx).into_any_element()),
-            Some(Panel::Plugin { plugin, item }) => self.plugin_panel(plugin, item),
-            None => self
-                .sidebar_open(compact)
-                .then(|| match (self.settings, self.writing()) {
-                    (Some(section), _) => self.settings_side(section, cx).into_any_element(),
-                    (None, Some(writing)) => writing.outline.clone().into_any_element(),
-                    (None, None) => library::side(&self.library, cx).into_any_element(),
-                }),
+            Some(Panel::Plugin { plugin, item }) => self.plugin_panel(plugin, item, cx),
+            None => self.sidebar_open(compact).then(|| match self.writing() {
+                _ if self.settings_open => settings::side(&self.settings, cx),
+                Some(writing) => writing.outline.clone().into_any_element(),
+                None => library::side(&self.library, cx).into_any_element(),
+            }),
         };
         let open = side.is_some();
         let covered = compact && open;
@@ -873,16 +777,22 @@ impl Render for Shell {
             );
         let writing = self.writing_shown();
         let overlays: Vec<_> = self
-            .contributed()
+            .contributed(cx)
             .filter(|_| writing)
             .filter_map(|(_, contributions)| contributions.overlay.clone())
             .map(|overlay| div().absolute().inset_0().child(overlay))
             .collect();
         let width = f32::from(window.viewport_size().width - left_width);
-        let page = match (self.settings, self.writing()) {
-            (Some(section), _) => self.settings_page(section, open, compact, width, window, cx),
-            (None, Some(writing)) => writing.desk.clone().into_any_element(),
-            (None, None) => {
+        let page = match self.writing() {
+            _ if self.settings_open => {
+                self.settings.update(cx, |settings, _| {
+                    settings.width = width;
+                    settings.side_open = open;
+                });
+                self.settings.clone().into_any_element()
+            }
+            Some(writing) => writing.desk.clone().into_any_element(),
+            None => {
                 self.library.update(cx, |library, _| library.width = width);
                 self.library.clone().into_any_element()
             }
@@ -952,33 +862,4 @@ fn rail_button(
     IconButton::new(id, Icon::new(icon), label)
         .size(IconButtonSize::Lg)
         .tooltip_side(TooltipSide::Right)
-}
-
-pub(crate) fn is_compact(window: &Window) -> bool {
-    window.viewport_size().width < px(COMPACT_WIDTH)
-}
-
-/// 本棚や設定を載せる、縁の付いた面。
-pub(crate) fn page_frame(compact: bool, theme: &Theme) -> Div {
-    div()
-        .relative()
-        .flex_1()
-        .min_w_0()
-        .h_full()
-        .border_l_1()
-        .border_color(theme.border)
-        .rounded(px(if compact { 0. } else { 8. }))
-        .bg(theme.bg)
-        .when(!compact, |page| {
-            page.mt(px(6.))
-                .mr(px(6.))
-                .border_t_1()
-                .border_r_1()
-                .border_b_1()
-        })
-}
-
-/// 帯の右隣に出す面。
-pub(crate) fn side_panel(id: &'static str) -> Stateful<Div> {
-    div().id(id).flex_1().min_w_0().h_full().overflow_y_scroll()
 }

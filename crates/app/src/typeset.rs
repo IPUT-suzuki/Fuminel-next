@@ -14,16 +14,13 @@ use gpui::{App, Global};
 
 use crate::display::Face;
 
-/// 日本語フォントの名前。[`Typesetter`] と同じものを、描くときにも使う。
+/// 日本語フォントの名前。[`add_font`] で足したものを、描くときにも使う。
 pub(crate) fn family(face: Face) -> &'static str {
     match face {
         Face::Gothic => "Noto Sans CJK JP",
         Face::Mincho => "Noto Serif JP",
     }
 }
-
-/// egpui が Web 版で日本語フォントを返す場所。
-const FONT_PATH: &str = "fonts/lilex/Lilex-Regular.ttf";
 
 /// 描く1文字。`along` は行の始まりから下へ、`across` は行の右端から左へ測った、字形の原点。
 pub(crate) struct Glyph {
@@ -118,38 +115,38 @@ pub(crate) struct Typesetter {
     descent: f32,
 }
 
-/// 縦書きを初めて出すときに、一度だけ作る。フォントが無ければ `None`。
-struct Shared(Option<Typesetter>);
-
-/// 読み込んだ明朝。
-struct Mincho(Typesetter);
-
-impl Global for Mincho {}
-
-impl Global for Shared {}
-
-fn font(cx: &App) -> Option<Cow<'static, [u8]>> {
-    cx.asset_source().load(FONT_PATH).ok().flatten()
+/// 読み込んだ書体。
+#[derive(Default)]
+struct Typesetters {
+    gothic: Option<Typesetter>,
+    mincho: Option<Typesetter>,
 }
 
-/// 縦書きを使えるか。
-pub(crate) fn available(cx: &App) -> bool {
-    font(cx).is_some()
-}
+impl Global for Typesetters {}
 
-/// 読み込んだ明朝を、横書きでも縦書きでも使えるようにする。使えないフォントなら `false`。
-pub(crate) fn add_mincho(font: Vec<u8>, cx: &mut App) -> bool {
+/// 読み込んだ書体を、横書きでも縦書きでも使えるようにする。使えないフォントなら `false`。
+pub(crate) fn add_font(face: Face, font: Vec<u8>, cx: &mut App) -> bool {
     let Ok(typesetter) = Typesetter::new(&font) else {
         return false;
     };
     let added = cx.text_system().add_fonts(vec![Cow::Owned(font)]).is_ok();
     if added {
-        cx.set_global(Mincho(typesetter));
+        let typesetters = cx.default_global::<Typesetters>();
+        *typesetters.of(face) = Some(typesetter);
     }
     added
 }
 
-/// 段落を、1行 `columns` 字で組む。
+impl Typesetters {
+    fn of(&mut self, face: Face) -> &mut Option<Typesetter> {
+        match face {
+            Face::Gothic => &mut self.gothic,
+            Face::Mincho => &mut self.mincho,
+        }
+    }
+}
+
+/// 段落を、1行 `columns` 字で組む。書体をまだ読み込んでいなければ、空の段落になる。
 pub(crate) fn typeset(
     text: &str,
     font_size: f32,
@@ -157,15 +154,7 @@ pub(crate) fn typeset(
     face: Face,
     cx: &mut App,
 ) -> Paragraph {
-    if face == Face::Mincho && cx.has_global::<Mincho>() {
-        let typesetter = &mut cx.global_mut::<Mincho>().0;
-        return typesetter.paragraph(text, font_size, columns);
-    }
-    if !cx.has_global::<Shared>() {
-        let typesetter = font(cx).and_then(|font| Typesetter::new(&font).ok());
-        cx.set_global(Shared(typesetter));
-    }
-    match &mut cx.global_mut::<Shared>().0 {
+    match cx.default_global::<Typesetters>().of(face) {
         Some(typesetter) => typesetter.paragraph(text, font_size, columns),
         None => Paragraph::empty(),
     }

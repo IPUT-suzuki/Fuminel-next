@@ -1,156 +1,51 @@
 //! 本棚：作品の一覧。アプリを開くと最初に出る。
 //!
-//! 作品ごとに目次を1つ持つ。執筆面は、作品を開いたときに画面の枠が作る。
+//! 作品の題名や印は、本棚の文書に持つ。作品の中身は作品ごとの文書にあり、開くときに読む。
+
+mod work;
 
 use std::cmp::Reverse;
 
 use egpui::{
     ActiveTheme, AddTile, Button, ButtonSize, ButtonVariant, Icon, IconButton, IconName,
-    InlineField, ListRow, PanelHeading, PanelNote, PaperFolder, PaperFolderSwatch, PaperFolderTone,
-    PopupMenu, PopupMenuItem, ResumeCard, SearchField, TextInput, TextInputEvent, TooltipSide,
+    InlineField, ListRow, PanelHeading, PanelNote, PaperFolder, PaperFolderSwatch, PopupMenu,
+    PopupMenuItem, ResumeCard, SearchField, TextInput, TextInputEvent, TooltipSide,
     scrollbar::{self, Scrollbar},
 };
+use fuminel_core::{Field, Id, Parent, Replica, Value};
 use fuminel_plugin::{WorkId, fold};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, Focusable, FontWeight,
     MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, Window, div,
     prelude::*, px, relative, rgb,
 };
-use jiff::{ToSpan, Zoned, civil::Date};
+use jiff::{Timestamp, Zoned, civil::Date};
 
 use crate::{
-    activity::{Record, Span},
+    activity::{Record, Span, count_label},
     assets::PENCIL,
+    contents::Contents,
+    document::{Document, Edited, work_name},
+    frame::{is_compact, page_frame, side_panel},
+    host,
     openings::Openings,
     outline::{Outline, Wrote},
     rename::Rename,
     scroll::stop_at_ends,
-    shell::{is_compact, page_frame, side_panel},
+    status::Status,
 };
+use work::{Filter, Sort, Summary, UNTITLED, Work, date_label};
 
-/// 題名を付けていない作品の呼び名。
-const UNTITLED: &str = "無題の作品";
 /// フォルダの間。
 const GAP: f32 = 20.;
 /// 本棚の面の左右の余白。広がった紙がはみ出す分より広くする。
 const SIDE: f32 = 32.;
 /// 本棚の面がこれより狭ければ、「続きから」と書いた字数の札を縦に並べる。
 const BESIDE_WIDTH: f32 = 680.;
-/// 手前の紙に渡す字数。見えるのは初めの数行だけ。
-const OPENING: usize = 120;
-
-struct Work {
-    id: WorkId,
-    title: String,
-    done: bool,
-    trashed: bool,
-    /// 開いた順の番号。大きいほど新しい。
-    opened: usize,
-    outline: Entity<Outline>,
-    /// 目次が変わると捨てて、次に描くときに作り直す。
-    summary: Option<Summary>,
-    _events: [Subscription; 2],
-}
-
-/// 目次から取り出して、本棚に出すもの。
-struct Summary {
-    count: usize,
-    /// 書き出し。
-    opening: SharedString,
-    /// 最後に開いた話の名前と、その終わりの一文。
-    last: (SharedString, SharedString),
-}
-
-impl Summary {
-    fn new(outline: &Outline) -> Self {
-        let count = outline
-            .episodes()
-            .flat_map(|(_, _, text)| text.chars())
-            .filter(|c| !c.is_whitespace())
-            .count();
-        let opening = outline
-            .episodes()
-            .find(|(_, _, text)| !text.trim().is_empty())
-            .map(|(_, _, text)| text.trim_end().chars().take(OPENING).collect::<String>())
-            .unwrap_or_default();
-        let selected = outline.selected();
-        let last = outline
-            .episodes()
-            .find(|(id, ..)| Some(*id) == selected)
-            .or_else(|| outline.episodes().next())
-            .map(|(_, name, text)| (name, last_sentence(text).to_owned().into()))
-            .unwrap_or_default();
-        Self {
-            count,
-            opening: opening.into(),
-            last,
-        }
-    }
-}
-
-/// 終わりの一文。後ろに続く閉じかっこも含める。
-fn last_sentence(text: &str) -> &str {
-    let line = text.trim_end().lines().last().unwrap_or_default().trim();
-    let (mut start, mut ended) = (0, false);
-    for (at, c) in line.char_indices() {
-        if "。！？!?".contains(c) {
-            ended = true;
-        } else if ended && !"」』）)】〕］]".contains(c) {
-            (start, ended) = (at, false);
-        }
-    }
-    &line[start..]
-}
-
-impl Work {
-    fn name(&self) -> SharedString {
-        match self.title.as_str() {
-            "" => UNTITLED.into(),
-            title => title.to_owned().into(),
-        }
-    }
-
-    fn tone(&self) -> PaperFolderTone {
-        PaperFolderTone::ALL[self.id % PaperFolderTone::ALL.len()]
-    }
-}
-
-/// 出す作品の絞り込み。
-#[derive(Clone, Copy, PartialEq)]
-enum Filter {
-    All,
-    Writing,
-    Done,
-}
-
-impl Filter {
-    fn takes(self, work: &Work) -> bool {
-        match self {
-            Filter::All => true,
-            Filter::Writing => !work.done,
-            Filter::Done => work.done,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Sort {
-    Edited,
-    Title,
-    Count,
-}
-
-impl Sort {
-    const ALL: [Self; 3] = [Self::Edited, Self::Title, Self::Count];
-
-    fn label(self) -> &'static str {
-        match self {
-            Sort::Edited => "更新日時",
-            Sort::Title => "題名",
-            Sort::Count => "文字数",
-        }
-    }
-}
+/// 作品ごとの、本棚に出すものを残す名前。
+const SUMMARY: &str = "summary/";
+/// 更新した時刻を、これより細かくは残さない。
+const EDITED_STEP: u64 = 60_000;
 
 /// 開いているメニュー。開く場所は、窓の左上から測る。
 #[derive(Clone, Copy)]
@@ -167,11 +62,11 @@ pub(crate) struct OpenWork {
 }
 
 pub(crate) struct Library {
+    /// 本棚の文書。読み終わるまでは `None`。
+    document: Option<Entity<Document>>,
+    /// 本棚か作品を読めなかった理由。
+    trouble: Option<SharedString>,
     works: Vec<Work>,
-    next: WorkId,
-    opened: usize,
-    /// 作品の題名や並びに、保存していない変更が無い。中身の方は目次が持つ。
-    saved: bool,
     /// 書いた字数。作品を消しても残す。
     record: Record,
     span: Span,
@@ -188,6 +83,7 @@ pub(crate) struct Library {
     /// 本棚の面の幅。描く前に、画面の枠が入れる。
     pub width: f32,
     _search: Subscription,
+    _document: Option<Subscription>,
 }
 
 impl EventEmitter<OpenWork> for Library {}
@@ -214,11 +110,22 @@ impl Library {
             }
             _ => {}
         });
+        cx.spawn(async move |library, cx| {
+            let read = cx.update(|cx| {
+                (
+                    host::get(cx).read(SUMMARY),
+                    Document::load("library".into(), cx),
+                )
+            });
+            let summaries = read.0.await.unwrap_or_default();
+            let document = read.1.await;
+            library.update(cx, |library, cx| library.start(document, summaries, cx))
+        })
+        .detach();
         Self {
+            document: None,
+            trouble: None,
             works: Vec::new(),
-            next: 0,
-            opened: 0,
-            saved: true,
             record: Record::default(),
             span: Span::Year,
             filter: Filter::All,
@@ -231,6 +138,7 @@ impl Library {
             openings: None,
             width: 0.,
             _search: events,
+            _document: None,
         }
     }
 
@@ -251,76 +159,207 @@ impl Library {
         self.work(id).map(Work::name).unwrap_or_default()
     }
 
+    /// 読み込んである作品の目次。
     pub fn outline(&self, id: WorkId) -> Option<Entity<Outline>> {
-        self.work(id).map(|work| work.outline.clone())
+        self.work(id)?.outline.clone()
     }
 
-    /// 本棚にも、どの作品の中身にも、保存していない変更が無い。
-    pub fn saved(&self, cx: &App) -> bool {
-        self.saved && self.works.iter().all(|work| work.outline.read(cx).saved())
+    /// 本棚の文書を読み終わった。
+    fn start(
+        &mut self,
+        document: Result<Entity<Document>, String>,
+        summaries: Vec<(String, Vec<u8>)>,
+        cx: &mut Context<Self>,
+    ) {
+        match document {
+            Ok(document) => {
+                self._document = Some(cx.observe(&document, |library, _, cx| {
+                    library.follow(cx);
+                    cx.notify();
+                }));
+                self.document = Some(document);
+                self.follow(cx);
+                for (name, bytes) in summaries {
+                    let id = name.strip_prefix(SUMMARY);
+                    let id = id.and_then(|id| Id::from_str_radix(id, 16).ok());
+                    if let (Some(work), Some(summary)) =
+                        (id.and_then(|id| self.work_mut(id)), Summary::read(&bytes))
+                    {
+                        work.summary = summary;
+                    }
+                }
+            }
+            Err(error) => {
+                self.trouble = Some(format!("本棚を開けませんでした。{error}").into());
+            }
+        }
+        cx.notify();
     }
 
-    /// 「最近の作品」のいちばん上に出す。
-    pub fn note_opened(&mut self, id: WorkId, cx: &mut Context<Self>) {
-        self.opened += 1;
-        let opened = self.opened;
-        if let Some(work) = self.work_mut(id) {
-            work.opened = opened;
+    /// 文書に合わせて、作品の並びを作り直す。
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let state = document.read(cx).state();
+        let mut before = std::mem::take(&mut self.works);
+        let ids = state.children().remove(&Parent::Root).unwrap_or_default();
+        for id in ids {
+            let title = state.text(id, Field::Title).cloned();
+            let title = title.map(SharedString::from).unwrap_or_default();
+            let at = before.iter().position(|work| work.id == id);
+            let old = at.map(|at| before.swap_remove(at));
+            let (summary, outline, events) = old
+                .map(|work| (work.summary, work.outline, work._events))
+                .unwrap_or_default();
+            self.works.push(Work {
+                id,
+                title,
+                done: state.flag(id, Field::Done),
+                trashed: state.text(id, Field::Trashed).is_some(),
+                opened: state.number(id, Field::Opened).unwrap_or_default(),
+                edited: state.number(id, Field::Edited).unwrap_or_default(),
+                summary,
+                outline,
+                _events: events,
+            });
+        }
+        self.record = Record::new(state.wrote());
+    }
+
+    /// 本棚と、開いた作品を、端末に残し終えているか。
+    pub fn status(&self, cx: &App) -> Status {
+        // 本棚を開けなければ、何も残せない。
+        if self.trouble.is_some() && self.document.is_none() {
+            return Status::Failed;
+        }
+        let works = self.works.iter().filter_map(|work| work.outline.as_ref());
+        let documents = works.map(|outline| outline.read(cx).document());
+        documents
+            .chain(&self.document)
+            .map(|document| document.read(cx).status())
+            .max()
+            .unwrap_or(Status::Saved)
+    }
+
+    fn set(&mut self, id: Id, field: Field, value: Option<Value>, cx: &mut Context<Self>) {
+        if let Some(document) = self.document.clone() {
+            document.update(cx, |document, cx| document.set(id, field, value, cx));
+            self.follow(cx);
             cx.notify();
         }
     }
 
-    fn watch(id: WorkId, outline: &Entity<Outline>, cx: &mut Context<Self>) -> [Subscription; 2] {
-        let changed = cx.observe(outline, move |library, _, cx| {
-            if let Some(work) = library.work_mut(id) {
-                work.summary = None;
-                cx.notify();
+    /// 「最近の作品」のいちばん上に出す。
+    pub fn note_opened(&mut self, id: WorkId, cx: &mut Context<Self>) {
+        self.set(id, Field::Opened, Some(Value::Number(now())), cx);
+    }
+
+    /// 作品の中身を本棚につなぐ。
+    fn connect(
+        &mut self,
+        id: WorkId,
+        document: Entity<Document>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let summarize = |replica: &Replica, here| Summary::new(&Contents::new(replica), here);
+        document.update(cx, |document, _| {
+            document.set_beside(move |document| {
+                let summary = summarize(document.replica(), document.here());
+                (format!("{SUMMARY}{id:016x}"), summary.write())
+            });
+        });
+        let edited = cx.subscribe(&document, move |library, _, _: &Edited, cx| {
+            let (now, at) = (now(), library.work(id).map_or(0, |work| work.edited));
+            if now >= at + EDITED_STEP || now < at {
+                library.set(id, Field::Edited, Some(Value::Number(now)), cx);
             }
         });
-        let wrote = cx.subscribe(outline, |library, _, wrote: &Wrote, cx| {
-            library.record.add(&Zoned::now(), wrote.0);
-            cx.notify();
+        // 残し終えたかどうかを、下のバーに出す。
+        let saved = cx.observe(&document, |_, _, cx| cx.notify());
+        let outline = cx.new(|cx| Outline::new(document, window, cx));
+        let wrote = cx.subscribe(&outline, |library, _, wrote: &Wrote, cx| {
+            library.count(wrote.0, cx);
         });
-        [changed, wrote]
+        if let Some(work) = self.work_mut(id) {
+            work.outline = Some(outline);
+            work._events = vec![edited, saved, wrote];
+        }
+    }
+
+    /// 書いた字数を、この端末のこの1時間に足す。
+    fn count(&mut self, count: usize, cx: &mut Context<Self>) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let document = document.read(cx);
+        let (me, hour) = (document.replica().me(), Record::hour_of(&Zoned::now()));
+        let before = document.state().number(me, Field::Wrote(hour)).unwrap_or(0);
+        let count = Value::Number(before + count as u64);
+        self.set(me, Field::Wrote(hour), Some(count), cx);
+    }
+
+    /// 本棚に出す前に、開いている作品の中身から作り直す。
+    fn summarize(&mut self, cx: &App) {
+        for work in &mut self.works {
+            if let Some(outline) = &work.outline {
+                let outline = outline.read(cx);
+                work.summary = Summary::new(outline.contents(), outline.selected());
+            }
+        }
     }
 
     /// 作品を足して開く。
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self.next;
-        self.next += 1;
-        let outline = cx.new(|cx| Outline::new(window, cx));
-        let events = Self::watch(id, &outline, cx);
-        self.works.push(Work {
-            id,
-            title: String::new(),
-            done: false,
-            trashed: false,
-            opened: 0,
-            outline,
-            summary: None,
-            _events: events,
+        let Some(shelf) = self.document.clone() else {
+            return;
+        };
+        let id = shelf.update(cx, |shelf, cx| {
+            let id = shelf.add(Parent::Root, cx);
+            shelf.set(id, Field::Edited, Some(Value::Number(now())), cx);
+            id
         });
-        self.saved = false;
+        self.follow(cx);
+        let document = Document::new(work_name(id), cx);
+        document.update(cx, |document, cx| {
+            let chapter = document.add(Parent::Root, cx);
+            document.add(Parent::Node(chapter), cx);
+        });
+        self.connect(id, document, window, cx);
         self.openings = None;
         cx.emit(OpenWork { id, write: true });
         cx.notify();
     }
 
-    fn open(&mut self, id: WorkId, write: bool, cx: &mut Context<Self>) {
-        cx.emit(OpenWork { id, write });
-    }
-
-    /// 作品を書き換えて、保存していないことにする。
-    fn change(&mut self, id: WorkId, change: impl FnOnce(&mut Work), cx: &mut Context<Self>) {
-        if let Some(work) = self.work_mut(id) {
-            change(work);
-            self.saved = false;
-            cx.notify();
+    /// 作品を開く。まだ読み込んでいなければ、読んでから開く。
+    fn open(&mut self, id: WorkId, write: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.outline(id).is_some() {
+            return cx.emit(OpenWork { id, write });
         }
+        let loading = Document::load(work_name(id), cx);
+        cx.spawn_in(window, async move |library, cx| {
+            let document = loading.await;
+            library.update_in(cx, |library, window, cx| match document {
+                // 待っている間に、もう一度押して読み終わっていることがある。
+                Ok(_) if library.outline(id).is_some() => {}
+                Ok(document) => {
+                    library.trouble = None;
+                    library.connect(id, document, window, cx);
+                    cx.emit(OpenWork { id, write });
+                }
+                Err(error) => {
+                    let name = library.name(id);
+                    library.trouble = Some(format!("「{name}」を開けませんでした。{error}").into());
+                    cx.notify();
+                }
+            })
+        })
+        .detach();
     }
 
     fn start_rename(&mut self, id: WorkId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(title) = self.work(id).map(|work| work.title.clone()) else {
+        let Some(title) = self.work(id).map(|work| work.title.to_string()) else {
             return;
         };
         let end = Self::end_rename;
@@ -334,8 +373,9 @@ impl Library {
             return;
         };
         let title = rename.title(cx);
-        if keep && self.work(rename.target).is_some_and(|w| w.title != title) {
-            self.change(rename.target, |work| work.title = title, cx);
+        if keep {
+            let title = (!title.is_empty()).then(|| Value::Text(title.into()));
+            self.set(rename.target, Field::Title, title, cx);
         }
         if back {
             rename.give_back(window, cx);
@@ -355,13 +395,9 @@ impl Library {
             })
             .collect();
         match self.sort {
-            Sort::Edited => {
-                works.sort_by_key(|work| Reverse(work.outline.read(cx).edited().timestamp()))
-            }
+            Sort::Edited => works.sort_by_key(|work| Reverse(work.edited)),
             Sort::Title => works.sort_by_key(|work| fold(&work.name())),
-            Sort::Count => {
-                works.sort_by_key(|work| Reverse(work.summary.as_ref().map_or(0, |s| s.count)))
-            }
+            Sort::Count => works.sort_by_key(|work| Reverse(work.summary.count)),
         }
         works
     }
@@ -424,7 +460,8 @@ impl Library {
                         .icon(icon)
                         .on_select(move |_, cx| {
                             finish.update(cx, |library, cx| {
-                                library.change(id, |work| work.done = !done, cx)
+                                let done = (!done).then_some(Value::Flag(true));
+                                library.set(id, Field::Done, done, cx)
                             })
                         }),
                 )
@@ -434,7 +471,8 @@ impl Library {
                         .icon(Icon::new(IconName::Trash2))
                         .on_select(move |_, cx| {
                             trash.update(cx, |library, cx| {
-                                library.change(id, |work| work.trashed = true, cx)
+                                let trashed = Some(Value::Text(library.name(id).into()));
+                                library.set(id, Field::Trashed, trashed, cx)
                             })
                         }),
                 ),
@@ -465,16 +503,14 @@ impl Library {
     fn folder(&self, work: &Work, width: f32, now: &Zoned, cx: &mut Context<Self>) -> AnyElement {
         let id = work.id;
         let small = width < 200.;
-        let (count, opening) = work
-            .summary
-            .as_ref()
-            .map(|summary| (summary.count, summary.opening.clone()))
-            .unwrap_or_default();
-        let date = date_label(work.outline.read(cx).edited(), now);
+        let (count, opening) = (work.summary.count, work.summary.opening.clone());
+        let date = date_label(&work.edited(), now);
         let folder = PaperFolder::new(("work", id), work.tone())
             .width(px(width))
             .text(opening)
-            .on_click(cx.listener(move |library, _, _, cx| library.open(id, false, cx)))
+            .on_click(
+                cx.listener(move |library, _, window, cx| library.open(id, false, window, cx)),
+            )
             .on_menu(cx.listener(move |library, event: &MouseDownEvent, _, cx| {
                 library.open_menu(Menu::Work(id, event.position), cx)
             }))
@@ -508,8 +544,8 @@ impl Library {
     fn row(&self, work: &Work, now: &Zoned, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let id = work.id;
         let theme = cx.theme().clone();
-        let count = work.summary.as_ref().map_or(0, |summary| summary.count);
-        let date = date_label(work.outline.read(cx).edited(), now);
+        let count = work.summary.count;
+        let date = date_label(&work.edited(), now);
         let column = |width: f32, text: SharedString| {
             div()
                 .flex_none()
@@ -522,7 +558,9 @@ impl Library {
         let row = ListRow::new(("work", id))
             .text_color(theme.text_primary)
             .gap(px(10.))
-            .on_click(cx.listener(move |library, _, _, cx| library.open(id, false, cx)))
+            .on_click(
+                cx.listener(move |library, _, window, cx| library.open(id, false, window, cx)),
+            )
             .on_menu(cx.listener(move |library, event: &MouseDownEvent, _, cx| {
                 library.open_menu(Menu::Work(id, event.position), cx)
             }))
@@ -643,16 +681,13 @@ impl Library {
         if self.filter != Filter::All {
             return None;
         }
-        let work = self
-            .listed()
-            .max_by_key(|work| work.outline.read(cx).edited().timestamp())?;
-        let (episode, sentence) = work.summary.as_ref()?.last.clone();
+        let work = self.listed().max_by_key(|work| work.edited)?;
+        let (episode, sentence) = work.summary.last.clone();
         let id = work.id;
         let caption = format!("続きから　{}　{episode}", work.name());
-        Some(
-            ResumeCard::new("resume", caption, sentence)
-                .on_click(cx.listener(move |library, _, _, cx| library.open(id, true, cx))),
-        )
+        Some(ResumeCard::new("resume", caption, sentence).on_click(
+            cx.listener(move |library, _, window, cx| library.open(id, true, window, cx)),
+        ))
     }
 
     /// 作品の先頭に置く、作品を作る所。並べ替えても絞り込んでも、ここから動かない。
@@ -697,40 +732,9 @@ impl Library {
     }
 }
 
-fn count_label(count: usize) -> SharedString {
-    format!("{}字", grouped(count)).into()
-}
-
-/// 3桁ごとに区切った数。
-pub(crate) fn grouped(count: usize) -> String {
-    let digits = count.to_string();
-    let mut label = String::new();
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            label.push(',');
-        }
-        label.push(digit);
-    }
-    label
-}
-
-/// 「今日 9:05」「昨日 23:40」「12/18」「2025/12/31」。
-fn date_label(at: &Zoned, now: &Zoned) -> SharedString {
-    let time = format!("{}:{:02}", at.hour(), at.minute());
-    let (day, today) = (at.date(), now.date());
-    let label = if day == today {
-        format!("今日 {time}")
-    } else if today
-        .checked_sub(1.day())
-        .is_ok_and(|yesterday| day == yesterday)
-    {
-        format!("昨日 {time}")
-    } else if day.year() == today.year() {
-        format!("{}/{}", day.month(), day.day())
-    } else {
-        format!("{}/{}/{}", day.year(), day.month(), day.day())
-    };
-    label.into()
+/// いまの時刻（1970年からのミリ秒）。
+fn now() -> u64 {
+    Timestamp::now().as_millisecond().max(0) as u64
 }
 
 /// 本棚のときに帯の隣に出す面：作品を作る、絞り込み、最近の作品。
@@ -769,7 +773,9 @@ pub(crate) fn side(library: &Entity<Library>, cx: &mut App) -> impl IntoElement 
         let recent = recent.into_iter().map(|work| {
             let id = work.id;
             ListRow::new(("recent", id))
-                .on_click(cx.listener(move |library, _, _, cx| library.open(id, false, cx)))
+                .on_click(
+                    cx.listener(move |library, _, window, cx| library.open(id, false, window, cx)),
+                )
                 .child(PaperFolderSwatch::new(work.tone()))
                 .child(div().flex_1().min_w_0().truncate().child(work.name()))
         });
@@ -812,9 +818,8 @@ pub(crate) fn trash(library: &Entity<Library>, cx: &App) -> impl IntoElement + u
                 .trailing(
                     IconButton::new(("restore", id), Icon::new(IconName::Undo2), "戻す").on_click(
                         move |_, _, cx| {
-                            library.update(cx, |library, cx| {
-                                library.change(id, |work| work.trashed = false, cx)
-                            })
+                            library
+                                .update(cx, |library, cx| library.set(id, Field::Trashed, None, cx))
                         },
                     ),
                 )
@@ -835,17 +840,16 @@ pub(crate) fn trash(library: &Entity<Library>, cx: &App) -> impl IntoElement + u
 
 impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        for work in &mut self.works {
-            if work.summary.is_none() {
-                work.summary = Some(Summary::new(work.outline.read(cx)));
-            }
-        }
+        self.summarize(cx);
         let theme = cx.theme().clone();
         let compact = is_compact(window);
         let now = Zoned::now();
         let shown = self.shown(cx);
         let count = shown.len();
-        let none = self.listed().next().is_none();
+        // 読み終わるまでは、空の本棚と見分けられない。
+        let ready = self.document.is_some();
+        let none = ready && self.listed().next().is_none();
+        let trouble = self.trouble.clone().map(PanelNote::new);
         let works = if self.list {
             let rows: Vec<_> = shown
                 .into_iter()
@@ -856,7 +860,7 @@ impl Render for Library {
                 .flex()
                 .flex_col()
                 .gap(px(2.))
-                .when(!none, |list| list.child(add))
+                .when(ready && !none, |list| list.child(add))
                 .children(rows)
         } else {
             // 右端を札とそろえる。縁と、広い窓で面の右に空ける分も引く。
@@ -872,7 +876,7 @@ impl Render for Library {
             let gap = ((room - width * columns) / (columns - 1.)).max(gap);
             // 折り返しに任せると、端数の丸めで1つ少なく並ぶことがある。
             let mut cells = Vec::new();
-            if !none {
+            if ready && !none {
                 let radius = 24. * width / f32::from(PaperFolder::WIDTH);
                 let add = div()
                     .flex_none()
@@ -899,7 +903,8 @@ impl Render for Library {
                 .gap(px(if compact { 20. } else { 30. }))
                 .children(rows)
         };
-        let nothing = (count == 0 && !none).then(|| PanelNote::new("当たる作品はありません。"));
+        let nothing =
+            (ready && count == 0 && !none).then(|| PanelNote::new("当たる作品はありません。"));
         let long = Scrollbar::shown(&self.scroll, true);
         let (side, top) = if compact { (14., 12.) } else { (SIDE, 18.) };
         page_frame(compact, &theme)
@@ -917,15 +922,11 @@ impl Render for Library {
                     .gap(px(18.))
                     .child(self.heading(count, cx))
                     .children(self.top_cards(now.date(), compact, cx))
-                    .when(!none, |shelf| shelf.child(self.tools(compact, cx)))
+                    .when(ready && !none, |shelf| shelf.child(self.tools(compact, cx)))
                     .child(works.flex_none())
                     .children(nothing)
                     .when(none, |shelf| shelf.child(self.empty(cx)))
-                    .when(!none, |shelf| {
-                        shelf.child(PanelNote::new(
-                            "まだ保存されません。再読み込みすると消えます。",
-                        ))
-                    }),
+                    .children(trouble),
             )
             .when(long, |shelf| {
                 shelf.child(Scrollbar::new("shelf-bar".into(), &self.scroll, true).min_thumb(32.))
@@ -940,23 +941,5 @@ impl Render for Library {
             ))
             .child(stop_at_ends(&self.scroll))
             .children(self.menu(cx))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_last_sentence_keeps_its_closing_bracket() {
-        assert_eq!(last_sentence("海だ。「早いね。」\n\n"), "「早いね。」");
-        assert_eq!(last_sentence("海だ。坂の下に光って"), "坂の下に光って");
-        assert_eq!(last_sentence(""), "");
-    }
-
-    #[test]
-    fn counts_are_grouped_by_thousands() {
-        assert_eq!(count_label(0), "0字");
-        assert_eq!(count_label(104820), "104,820字");
     }
 }

@@ -3,9 +3,13 @@
 //! プラグインは公式だけで、アプリに同梱し、端末ごとにオン・オフする。
 //! プラグインはこの crate だけに依存し、ほかのプラグインには依存しない。
 
-use std::ops::Range;
+mod items;
+
+use std::{ops::Range, rc::Rc};
 
 use egpui::IconName;
+pub use items::{Item, ItemText, Items};
+
 use gpui::{AnyElement, AnyView, App, Global, Pixels, SharedString, Window, actions};
 
 /// プラグインを使うのに要る料金プラン。
@@ -61,20 +65,20 @@ pub struct Manifest {
 }
 
 /// 作品の番号。
-pub type WorkId = usize;
+pub type WorkId = u64;
 
 pub trait Plugin {
     fn manifest(&self) -> &'static Manifest;
 
-    /// 作品 `work` の執筆画面に差し込むものを作る。作品を初めて開いたときと、オンになったとき、
+    /// 作品の執筆画面に差し込むものを作る。作品を初めて開いたときと、オンになったとき、
     /// 許されることが変わったときに、作品ごとに呼ばれる。
     /// `access` が [`Access::Off`] のときは呼ばれない。
     ///
-    /// オフになると、返したものは捨てられる。利用者が書いた中身はプラグインの側に残す。
-    /// 中身は基本は作品ごとに分け、全部の作品で使うものだけ、`work` によらず同じにする。
+    /// オフになると、返したものは捨てられる。利用者が書いた中身は `items` に残し、オンに戻すとまた使える。
+    /// `items` は作品ごとに分かれている。
     fn activate(
         &self,
-        work: WorkId,
+        items: Rc<dyn Items>,
         access: Access,
         window: &mut Window,
         cx: &mut App,

@@ -1,11 +1,12 @@
-//! 目次：章と話の一覧と、名前の検索。話の本文もここに持つ。
-//!
-//! 中身はまだ保存しない。原稿の保存を作るときに、原稿の側へ移す。
+//! 目次：章と話の一覧と、名前の検索。中身は作品の文書に持つ。
+
+use std::collections::BTreeSet;
 
 use egpui::{
     ActiveTheme, Icon, IconButton, IconButtonSize, IconName, InlineField, ListRow, PanelHeading,
     PanelNote, PopupMenu, PopupMenuItem, SearchField, TextInput, TextInputEvent,
 };
+use fuminel_core::{Field, Id, Mirror, Parent, Value};
 use fuminel_plugin::fold;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, Focusable, FontWeight,
@@ -13,52 +14,15 @@ use gpui::{
     Subscription, TouchPhase, Window, canvas, div, prelude::*, px,
 };
 
-use jiff::Zoned;
-
 use crate::{
-    activity::added, assets::PENCIL, rename::Rename, scroll::stop_at_ends, shell::is_compact,
+    activity::added,
+    assets::PENCIL,
+    contents::{Chapter, Contents, Entry, Episode, chapter_name, episode_name},
+    document::Document,
+    frame::is_compact,
+    rename::Rename,
+    scroll::stop_at_ends,
 };
-
-/// 章と話で重ならない番号。
-pub(crate) type Id = usize;
-
-/// 章と話に共通のもの。
-struct Entry {
-    id: Id,
-    title: String,
-    /// 本文を書き換えられない。章に掛けると、中の話すべてに効く。
-    locked: bool,
-    /// 通読のときに出さない。通読は、まだ無い。
-    hidden: bool,
-    pinned: bool,
-    /// 消してゴミ箱にある。消したときに一覧に出ていた名前を持つ。
-    trashed: Option<SharedString>,
-}
-
-impl Entry {
-    fn new(id: Id) -> Self {
-        Self {
-            id,
-            title: String::new(),
-            locked: false,
-            hidden: false,
-            pinned: false,
-            trashed: None,
-        }
-    }
-
-    fn listed(&self) -> bool {
-        self.trashed.is_none()
-    }
-
-    fn mark(&mut self, mark: Mark) -> &mut bool {
-        match mark {
-            Mark::Pinned => &mut self.pinned,
-            Mark::Locked => &mut self.locked,
-            Mark::Hidden => &mut self.hidden,
-        }
-    }
-}
 
 /// 章と話に付ける印。
 #[derive(Clone, Copy)]
@@ -68,59 +32,21 @@ enum Mark {
     Hidden,
 }
 
-struct Chapter {
-    entry: Entry,
-    folded: bool,
-    /// 「ピン留め済み」に出した方を畳んでいる。
-    pin_folded: bool,
-    episodes: Vec<Episode>,
-}
-
-impl Chapter {
-    fn new(id: Id, episodes: Vec<Episode>) -> Self {
-        Self {
-            entry: Entry::new(id),
-            folded: false,
-            pin_folded: true,
-            episodes,
+impl Mark {
+    fn of(self, entry: &Entry) -> bool {
+        match self {
+            Mark::Pinned => entry.pinned,
+            Mark::Locked => entry.locked,
+            Mark::Hidden => entry.hidden,
         }
     }
 
-    /// ゴミ箱に入れていない話。
-    fn listed(&self) -> impl Iterator<Item = &Episode> {
-        self.episodes.iter().filter(|e| e.entry.listed())
-    }
-}
-
-struct Episode {
-    entry: Entry,
-    text: SharedString,
-}
-
-impl Episode {
-    fn new(id: Id) -> Self {
-        Self {
-            entry: Entry::new(id),
-            text: SharedString::default(),
+    fn field(self) -> Field {
+        match self {
+            Mark::Pinned => Field::Pinned,
+            Mark::Locked => Field::Locked,
+            Mark::Hidden => Field::Hidden,
         }
-    }
-}
-
-/// 名前を付けていなければ、並び順の番号で呼ぶ。
-fn chapter_name(index: usize, chapter: &Chapter) -> SharedString {
-    name(&chapter.entry.title, index, "章")
-}
-
-/// 話の番号は、章をまたいで続ける。
-fn episode_name(index: usize, episode: &Episode) -> SharedString {
-    name(&episode.entry.title, index, "話")
-}
-
-fn name(title: &str, index: usize, unit: &str) -> SharedString {
-    if title.is_empty() {
-        format!("第{}{unit}", index + 1).into()
-    } else {
-        title.to_owned().into()
     }
 }
 
@@ -165,18 +91,17 @@ pub(crate) struct Grabbed {
 pub(crate) struct Wrote(pub usize);
 
 pub(crate) struct Outline {
-    chapters: Vec<Chapter>,
+    document: Entity<Document>,
+    contents: Contents,
+    /// `contents` を作ったときの、文書の版。
+    revision: u64,
+    /// 畳んでいる章と、「ピン留め済み」で開いている章。
+    folded: BTreeSet<Id>,
+    pins_open: BTreeSet<Id>,
     /// 執筆面にタブが無いときは `None`。
     selected: Option<Id>,
     /// 最後に押した章。新しい話はここに足す。話を選ぶか書き始めると外れる。
     chapter: Option<Id>,
-    next: Id,
-    /// 章と話に、保存していない変更が無い。保存する仕組みを作ったら、保存できたときに `true` に戻す。
-    saved: bool,
-    /// 最後に変えた日時。
-    edited: Zoned,
-    /// 書いた字数をまだ数えていない話と、その変える前の本文。
-    uncounted: Option<(Id, SharedString)>,
     search: Entity<TextInput>,
     /// 行の下に出す、名前を変える欄。
     rename: Option<Rename<(Id, Place)>>,
@@ -184,7 +109,7 @@ pub(crate) struct Outline {
     scroll: ScrollHandle,
     /// 次に描くとき、足した章か話の行が見える所まで送る。
     reveal: Option<Id>,
-    _search: Subscription,
+    _events: [Subscription; 2],
 }
 
 impl EventEmitter<Selected> for Outline {}
@@ -193,7 +118,7 @@ impl EventEmitter<Sent> for Outline {}
 impl EventEmitter<Wrote> for Outline {}
 
 impl Outline {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(document: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("検索")
@@ -207,21 +132,54 @@ impl Outline {
             }
             _ => {}
         });
+        let changed = cx.observe(&document, |outline, _, cx| outline.follow(cx));
+        let contents = Contents::new(document.read(cx).replica());
+        let selected = document.read(cx).here().filter(|id| contents.has(*id));
+        let selected = selected.or_else(|| contents.episodes().next().map(|(id, ..)| id));
         Self {
-            chapters: vec![Chapter::new(0, vec![Episode::new(1)])],
-            selected: Some(1),
+            revision: document.read(cx).replica().revision(),
+            document,
+            contents,
+            folded: BTreeSet::new(),
+            pins_open: BTreeSet::new(),
+            selected,
             chapter: None,
-            next: 2,
-            saved: true,
-            edited: Zoned::now(),
-            uncounted: None,
             search,
             rename: None,
             menu: None,
             scroll: ScrollHandle::new(),
             reveal: None,
-            _search: events,
+            _events: [events, changed],
         }
+    }
+
+    /// 文書が変わったら、一覧も合わせる。
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let replica = self.document.read(cx).replica();
+        if self.revision != replica.revision() {
+            self.revision = replica.revision();
+            self.contents.update(replica);
+            cx.notify();
+        }
+    }
+
+    pub fn document(&self) -> &Entity<Document> {
+        &self.document
+    }
+
+    pub fn contents(&self) -> &Contents {
+        &self.contents
+    }
+
+    /// 文書を変えて、一覧をすぐに合わせる。
+    fn change<R>(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Document, &mut Context<Document>) -> R,
+    ) -> R {
+        let result = self.document.update(cx, change);
+        self.follow(cx);
+        result
     }
 
     /// 一覧で選んでいる話。いま書いている面に開いている話と同じ。
@@ -233,29 +191,19 @@ impl Outline {
     pub fn show(&mut self, id: Option<Id>, cx: &mut Context<Self>) {
         self.selected = id;
         self.chapter = None;
+        self.document
+            .update(cx, |document, cx| document.set_here(id, cx));
         cx.notify();
     }
 
     /// ゴミ箱に入れていない章。
     fn listed(&self) -> impl Iterator<Item = &Chapter> {
-        self.chapters.iter().filter(|c| c.entry.listed())
+        self.contents.listed()
     }
 
     /// 一覧に出す名前。
     pub fn name(&self, id: Id) -> SharedString {
-        let chapter = self
-            .listed()
-            .enumerate()
-            .find(|(_, chapter)| chapter.entry.id == id)
-            .map(|(index, chapter)| chapter_name(index, chapter));
-        let episode = || {
-            self.listed()
-                .flat_map(Chapter::listed)
-                .enumerate()
-                .find(|(_, episode)| episode.entry.id == id)
-                .map(|(index, episode)| episode_name(index, episode))
-        };
-        chapter.or_else(episode).unwrap_or_default()
+        self.contents.name(id)
     }
 
     /// 章の id と、一覧に出す名前。
@@ -268,87 +216,35 @@ impl Outline {
 
     /// 話が、ゴミ箱に入らずに一覧にある。
     pub fn has(&self, id: Id) -> bool {
-        self.listed()
-            .flat_map(Chapter::listed)
-            .any(|episode| episode.entry.id == id)
+        self.contents.has(id)
     }
 
     /// 話の本文を書き換えられない。
     pub fn locked(&self, id: Id) -> bool {
-        self.chapters.iter().any(|chapter| {
-            let mut episodes = chapter.episodes.iter();
-            episodes.any(|e| e.entry.id == id && (e.entry.locked || chapter.entry.locked))
-        })
-    }
-
-    pub fn text(&self, id: Id) -> SharedString {
-        self.chapters
-            .iter()
-            .flat_map(|chapter| &chapter.episodes)
-            .find(|episode| episode.entry.id == id)
-            .map(|episode| episode.text.clone())
-            .unwrap_or_default()
-    }
-
-    /// 保存していない変更が無い。
-    pub fn saved(&self) -> bool {
-        self.saved
-    }
-
-    /// 最後に変えた日時。
-    pub fn edited(&self) -> &Zoned {
-        &self.edited
-    }
-
-    fn change(&mut self) {
-        self.saved = false;
-        self.edited = Zoned::now();
+        self.contents.locked(id)
     }
 
     /// ゴミ箱に入れていない話の、名前と本文。
     pub fn episodes(&self) -> impl Iterator<Item = (Id, SharedString, &SharedString)> {
-        self.listed()
-            .flat_map(Chapter::listed)
-            .enumerate()
-            .map(|(index, episode)| {
-                (
-                    episode.entry.id,
-                    episode_name(index, episode),
-                    &episode.text,
-                )
-            })
+        self.contents.episodes()
     }
 
-    pub fn write(&mut self, id: Id, text: SharedString, cx: &mut Context<Self>) {
-        let episode = self
-            .chapters
-            .iter_mut()
-            .flat_map(|chapter| &mut chapter.episodes)
-            .find(|episode| episode.entry.id == id);
-        if let Some(episode) = episode {
-            let before = std::mem::replace(&mut episode.text, text);
-            if self.uncounted.as_ref().is_none_or(|(of, _)| *of != id) {
-                self.count(cx);
-                self.uncounted = Some((id, before));
-            }
-            self.change();
-            cx.notify();
-        }
-    }
-
-    /// 書いた字数を数える。変換の途中の読みを数えないように、変換が終わってから呼ぶ。
-    pub fn count(&mut self, cx: &mut Context<Self>) {
-        if let Some((id, before)) = self.uncounted.take() {
-            let count = added(&before, &self.text(id));
+    /// 本文の欄で書いた文を写す。`typed` なら、足した字数を数える。
+    pub fn write(
+        &mut self,
+        id: Id,
+        mirror: &mut Mirror,
+        text: &str,
+        typed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.contents.text(id);
+        if self.change(cx, |document, cx| document.write(mirror, text, cx)) && typed {
+            let count = added(&before, text);
             if count > 0 {
                 cx.emit(Wrote(count));
             }
         }
-    }
-
-    fn new_id(&mut self) -> Id {
-        self.next += 1;
-        self.next - 1
     }
 
     /// 足したものが検索で隠れないようにする。
@@ -357,27 +253,22 @@ impl Outline {
     }
 
     pub fn add_chapter(&mut self, cx: &mut Context<Self>) -> Id {
-        let id = self.new_id();
-        self.chapters.push(Chapter::new(id, Vec::new()));
+        let id = self.change(cx, |document, cx| document.add(Parent::Root, cx));
         self.chapter = Some(id);
         self.reveal = Some(id);
-        self.change();
         self.clear_search(cx);
         cx.notify();
         id
     }
 
     /// 章の終わりに話を足す。執筆面に開くのは、呼んだ側で行う。
-    pub fn add_episode(&mut self, chapter: Id, cx: &mut Context<Self>) -> Option<Id> {
-        let id = self.new_id();
-        let chapter = self.chapters.iter_mut().find(|c| c.entry.id == chapter)?;
-        chapter.folded = false;
-        chapter.episodes.push(Episode::new(id));
+    pub fn add_episode(&mut self, chapter: Id, cx: &mut Context<Self>) -> Id {
+        let id = self.change(cx, |document, cx| document.add(Parent::Node(chapter), cx));
+        self.folded.remove(&chapter);
         self.reveal = Some(id);
-        self.change();
         self.clear_search(cx);
         cx.notify();
-        Some(id)
+        id
     }
 
     fn select(&mut self, id: Id, write: bool, cx: &mut Context<Self>) {
@@ -390,69 +281,53 @@ impl Outline {
     fn toggle_folded(&mut self, id: Id, place: Place, cx: &mut Context<Self>) {
         // 検索している間は、畳んだ章も開いて見せるので、見えない所で開け閉めを変えない。
         let searching = !self.search.read(cx).value().trim().is_empty();
-        if let Some(chapter) = self.chapters.iter_mut().find(|c| c.entry.id == id) {
-            let folded = match place {
-                Place::Pinned => &mut chapter.pin_folded,
-                Place::Contents => &mut chapter.folded,
+        if !searching {
+            let marked = match place {
+                Place::Pinned => &mut self.pins_open,
+                Place::Contents => &mut self.folded,
             };
-            *folded ^= !searching;
-            self.chapter = Some(id);
-            cx.notify();
-        }
-    }
-
-    fn entry_mut(&mut self, id: Id) -> Option<&mut Entry> {
-        self.chapters.iter_mut().find_map(|chapter| {
-            if chapter.entry.id == id {
-                return Some(&mut chapter.entry);
+            if !marked.remove(&id) {
+                marked.insert(id);
             }
-            chapter
-                .episodes
-                .iter_mut()
-                .map(|episode| &mut episode.entry)
-                .find(|entry| entry.id == id)
-        })
+        }
+        self.chapter = Some(id);
+        cx.notify();
     }
 
     /// 印を付ける。付いていれば外す。
     fn toggle(&mut self, id: Id, mark: Mark, cx: &mut Context<Self>) {
-        if let Some(entry) = self.entry_mut(id) {
-            let marked = entry.mark(mark);
-            *marked = !*marked;
-            self.change();
-            cx.notify();
+        if let Some(entry) = self.contents.entry(id) {
+            let value = (!mark.of(entry)).then_some(Value::Flag(true));
+            self.change(cx, |document, cx| document.set(id, mark.field(), value, cx));
         }
     }
 
     /// ゴミ箱に入れる。章は、中の話ごと入れる。開いているタブは、執筆面の側で閉じる。
     fn trash(&mut self, id: Id, cx: &mut Context<Self>) {
-        let name = self.name(id);
-        if let Some(entry) = self.entry_mut(id) {
-            entry.trashed = Some(name);
-            self.change();
-            cx.notify();
-        }
+        let name = Value::Text(self.name(id).into());
+        self.change(cx, |document, cx| {
+            document.set(id, Field::Trashed, Some(name), cx)
+        });
     }
 
     /// ゴミ箱から元の場所に戻す。話の章もゴミ箱にあれば、章も戻す。
     fn restore(&mut self, id: Id, cx: &mut Context<Self>) {
-        for chapter in &mut self.chapters {
-            let episode = chapter.episodes.iter_mut().find(|e| e.entry.id == id);
-            if let Some(episode) = episode {
-                episode.entry.trashed = None;
-                chapter.folded = false;
-            } else if chapter.entry.id != id {
-                continue;
-            }
-            chapter.entry.trashed = None;
+        let has = |chapter: &&Chapter| chapter.episodes.iter().any(|e| e.entry.id == id);
+        let chapter = self.contents.chapters.iter().find(has);
+        let chapter = chapter.map(|chapter| chapter.entry.id);
+        if let Some(chapter) = chapter {
+            self.folded.remove(&chapter);
         }
-        self.change();
-        cx.notify();
+        self.change(cx, |document, cx| {
+            for id in [Some(id), chapter].into_iter().flatten() {
+                document.set(id, Field::Trashed, None, cx);
+            }
+        });
     }
 
     fn start_rename(&mut self, id: Id, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.name(id);
-        let Some(title) = self.entry_mut(id).map(|entry| entry.title.clone()) else {
+        let Some(title) = self.contents.entry(id).map(|entry| entry.title.to_string()) else {
             return;
         };
         self.rename = Some(Rename::start(
@@ -473,12 +348,11 @@ impl Outline {
             return;
         };
         let title = rename.title(cx);
-        if keep
-            && let Some(entry) = self.entry_mut(rename.target.0)
-            && entry.title != title
-        {
-            entry.title = title;
-            self.change();
+        if keep {
+            let title = (!title.is_empty()).then(|| Value::Text(title.into()));
+            self.change(cx, |document, cx| {
+                document.set(rename.target.0, Field::Title, title, cx)
+            });
         }
         if back {
             rename.give_back(window, cx);
@@ -511,9 +385,8 @@ impl Outline {
     /// 話を足して開く。章が1つも無ければ、章も作る。
     fn add_and_open(&mut self, chapter: Option<Id>, cx: &mut Context<Self>) {
         let chapter = chapter.unwrap_or_else(|| self.add_chapter(cx));
-        if let Some(id) = self.add_episode(chapter, cx) {
-            self.select(id, true, cx);
-        }
+        let id = self.add_episode(chapter, cx);
+        self.select(id, true, cx);
     }
 
     /// 新しい話を足す章。最後に押した章か、選んでいる話の章。どちらも無ければ終わりの章。
@@ -587,7 +460,7 @@ impl Outline {
     /// 章か話のメニュー。
     fn menu(&mut self, compact: bool, cx: &mut Context<Self>) -> Option<PopupMenu> {
         let Menu { id, place, at } = self.menu?;
-        let entry = self.entry_mut(id)?;
+        let entry = self.contents.entry(id)?;
         let (locked, hidden, pinned) = (entry.locked, entry.hidden, entry.pinned);
         let outline = cx.entity();
         let toggle = |marked: bool, mark: Mark, set: (&str, IconName), unset: (&str, IconName)| {
@@ -784,7 +657,7 @@ impl Outline {
                 continue;
             }
             // 検索している間は、畳んだ章の中も見せる。
-            let folded = chapter.folded && query.is_empty();
+            let folded = self.folded.contains(&chapter.entry.id) && query.is_empty();
             if self.reveal == Some(chapter.entry.id) {
                 new = Some(rows.len());
             }
@@ -807,7 +680,7 @@ impl Outline {
         let mut rows = Vec::new();
         let mut number = 0;
         for (index, chapter) in self.listed().enumerate() {
-            let open = chapter.entry.pinned && !chapter.pin_folded;
+            let open = chapter.entry.pinned && self.pins_open.contains(&chapter.entry.id);
             if chapter.entry.pinned {
                 let name = chapter_name(index, chapter);
                 rows.push(self.chapter_row(chapter, place, name, !open, cx));
@@ -833,7 +706,7 @@ fn row_name(name: SharedString) -> impl IntoElement {
 /// ゴミ箱に入れた章と話の一覧。
 pub(crate) fn trash(outline: &Entity<Outline>, cx: &App) -> impl IntoElement + use<> {
     let mut rows = Vec::new();
-    for chapter in &outline.read(cx).chapters {
+    for chapter in &outline.read(cx).contents.chapters {
         let episodes = chapter
             .episodes
             .iter()
@@ -972,9 +845,6 @@ impl Render for Outline {
                     .children(empty.map(PanelNote::new)),
             )
             .child(stop_at_ends(&self.scroll))
-            .child(PanelNote::new(
-                "まだ保存されません。再読み込みすると消えます。",
-            ))
             .children(self.menu(is_compact(window), cx))
     }
 }

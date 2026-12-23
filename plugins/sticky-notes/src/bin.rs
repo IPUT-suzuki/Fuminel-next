@@ -22,7 +22,7 @@ impl Bin {
 impl Render for Bin {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let board = self.board.read(cx);
-        let notes = board.notes().borrow();
+        let notes = board.notes();
         // あとから入れたものを上に出す。
         let rows: Vec<_> = notes
             .iter()

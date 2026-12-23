@@ -661,6 +661,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "cobs"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fa961b519f0b462e3a3b4a34b64d119eeaca1d59af726fe450bbba07a9fc0a1"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1013,7 +1022,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 [[package]]
 name = "egpui"
 version = "0.3.5"
-source = "git+https://github.com/IPUT-suzuki/fuminel-egpui?rev=969e83550e1a62d973b86450e31a3eda9e700f95#969e83550e1a62d973b86450e31a3eda9e700f95"
+source = "git+https://github.com/IPUT-suzuki/fuminel-egpui?rev=48c9e5f5e40e9669f6cb431b507bdf0c5f09fa33#48c9e5f5e40e9669f6cb431b507bdf0c5f09fa33"
 dependencies = [
  "gpui",
  "image",
@@ -1039,6 +1048,18 @@ dependencies = [
  "vswhom",
  "winreg",
 ]
+
+[[package]]
+name = "embedded-io"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef1a6892d9eef45c8fa6b9e0086428a2cca8491aca8f787c534a3d6d0bcb3ced"
+
+[[package]]
+name = "embedded-io"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edd0f118536f44f5ccd48bcb8b111bdc3de888b58c74639dfb034a357d0f206d"
 
 [[package]]
 name = "endi"
@@ -1321,12 +1342,22 @@ name = "fuminel-app"
 version = "0.1.0"
 dependencies = [
  "egpui",
+ "fuminel-core",
  "fuminel-plugin",
  "fuminel-sticky-notes",
  "gpui",
  "jiff",
  "jlreq",
  "web-time",
+]
+
+[[package]]
+name = "fuminel-core"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "postcard",
+ "serde",
 ]
 
 [[package]]
@@ -1360,6 +1391,7 @@ name = "fuminel-web"
 version = "0.1.0"
 dependencies = [
  "fuminel-app",
+ "getrandom 0.3.4",
  "gpui",
  "gpui_platform",
  "gpui_platform_web",
@@ -3633,6 +3665,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715"
 dependencies = [
  "portable-atomic",
+]
+
+[[package]]
+name = "postcard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
+dependencies = [
+ "cobs",
+ "embedded-io 0.4.0",
+ "embedded-io 0.6.1",
+ "serde",
 ]
 
 [[package]]

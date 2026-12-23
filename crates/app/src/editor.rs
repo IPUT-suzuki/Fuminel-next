@@ -1,9 +1,10 @@
 //! 話の本文を、横書きか縦書きで書く欄。
 
 use egpui::{
-    ActiveTheme, TextInput, TextInputEvent,
+    ActiveTheme, TextHistory, TextInput, TextInputEvent,
     scrollbar::{self, Scrollbar},
 };
+use fuminel_core::{Id, Mirror};
 use gpui::{
     AnyElement, App, Context, Entity, EntityInputHandler, EventEmitter, Focusable, MouseButton,
     MouseDownEvent, Pixels, ScrollHandle, Size, Subscription, Window, canvas, div, point,
@@ -12,18 +13,17 @@ use gpui::{
 
 use crate::{
     display::Display,
-    outline::{Id, Outline},
+    frame::is_compact,
+    outline::Outline,
     scroll::stop_at_ends,
-    shell::is_compact,
-    vertical::{VerticalEvent, VerticalText},
+    vertical::{Focused, VerticalText},
 };
-
-/// この欄で書き始めた。
-pub(crate) struct Focused;
 
 pub(crate) struct Editor {
     episode: Id,
     outline: Entity<Outline>,
+    /// 欄が見せている文。
+    mirror: Mirror,
     body: Body,
     _outline: Subscription,
     _display: Subscription,
@@ -54,32 +54,24 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let text = outline.read(cx).text(episode);
-        // 同じ話を左右に開いているときに、もう片方で書いた文を写す。
-        let copy = cx.observe(&outline, |editor, outline, cx| {
+        let document = outline.read(cx).document().read(cx);
+        let mirror = Mirror::new(episode, document.replica());
+        let text = mirror.text().to_owned();
+        // 同じ話を左右に開いているときのもう片方や、ほかの端末で書いた文を写す。
+        let changed = cx.observe(&outline, |editor, _, cx| {
             editor.follow_lock(cx);
-            let text = outline.read(cx).text(editor.episode);
-            if editor.value(cx) == text.as_ref() {
-                return;
-            }
-            match &editor.body {
-                Body::Horizontal(body) => {
-                    body.input.update(cx, |input, cx| input.set_value(text, cx));
-                }
-                Body::Vertical(input, _) => {
-                    input.update(cx, |input, cx| input.set_value(&text, cx));
-                }
-            }
+            editor.sync(cx);
         });
         let editor = Self {
             episode,
             outline,
+            mirror,
             body: if vertical {
                 Self::vertical(&text, text.len(), window, cx)
             } else {
                 Self::horizontal(&text, text.len(), window, cx)
             },
-            _outline: copy,
+            _outline: changed,
             _display: cx.observe_global::<Display>(|editor, cx| editor.follow_display(cx)),
         };
         editor.follow_lock(cx);
@@ -121,30 +113,25 @@ impl Editor {
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx)
                 .multiline(true)
-                .default_value(&text[cursor..])
+                .default_value(text)
                 .placeholder("本文を書く");
             let (size, height) = (display.text_size(), display.line_height());
             input.set_text_style(size, height, display.family(), cx);
-            // `TextInput` はカーソルの場所を直に決められないので、前の文を差し込んで、その後ろに置く。
-            input.move_to_start(cx);
-            input.insert(&text[..cursor], cx);
+            input.move_to(cursor, cx);
             input
         });
-        let subscription = cx.subscribe(&input, |editor, input, event, cx| match event {
-            TextInputEvent::Change => {
-                let text = input.read(cx).value().to_owned();
-                editor.write(text, cx);
+        let subscription = cx.subscribe(&input, |_, _, event, cx| {
+            if let TextInputEvent::Focus = event {
+                cx.emit(Focused);
             }
-            TextInputEvent::Focus => cx.emit(Focused),
-            _ => {}
         });
-        let settled = cx.observe(&input, |editor, _, cx| editor.count(cx));
+        let changed = cx.observe(&input, |editor, _, cx| editor.sync(cx));
         Body::Horizontal(Horizontal {
             input,
             scroll: ScrollHandle::new(),
             seen: Default::default(),
             reveal: false,
-            _events: [subscription, settled],
+            _events: [subscription, changed],
         })
     }
 
@@ -154,32 +141,66 @@ impl Editor {
         let input = cx.new(|cx| {
             VerticalText::new(text, cursor, display, window, cx).placeholder("本文を書く")
         });
-        let subscription = cx.subscribe(&input, |editor, input, event, cx| match event {
-            VerticalEvent::Change => {
-                let text = input.read(cx).value().to_owned();
-                editor.write(text, cx);
-            }
-            VerticalEvent::Focus => cx.emit(Focused),
-        });
-        let settled = cx.observe(&input, |editor, _, cx| editor.count(cx));
-        Body::Vertical(input, [subscription, settled])
+        let subscription = cx.subscribe(&input, |_, _, _: &Focused, cx| cx.emit(Focused));
+        let changed = cx.observe(&input, |editor, _, cx| editor.sync(cx));
+        Body::Vertical(input, [subscription, changed])
     }
 
-    fn write(&mut self, text: String, cx: &mut Context<Self>) {
-        let episode = self.episode;
-        self.outline
-            .update(cx, |outline, cx| outline.write(episode, text.into(), cx));
-        self.count(cx);
-    }
-
-    /// 変換の途中でなければ、書いた字数を数える。
-    fn count(&self, cx: &mut Context<Self>) {
+    /// 欄で書いた文を文書に写し、文書で変わった所を欄に写す。変換の途中では、終わるまで待つ。
+    fn sync(&mut self, cx: &mut Context<Self>) {
         let composing = match &self.body {
             Body::Horizontal(body) => body.input.read(cx).is_composing(),
             Body::Vertical(input, _) => input.read(cx).is_composing(),
         };
-        if !composing {
-            self.outline.update(cx, |outline, cx| outline.count(cx));
+        if composing {
+            return;
+        }
+        if self.value(cx) != self.mirror.text() {
+            let text = self.value(cx).to_owned();
+            // 元に戻した文とやり直した文は、書いたときに数えてある。
+            let typed = !self.history(cx).is_restored();
+            let (episode, mirror) = (self.episode, &mut self.mirror);
+            self.outline.update(cx, |outline, cx| {
+                outline.write(episode, mirror, &text, typed, cx)
+            });
+        }
+        let document = self.outline.read(cx).document().read(cx);
+        for edit in self.mirror.follow(document.replica()) {
+            match &self.body {
+                Body::Horizontal(body) => body.input.update(cx, |input, cx| {
+                    input.replace_range(edit.range, &edit.new, cx)
+                }),
+                Body::Vertical(input, _) => input.update(cx, |input, cx| {
+                    input.replace_range(edit.range, &edit.new, cx)
+                }),
+            }
+        }
+    }
+
+    /// 終わりの編集を元に戻す。`redo` なら、戻したものをやり直す。
+    pub fn undo(&self, redo: bool, cx: &mut Context<Self>) {
+        match &self.body {
+            Body::Horizontal(body) => body.input.update(cx, |input, cx| match redo {
+                true => input.redo(cx),
+                false => input.undo(cx),
+            }),
+            Body::Vertical(input, _) => input.update(cx, |input, cx| input.undo(redo, cx)),
+        }
+    }
+
+    /// 元に戻すものと、やり直すものがあるか。
+    pub fn can_undo(&self, cx: &App) -> (bool, bool) {
+        if self.outline.read(cx).locked(self.episode) {
+            return (false, false);
+        }
+        let history = self.history(cx);
+        (history.can_undo(), history.can_redo())
+    }
+
+    fn history<'a>(&self, cx: &'a App) -> &'a TextHistory {
+        match &self.body {
+            Body::Horizontal(body) => body.input.read(cx).history(),
+            Body::Vertical(input, _) => input.read(cx).history(),
         }
     }
 
@@ -193,23 +214,27 @@ impl Editor {
     /// 縦書きと横書きを替える。カーソルの場所は引き継ぐ。
     pub fn set_vertical(&mut self, vertical: bool, window: &mut Window, cx: &mut Context<Self>) {
         let cursor = match &self.body {
-            Body::Horizontal(body) if vertical => {
-                body.input.update(cx, |input, cx| cursor(input, window, cx))
-            }
+            Body::Horizontal(body) if vertical => body.input.read(cx).cursor(),
             Body::Vertical(input, _) if !vertical => input.read(cx).cursor(),
             _ => return,
         };
         let text = self.value(cx).to_owned();
+        let history = self.history(cx).clone();
         self.body = if vertical {
-            let cursor = utf8_offset(&text, cursor);
             Self::vertical(&text, cursor, window, cx)
         } else {
             Self::horizontal(&text, cursor, window, cx)
         };
         self.follow_lock(cx);
         match &mut self.body {
-            Body::Horizontal(body) => body.reveal = true,
-            Body::Vertical(input, _) => input.update(cx, |input, _| input.reveal()),
+            Body::Horizontal(body) => {
+                body.reveal = true;
+                body.input.update(cx, |input, _| input.set_history(history));
+            }
+            Body::Vertical(input, _) => input.update(cx, |input, _| {
+                input.reveal();
+                input.set_history(history);
+            }),
         }
         cx.notify();
     }
@@ -249,8 +274,10 @@ impl Horizontal {
     fn follow_cursor(&mut self, window: &mut Window, cx: &mut App) {
         let view = self.scroll.bounds();
         let (cursor, line, focused) = self.input.update(cx, |input, cx| {
-            let cursor = cursor(input, window, cx);
-            let line = input.bounds_for_range(cursor..cursor, view, window, cx);
+            let cursor = input.cursor();
+            // 画面の側には、UTF-16 で数えた場所で尋ねる。
+            let at = input.value()[..cursor].encode_utf16().count();
+            let line = input.bounds_for_range(at..at, view, window, cx);
             (cursor, line, input.is_focused(window))
         });
         let seen = (cursor, view.size);
@@ -349,30 +376,6 @@ fn margins(window: &Window) -> (Pixels, Pixels) {
     } else {
         (px(32.), px(40.))
     }
-}
-
-/// カーソルの場所（UTF-16）。
-fn cursor(input: &mut TextInput, window: &mut Window, cx: &mut Context<TextInput>) -> usize {
-    input
-        .selected_text_range(true, window, cx)
-        .map(|selected| {
-            if selected.reversed {
-                selected.range.start
-            } else {
-                selected.range.end
-            }
-        })
-        .unwrap_or_default()
-}
-
-fn utf8_offset(text: &str, utf16: usize) -> usize {
-    let mut units = 0;
-    text.char_indices()
-        .find(|(_, c)| {
-            units += c.len_utf16();
-            units > utf16
-        })
-        .map_or(text.len(), |(at, _)| at)
 }
 
 impl Render for Editor {

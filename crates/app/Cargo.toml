@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 egpui.workspace = true
 fuminel-jlreq.workspace = true
+fuminel-core.workspace = true
 fuminel-plugin.workspace = true
 fuminel-sticky-notes.workspace = true
 gpui.workspace = true

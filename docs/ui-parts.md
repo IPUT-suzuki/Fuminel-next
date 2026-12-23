@@ -20,24 +20,24 @@
 | サイドバーの幅を変える境目 | `shell.rs` `handles` | 対応済み | `ResizeHandle` |
 | 保存状態の札と、鼓動する丸 | `status.rs` `badge` | 対応済み | `Badge`・`StatusDot` |
 | ゴミ箱の見出し | `shell.rs` `trash` | 対応済み | `PanelHeading` |
-| 帯・サイドバー・執筆面・下のバーの配置と、本棚・設定の面の枠 | `shell.rs` `render`・`side_panel`・`page_frame` | 対象外 | このアプリだけの配置 |
+| 帯・サイドバー・執筆面・下のバーの配置と、本棚・設定の面の枠 | `shell.rs` `render`、`frame.rs` | 対象外 | このアプリだけの配置 |
 
-## 設定（`crates/app/src/settings.rs`）
+## 設定（`crates/app/src/settings.rs` と `settings/`）
 
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
-| 隣の面の検索欄と、当たりが無いときの文 | `settings_side` | 対応済み | `SearchField`・`PanelNote` |
-| 隣の面の見出しと分類の行 | `settings_side` | 対応済み | `PanelHeading`・`ListRow` |
-| 隣の面が閉じているときの、分類の切り替え | `settings_page` | 対応済み | `chart::SegmentedControl` |
-| 設定の面のスクロールバー | `settings_page` | 対応済み | `Scrollbar` |
-| プラグインの一覧とスイッチ | `plugins`・`plugin_card` | 対応済み | `PluginCard`・`StretchSwitch`・`Badge` |
-| プラグインの絞り込みと検索欄、当たりが無いときの文 | `plugins` | 対応済み | `chart::SegmentedControl`・`SearchField`・`PanelNote` |
-| アカウントの項目とボタン | `account` | 対応済み | `SettingGroup`・`SettingRow`・`Button`。画面の中身は仮 |
-| 明るさ・書体・はじめの向きの項目 | `display_page`・`choice` | 対応済み | `SettingGroup`・`SettingRow`・`chart::SegmentedControl`。書体は `form::Select` |
-| 文字の大きさ・行間・最大字数の項目と、「詳細」で開くスライダーと数字の欄 | `Fields` | 対応済み | `SettingRow`・`chart::SegmentedControl`・`Button`・`WaveSlider`・`NumberField` |
-| 本文の見え方の見本 | `display_page` | 対象外 | 本文と同じ字の大きさ・書体・行間で文を出すだけの枠 |
-| ショートカットの一覧とキーを変えるボタン | `shortcuts_page`・`shortcut_row` | 対応済み | `SettingGroup`・`SettingRow`・`Button` |
-| 分類の題と説明、配置 | `settings_page` | 対象外 | このアプリだけの配置 |
+| 隣の面の検索欄と、当たりが無いときの文 | `side` | 対応済み | `SearchField`・`PanelNote` |
+| 隣の面の見出しと分類の行 | `side` | 対応済み | `PanelHeading`・`ListRow` |
+| 隣の面が閉じているときの、分類の切り替え | `render` | 対応済み | `chart::SegmentedControl` |
+| 設定の面のスクロールバー | `render` | 対応済み | `Scrollbar` |
+| プラグインの一覧とスイッチ | `plugins.rs` `plugins_page`・`plugin_card` | 対応済み | `PluginCard`・`StretchSwitch`・`Badge` |
+| プラグインの絞り込みと検索欄、当たりが無いときの文 | `plugins.rs` `plugins_page` | 対応済み | `chart::SegmentedControl`・`SearchField`・`PanelNote` |
+| アカウントの項目とボタン | `account.rs` | 対応済み | `SettingGroup`・`SettingRow`・`Button`。画面の中身は仮 |
+| 明るさ・書体・はじめの向きの項目 | `display.rs` `page`・`choice` | 対応済み | `SettingGroup`・`SettingRow`・`chart::SegmentedControl`。書体は `form::Select` |
+| 文字の大きさ・行間・最大字数の項目と、「詳細」で開くスライダーと数字の欄 | `display.rs` `Fields` | 対応済み | `SettingRow`・`chart::SegmentedControl`・`Button`・`WaveSlider`・`NumberField` |
+| 本文の見え方の見本 | `display.rs` `page` | 対象外 | 本文と同じ字の大きさ・書体・行間で文を出すだけの枠 |
+| ショートカットの一覧とキーを変えるボタン | `shortcuts.rs` `shortcuts_page`・`shortcut_row` | 対応済み | `SettingGroup`・`SettingRow`・`Button` |
+| 分類の題と説明、配置 | `render` | 対象外 | このアプリだけの配置 |
 
 ## 本棚（`crates/app/src/library.rs`）
 
@@ -54,7 +54,7 @@
 | 先頭の「新しい作品」 | `add_tile` | 対応済み | `AddTile` |
 | 作品が無いときの、名作の書き出しのフォルダ | `openings.rs` | 対応済み | `PaperFolder` |
 | 作品が無いときのボタン | `empty` | 対応済み | `Button` |
-| 当たりが無いとき・保存されないことの文 | `render` | 対応済み | `PanelNote` |
+| 当たりが無いとき・開けないときの文 | `render` | 対応済み | `PanelNote` |
 | 本棚の面のスクロールバー | `render` | 対応済み | `Scrollbar` |
 | 隣の面の「新しい作品」・絞り込み・最近の作品 | `side` | 対応済み | `ListRow`・`PanelHeading`・`PaperFolderSwatch` |
 | ゴミ箱の作品の行と、戻すボタン、空のときの文 | `trash` | 対応済み | `ListRow`・`IconButton`・`PanelNote` |
@@ -72,7 +72,7 @@
 | ゴミ箱の章と話の行と、戻すボタン、空のときの文 | `trash` | 対応済み | `ListRow`・`IconButton`・`PanelNote` |
 | 名前を変える欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
 | 「目次」の見出しと、章・話を足すボタン | `render` | 対応済み | `PanelHeading`・`IconButton` |
-| 当たりが無いとき・章が無いとき・保存されないことの文 | `render` | 対応済み | `PanelNote` |
+| 当たりが無いとき・章が無いときの文 | `render` | 対応済み | `PanelNote` |
 
 ## 執筆面（`crates/app`）
 
@@ -81,13 +81,14 @@
 | タブの段、置く所の線 | `desk.rs` `tabs` | 対応済み | `TabStrip` |
 | タブの横の＋ボタン | `desk.rs` `tabs` | 対応済み | `TabStrip` の `on_add` |
 | タブの右クリックと、＋ボタンのメニュー | `desk.rs` `tab_menu`・`add_menu` | 対応済み | `PopupMenu` |
+| 「元に戻す」「やり直す」のボタン | `desk.rs` `tabs` | 対応済み | `IconButton` |
 | 縦書き・横書きの切り替えボタン | `desk.rs` `tabs` | 対応済み | `IconButton` |
 | つかんで動かしているタブの札 | `desk.rs` `lifted` | 対応済み | `DragChip` |
 | タブを離すと入る面の塗り | `desk.rs` `landing` | 対応済み | `DropHighlight` |
 | 左右の面の境目 | `desk.rs` `handle` | 対応済み | `ResizeHandle` |
 | タブが無いときの文 | `desk.rs` `render` | 対応済み | `PanelEmpty` |
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
-| 縦書きの本文 | `vertical.rs` `VerticalText` | 対象外 | 非公開の fuminel-jlreq に依存する。スクロールバーは `Scrollbar` |
+| 縦書きの本文 | `vertical.rs` `VerticalText` | 対象外 | 非公開の fuminel-jlreq に依存する。スクロールバーは `Scrollbar`、「元に戻す」は `TextHistory` |
 
 ## 付箋（`plugins/sticky-notes`）
 
@@ -112,4 +113,5 @@
 
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
-| 読み込み中と、起動に失敗したときの表示 | `www/` の HTML | 対象外 | gpui が動く前に出す |
+| 読み込み中と、起動に失敗したときの表示 | `www/index.html`・`www/main.js` | 対象外 | gpui が動く前に出す |
+| ほかのタブで開いているときの文と、「このタブで使う」ボタン | `www/tab.js` | 対象外 | gpui が動く前と、止めたあとに出す |

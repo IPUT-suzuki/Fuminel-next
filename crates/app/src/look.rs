@@ -7,7 +7,7 @@ use gpui::{Hsla, WindowAppearance, rgb};
 /// `surface_hover` を選んでいるものの地に使う。
 pub(crate) fn theme(appearance: WindowAppearance) -> Theme {
     let hex = |color: u32| -> Hsla { rgb(color).into() };
-    match appearance {
+    let mut theme = match appearance {
         WindowAppearance::Dark | WindowAppearance::VibrantDark => Theme {
             bg: hex(0x1c1d20),
             surface_raised: hex(0x151618),
@@ -22,7 +22,10 @@ pub(crate) fn theme(appearance: WindowAppearance) -> Theme {
             border: hex(0xe7eaed),
             ..Theme::light()
         },
-    }
+    };
+    // 等幅の書体は、読み込む量を減らすために入れていない。
+    theme.font_mono = theme.font_sans.clone();
+    theme
 }
 
 /// 執筆面の上の、タブを並べる段の地。

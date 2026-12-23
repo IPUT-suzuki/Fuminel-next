@@ -144,7 +144,6 @@ impl Shelf {
 impl Render for Shelf {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let notes = self.board.read(cx).notes().clone();
-        let notes = notes.borrow();
         let typed = self.search.read(cx).value().trim().to_owned();
         let query = fold(&typed);
         let mut notes: Vec<_> = notes
@@ -152,7 +151,7 @@ impl Render for Shelf {
             .filter(|note| !note.trashed && fold(&note.text).contains(&query))
             .collect();
         // 手前に出しても並びが変わらないよう、足した順に並べる。
-        notes.sort_by_key(|note| note.id);
+        notes.sort_by_key(|note| note.number);
         let empty = notes.is_empty();
         let grid = self.grid;
         let body = size(

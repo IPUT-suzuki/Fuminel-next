@@ -1,12 +1,16 @@
 //! 付箋を並べる層。
 
-use std::collections::HashMap;
+use std::{
+    cell::{Ref, RefCell},
+    collections::HashMap,
+    rc::Rc,
+};
 
 use egpui::{
     Icon, IconButton, IconName, StickyNote, StickyNotePile, StickyNotePileEdge,
-    StickyNoteSide as Side, StickyNoteTab, StickyNoteTone, TextInput, TextInputEvent,
+    StickyNoteSide as Side, StickyNoteTab, StickyNoteTone, TextInput,
 };
-use fuminel_plugin::Frame;
+use fuminel_plugin::{Frame, ItemText, Items};
 use gpui::{
     AnyElement, App, Bounds, Context, CursorStyle, Entity, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, Subscription,
@@ -14,8 +18,8 @@ use gpui::{
 };
 
 use crate::{
-    Note, Notes,
     fit::fit,
+    note::Note,
     place::{self, EAR, NOTE, Stowed, inside, near_side, pushed_out},
 };
 
@@ -28,6 +32,7 @@ const THRESHOLD: f64 = 4.;
 
 struct Field {
     input: Entity<TextInput>,
+    text: Box<dyn ItemText>,
     _change: Subscription,
 }
 
@@ -35,9 +40,9 @@ struct Field {
 #[derive(Clone, Copy)]
 enum Held {
     /// 貼ってある付箋の上の帯。
-    Note(usize),
+    Note(u64),
     /// しまった付箋の耳。
-    Ear(usize),
+    Ear(u64),
     /// 束の1枚と、引っ張らずに離したときに置く場所。離すまでは、まだ付箋ではない。
     Leaf(StickyNoteTone, Point<Pixels>),
 }
@@ -52,32 +57,80 @@ struct Drag {
 }
 
 pub struct Board {
-    notes: Notes,
+    items: Rc<dyn Items>,
+    /// `items` から作った付箋。後ろのものほど手前に出す。
+    notes: RefCell<Vec<Note>>,
     editable: bool,
-    fields: HashMap<usize, Field>,
+    fields: HashMap<u64, Field>,
     area: Bounds<Pixels>,
     drag: Option<Drag>,
     /// マウスが近づいている耳。
-    hover: Option<usize>,
+    hover: Option<u64>,
+    _items: Subscription,
 }
 
 impl Board {
-    pub fn new(notes: Notes, editable: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        items: Rc<dyn Items>,
+        editable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let board = cx.weak_entity();
+        let handle = window.window_handle();
+        let changed = Rc::new(move |cx: &mut App| {
+            let _ = handle.update(cx, |_, window, cx| {
+                board.update(cx, |board, cx| board.follow(window, cx))
+            });
+        });
+        let watch = items.watch(changed, cx);
         let mut board = Self {
-            notes,
+            items,
+            notes: RefCell::default(),
             editable,
             fields: HashMap::new(),
             area: Bounds::default(),
             drag: None,
             hover: None,
+            _items: watch,
         };
-        if editable {
-            let ids: Vec<usize> = board.notes.borrow().iter().map(|note| note.id).collect();
+        board.follow(window, cx);
+        board
+    }
+
+    /// 残してあるものに合わせる。ほかの端末で変わったときにも呼ばれる。
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let notes: Vec<_> = self.items.list(cx).into_iter().map(Note::read).collect();
+        let ids: Vec<u64> = notes.iter().map(|note| note.id).collect();
+        self.notes.replace(notes);
+        self.fields.retain(|id, _| ids.contains(id));
+        if self.editable {
             for id in ids {
-                board.add_field(id, window, cx);
+                if !self.fields.contains_key(&id) {
+                    self.add_field(id, window, cx);
+                }
+                self.sync(id, cx);
             }
         }
-        board
+        cx.notify();
+    }
+
+    /// 欄で書いた文を残し、ほかで変わった所を欄に写す。変換の途中では、終わるまで待つ。
+    fn sync(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(field) = self.fields.get_mut(&id) else {
+            return;
+        };
+        let input = field.input.read(cx);
+        if input.is_composing() {
+            return;
+        }
+        let text = input.value().to_owned();
+        field.text.write(&text, cx);
+        for (range, new) in field.text.follow(cx) {
+            field
+                .input
+                .update(cx, |input, cx| input.replace_range(range, &new, cx));
+        }
     }
 
     /// 前の付箋に重なりきらないよう、少しずつずらす幅。
@@ -94,20 +147,20 @@ impl Board {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = {
-            let mut notes = self.notes.borrow_mut();
-            let id = notes.iter().map(|note| note.id + 1).max().unwrap_or(0);
-            notes.push(Note {
-                id,
-                tone,
-                text: "".into(),
-                position,
-                stowed,
-                trashed: false,
-            });
-            id
+        let numbers = self.notes.borrow();
+        let number = numbers.iter().map(|note| note.number + 1).max();
+        drop(numbers);
+        let note = Note {
+            id: 0,
+            number: number.unwrap_or_default(),
+            tone,
+            text: "".into(),
+            position,
+            stowed,
+            trashed: false,
         };
-        self.add_field(id, window, cx);
+        let id = self.items.add(&note.data(), cx);
+        self.follow(window, cx);
         if stowed.is_none() {
             let input = self.fields[&id].input.clone();
             input.update(cx, |input, cx| input.focus(window, cx));
@@ -115,18 +168,12 @@ impl Board {
         cx.notify();
     }
 
-    fn add_field(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self
-            .notes
-            .borrow()
-            .iter()
-            .find(|note| note.id == id)
-            .map(|note| note.text.clone())
-            .unwrap_or_default();
+    fn add_field(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let note = self.notes.borrow().iter().find(|n| n.id == id).cloned();
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .multiline(true)
-                .default_value(text)
+                .default_value(note.map(|note| note.text).unwrap_or_default())
                 .placeholder("覚え書き")
                 .max_height(BODY.height)
                 .text_color(StickyNoteTone::ink())
@@ -134,27 +181,20 @@ impl Board {
                 .placeholder_color(StickyNoteTone::ink().opacity(0.6))
                 .selection_color(StickyNoteTone::ink().opacity(0.2))
         });
-        let change = cx.subscribe(&input, move |board, input, event, cx| {
-            if matches!(event, TextInputEvent::Change) {
-                let text = input.read(cx).value().to_owned();
-                if let Some(note) = board.notes.borrow_mut().iter_mut().find(|n| n.id == id) {
-                    note.text = text.into();
-                }
-                // 文の長さで、文字の大きさが変わる。
-                cx.notify();
-            }
-        });
+        let change = cx.observe(&input, move |board, _, cx| board.sync(id, cx));
+        let text = self.items.text(id, cx);
         self.fields.insert(
             id,
             Field {
                 input,
+                text,
                 _change: change,
             },
         );
     }
 
-    pub fn notes(&self) -> &Notes {
-        &self.notes
+    pub fn notes(&self) -> Ref<'_, Vec<Note>> {
+        self.notes.borrow()
     }
 
     pub fn editable(&self) -> bool {
@@ -162,20 +202,22 @@ impl Board {
     }
 
     /// ゴミ箱に入れる。
-    fn throw(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit(id, |note| note.trashed = true);
+    fn throw(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(id, |note| note.trashed = true, cx);
+        self.items.set_trashed(id, true, cx);
         self.leave_field(id, window, cx);
         self.raise(id, cx);
     }
 
     /// ゴミ箱から、入れる前の場所に戻す。
-    pub fn restore(&mut self, id: usize, cx: &mut Context<Self>) {
-        self.edit(id, |note| note.trashed = false);
+    pub fn restore(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.edit(id, |note| note.trashed = false, cx);
+        self.items.set_trashed(id, false, cx);
         self.raise(id, cx);
     }
 
     /// 欄が画面から消えるので、焦点を残さない。
-    fn leave_field(&self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn leave_field(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(field) = self.fields.get(&id)
             && field.input.read(cx).is_focused(window)
         {
@@ -184,25 +226,31 @@ impl Board {
     }
 
     /// 押した付箋を手前に出す。
-    fn raise(&mut self, id: usize, cx: &mut Context<Self>) {
+    fn raise(&mut self, id: u64, cx: &mut Context<Self>) {
         self.notes.borrow_mut().sort_by_key(|note| note.id == id);
+        self.items.raise(id, cx);
         cx.notify();
     }
 
-    fn edit(&self, id: usize, change: impl FnOnce(&mut Note)) {
-        if let Some(note) = self.notes.borrow_mut().iter_mut().find(|n| n.id == id) {
-            change(note);
-        }
+    fn edit(&self, id: u64, change: impl FnOnce(&mut Note), cx: &mut App) {
+        let mut notes = self.notes.borrow_mut();
+        let Some(note) = notes.iter_mut().find(|note| note.id == id) else {
+            return;
+        };
+        change(note);
+        let data = note.data();
+        drop(notes);
+        self.items.set_data(id, &data, cx);
     }
 
     /// 手前に出す。しまってあれば、しまう前の場所に戻す。
-    pub fn unstow(&mut self, id: usize, cx: &mut Context<Self>) {
-        self.edit(id, |note| note.stowed = None);
+    pub fn unstow(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.edit(id, |note| note.stowed = None, cx);
         self.raise(id, cx);
     }
 
-    fn stow(&mut self, id: usize, stowed: Stowed, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit(id, |note| note.stowed = Some(stowed));
+    fn stow(&mut self, id: u64, stowed: Stowed, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit(id, |note| note.stowed = Some(stowed), cx);
         self.leave_field(id, window, cx);
         cx.notify();
     }
@@ -214,7 +262,7 @@ impl Board {
             .is_some_and(|drag| !matches!(drag.held, Held::Leaf(..)))
     }
 
-    fn ears(&self, cx: &App) -> Vec<(usize, Stowed)> {
+    fn ears(&self, cx: &App) -> Vec<(u64, Stowed)> {
         let frame = cx.global::<Frame>();
         place::ears(
             &self.notes.borrow(),
@@ -286,7 +334,7 @@ impl Board {
         self.grab(Held::Leaf(tone, corner), position, grip, cx);
     }
 
-    fn grab_ear(&mut self, id: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+    fn grab_ear(&mut self, id: u64, position: Point<Pixels>, cx: &mut Context<Self>) {
         if self.editable {
             self.grab(Held::Ear(id), position, point(px(40.), HEADER / 2.), cx);
         } else {
@@ -365,10 +413,11 @@ impl Board {
             (Held::Leaf(tone, _), stowed) => self.insert(tone, position, stowed, window, cx),
             (Held::Note(id) | Held::Ear(id), Some(stowed)) => self.stow(id, stowed, window, cx),
             (Held::Note(id) | Held::Ear(id), None) => {
-                self.edit(id, |note| {
+                let place = |note: &mut Note| {
                     note.position = position;
                     note.stowed = None;
-                });
+                };
+                self.edit(id, place, cx);
                 self.raise(id, cx);
             }
         }
@@ -414,12 +463,7 @@ impl Board {
     }
 
     /// その位置にある耳。`width` は、付箋の id から耳の幅を返す。
-    fn ear_at(
-        &self,
-        at: Point<Pixels>,
-        width: impl Fn(usize) -> Pixels,
-        cx: &App,
-    ) -> Option<usize> {
+    fn ear_at(&self, at: Point<Pixels>, width: impl Fn(u64) -> Pixels, cx: &App) -> Option<u64> {
         self.ears(cx).into_iter().find_map(|(id, ear)| {
             let from_edge = match ear.side {
                 Side::Left => at.x,
@@ -583,14 +627,13 @@ impl Board {
 
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let notes = self.notes.clone();
-        let notes = notes.borrow();
+        let notes = self.notes.borrow().clone();
         let drag = self.drag.as_ref().filter(|drag| drag.moved);
         let held = drag.and_then(|drag| match drag.held {
             Held::Note(id) | Held::Ear(id) => Some(id),
             Held::Leaf(..) => None,
         });
-        let find = |id: usize| notes.iter().find(|note| note.id == id);
+        let find = |id: u64| notes.iter().find(|note| note.id == id);
         // 奥から、付箋、耳、束、つかんでいる付箋の順に重ねる。
         let mut layers: Vec<AnyElement> = notes
             .iter()

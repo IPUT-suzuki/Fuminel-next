@@ -7,12 +7,10 @@ use egpui::{
     chart::SegmentedControl,
 };
 use gpui::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement, Rgba, Styled, Window, div, prelude::*,
-    px, rgb,
+    AnyElement, App, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, Window,
+    div, prelude::*, px, rgb,
 };
 use jiff::{ToSpan, Zoned, civil::Date};
-
-use crate::library::grouped;
 
 /// ヒートマップとグラフの高さ。見る長さを替えても、札の高さを変えない。
 const HEIGHT: f32 = 132.;
@@ -36,8 +34,23 @@ pub(crate) enum Span {
 }
 
 impl Record {
-    pub fn add(&mut self, at: &Zoned, count: usize) {
-        *self.0.entry((at.date(), at.hour())).or_default() += count;
+    /// 端末ごとの記録を足し合わせる。時間は [`Record::hour_of`] の形。
+    pub fn new(hours: impl Iterator<Item = (u32, u64)>) -> Self {
+        let mut record = Self::default();
+        for (at, count) in hours {
+            let (year, month) = ((at / 1_000_000) as i16, (at / 10_000 % 100) as i8);
+            let (day, hour) = ((at / 100 % 100) as i8, (at % 100) as i8);
+            if let Ok(date) = Date::new(year, month, day) {
+                *record.0.entry((date, hour)).or_default() += count as usize;
+            }
+        }
+        record
+    }
+
+    /// 1時間を表す、`年月日時` を並べた10桁の数。
+    pub fn hour_of(at: &Zoned) -> u32 {
+        let date = at.year() as u32 * 10_000 + at.month() as u32 * 100 + at.day() as u32;
+        date * 100 + at.hour() as u32
     }
 
     fn days(&self, from: Date, to: Date) -> usize {
@@ -214,9 +227,36 @@ pub(crate) fn added(before: &str, after: &str) -> usize {
         .count()
 }
 
+pub(crate) fn count_label(count: usize) -> SharedString {
+    format!("{}字", grouped(count)).into()
+}
+
+/// 3桁ごとに区切った数。
+fn grouped(count: usize) -> String {
+    let digits = count.to_string();
+    let mut label = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            label.push(',');
+        }
+        label.push(digit);
+    }
+    label
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_hour_of_two_devices_is_added_up() {
+        let at: Zoned = "2026-12-22T23:05[Asia/Tokyo]".parse().unwrap();
+        let hour = Record::hour_of(&at);
+        assert_eq!(hour, 2026122223);
+        let record = Record::new([(hour, 3), (hour, 4), (hour - 1, 5)].into_iter());
+        assert_eq!(record.hour(at.date(), 23), 7);
+        assert_eq!(record.days(at.date(), at.date()), 12);
+    }
 
     #[test]
     fn only_what_was_put_in_is_counted() {
@@ -226,5 +266,11 @@ mod tests {
         assert_eq!(added("海が光る。", "海は光る。"), 1);
         // 同じ字が続くときも、前と後ろで二重に除かない。
         assert_eq!(added("ああ", "あああ"), 1);
+    }
+
+    #[test]
+    fn counts_are_grouped_by_thousands() {
+        assert_eq!(count_label(0), "0字");
+        assert_eq!(count_label(104820), "104,820字");
     }
 }

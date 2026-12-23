@@ -5,7 +5,7 @@ use std::ops::Range;
 use egpui::{StickyNotePile, StickyNoteSide as Side, StickyNoteTab};
 use gpui::{Bounds, Pixels, Point, Size, point, px, size};
 
-use crate::Note;
+use crate::note::Note;
 
 pub const NOTE: Size<Pixels> = size(px(208.), px(176.));
 /// しまった付箋が端に残す、耳の大きさ。
@@ -18,7 +18,7 @@ const PILE_BOTTOM: Pixels = px(24.);
 const STOW_ZONE: Pixels = px(28.);
 
 /// しまった付箋の、端と、耳の上端の高さ。
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stowed {
     pub side: Side,
     pub y: Pixels,
@@ -71,7 +71,7 @@ pub fn ears(
     has_pile: bool,
     left: &Range<Pixels>,
     right: &Range<Pixels>,
-) -> Vec<(usize, Stowed)> {
+) -> Vec<(u64, Stowed)> {
     let mut taken: Vec<Stowed> = Vec::new();
     let mut placed = Vec::new();
     let mut stowed: Vec<_> = notes

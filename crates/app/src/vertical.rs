@@ -6,7 +6,7 @@
 use std::{f32::consts::FRAC_PI_2, ops::Range, time::Duration};
 
 use egpui::{
-    ActiveTheme,
+    ActiveTheme, PanelNote, TextHistory,
     scrollbar::{self, Scrollbar},
 };
 use gpui::{
@@ -19,7 +19,7 @@ use gpui::{
 use web_time::Instant;
 
 use crate::{
-    display::{Display, Face},
+    display::{Display, Face, Loading},
     typeset::{Paragraph, family, typeset},
 };
 
@@ -35,13 +35,6 @@ const KEEP: f32 = 8.;
 const BUDGET: Duration = Duration::from_millis(6);
 const BLINK: Duration = Duration::from_millis(500);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VerticalEvent {
-    /// 書いている人が本文を変えた。[`VerticalText::set_value`] では出さない。
-    Change,
-    Focus,
-}
-
 /// 本文の1段落。
 struct Slot {
     text: String,
@@ -54,9 +47,13 @@ struct Slot {
     laid: Option<Paragraph>,
 }
 
+/// この欄で書き始めた。
+pub(crate) struct Focused;
+
 pub(crate) struct VerticalText {
     focus: FocusHandle,
     text: String,
+    history: TextHistory,
     selection: Range<usize>,
     /// カーソルが選んだ範囲の始まりにある。
     reversed: bool,
@@ -93,7 +90,7 @@ pub(crate) struct VerticalText {
     _subscriptions: [Subscription; 2],
 }
 
-impl EventEmitter<VerticalEvent> for VerticalText {}
+impl EventEmitter<Focused> for VerticalText {}
 
 impl Focusable for VerticalText {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -113,18 +110,20 @@ impl VerticalText {
         let subscriptions = [
             cx.on_focus(&focus, window, |this, _, cx| {
                 this.start_blink(cx);
-                cx.emit(VerticalEvent::Focus);
+                cx.emit(Focused);
             }),
             cx.on_blur(&focus, window, |this, _, cx| {
                 this.blink = None;
                 this.selecting = false;
                 this.marked = None;
+                this.record();
                 cx.notify();
             }),
         ];
         let mut this = Self {
             focus,
             text: value.to_owned(),
+            history: TextHistory::new(value),
             selection: cursor..cursor,
             reversed: false,
             marked: None,
@@ -185,6 +184,7 @@ impl VerticalText {
         if self.read_only != read_only {
             self.read_only = read_only;
             self.marked = None;
+            self.record();
             cx.notify();
         }
     }
@@ -206,14 +206,55 @@ impl VerticalText {
         }
     }
 
-    /// 本文を入れ替える。カーソルは、なるべく同じ所に残す。
-    pub fn set_value(&mut self, value: &str, cx: &mut Context<Self>) {
-        self.text = value.to_owned();
-        let within = |at: usize| value.floor_char_boundary(at);
-        self.selection = within(self.selection.start)..within(self.selection.end);
-        self.marked = None;
+    /// ほかの所で変わった部分を写す。カーソルは周りの文についていき、元に戻す対象にはしない。
+    pub fn replace_range(&mut self, range: Range<usize>, new: &str, cx: &mut Context<Self>) {
+        let moved = |at: usize| match at <= range.start {
+            true => at,
+            false => range.start + new.len() + at.saturating_sub(range.end),
+        };
+        self.selection = moved(self.selection.start)..moved(self.selection.end);
+        self.text.replace_range(range.clone(), new);
+        self.history.record_foreign(range, new);
+        let top = self.top_line();
         self.split();
+        self.keep_top((top.0.min(self.slots.len() - 1), top.1));
         cx.notify();
+    }
+
+    pub fn history(&self) -> &TextHistory {
+        &self.history
+    }
+
+    /// 同じ文の履歴を引き継ぐ。
+    pub fn set_history(&mut self, history: TextHistory) {
+        if history.text() == self.text {
+            self.history = history;
+        }
+    }
+
+    /// 変換が終わっていれば、書いた分を履歴に入れる。
+    fn record(&mut self) {
+        if self.marked.is_none() {
+            self.history.record(&self.text);
+        }
+    }
+
+    /// 終わりの編集を元に戻す。`redo` なら、戻したものをやり直す。
+    pub fn undo(&mut self, redo: bool, cx: &mut Context<Self>) {
+        if self.read_only || self.marked.is_some() {
+            return;
+        }
+        let selection = match redo {
+            true => self.history.redo(),
+            false => self.history.undo(),
+        };
+        if let Some(selection) = selection {
+            self.text = self.history.text().to_owned();
+            self.split();
+            self.at_end = false;
+            self.goal = None;
+            self.select(selection.start, selection.end, cx);
+        }
     }
 
     // --- 段落 ---
@@ -426,6 +467,7 @@ impl VerticalText {
         };
         self.at_end = end;
         self.goal = None;
+        self.history.end_step();
         self.select(anchor, at, cx);
     }
 
@@ -434,6 +476,12 @@ impl VerticalText {
         if self.read_only {
             return;
         }
+        self.put(range, new);
+        self.record();
+        self.changed(cx);
+    }
+
+    fn put(&mut self, range: Range<usize>, new: &str) {
         self.marked = None;
         self.goal = None;
         self.at_end = false;
@@ -443,9 +491,7 @@ impl VerticalText {
         if self.text[range.clone()] != *new {
             self.text.replace_range(range, new);
             self.split();
-            cx.emit(VerticalEvent::Change);
         }
-        self.changed(cx);
     }
 
     fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
@@ -556,6 +602,8 @@ impl VerticalText {
                 }
                 self.replace(range, "", cx);
             }
+            "z" if secondary => self.undo(shift, cx),
+            "y" if secondary && !cfg!(target_os = "macos") => self.undo(true, cx),
             "a" if secondary => self.select(0, self.text.len(), cx),
             "c" | "x" if secondary => {
                 if !self.selection.is_empty() && !(key == "x" && self.read_only) {
@@ -950,6 +998,7 @@ impl EntityInputHandler for VerticalText {
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.marked = None;
+        self.record();
         self.changed(cx);
     }
 
@@ -974,11 +1023,17 @@ impl EntityInputHandler for VerticalText {
         let range = self.target(range);
         let text = clean(text);
         let start = range.start;
-        self.replace(range, &text, cx);
-        if text.is_empty() || self.read_only {
+        if self.read_only {
             return;
         }
+        // 変換の途中の文は、履歴に入れない。
+        self.put(range, &text);
+        if text.is_empty() {
+            self.record();
+            return self.changed(cx);
+        }
         self.marked = Some(start..start + text.len());
+        self.changed(cx);
         if let Some(selected) = selected {
             let base = self.units_of(start..start).start;
             let selected = self.bytes_of(base + selected.start..base + selected.end);
@@ -1034,6 +1089,21 @@ impl Render for VerticalText {
                 });
             },
         );
+        let waiting = match Display::get(cx).loading(self.face) {
+            Loading::Done => None,
+            Loading::Failed => {
+                Some("書体を読み込めませんでした。つながったら、もう一度読み込みます。")
+            }
+            Loading::NotYet | Loading::Now => Some("書体を読み込んでいます…"),
+        };
+        if let Some(waiting) = waiting {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(PanelNote::new(waiting));
+        }
         div()
             .relative()
             .size_full()

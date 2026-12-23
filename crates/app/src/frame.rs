@@ -1,0 +1,38 @@
+//! どの画面でも使う、面の形と大きさ。
+
+use egpui::Theme;
+use gpui::{Div, Stateful, Window, div, prelude::*, px};
+
+/// 左上の段と、執筆面のタブの段の高さ。
+pub(crate) const TOP_HEIGHT: f32 = 36.;
+/// これより狭い窓では、サイドバーを執筆面の代わりに出す。
+const COMPACT_WIDTH: f32 = 640.;
+
+pub(crate) fn is_compact(window: &Window) -> bool {
+    window.viewport_size().width < px(COMPACT_WIDTH)
+}
+
+/// 本棚や設定を載せる、縁の付いた面。
+pub(crate) fn page_frame(compact: bool, theme: &Theme) -> Div {
+    div()
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .border_l_1()
+        .border_color(theme.border)
+        .rounded(px(if compact { 0. } else { 8. }))
+        .bg(theme.bg)
+        .when(!compact, |page| {
+            page.mt(px(6.))
+                .mr(px(6.))
+                .border_t_1()
+                .border_r_1()
+                .border_b_1()
+        })
+}
+
+/// 帯の右隣に出す面。
+pub(crate) fn side_panel(id: &'static str) -> Stateful<Div> {
+    div().id(id).flex_1().min_w_0().h_full().overflow_y_scroll()
+}

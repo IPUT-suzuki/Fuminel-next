@@ -1,28 +1,26 @@
 //! 公式プラグイン：付箋。画面の上に置いて、覚え書きを書く。
-//!
-//! 中身はまだ保存しない。アプリを開いている間だけ残る。
 
 mod bin;
 mod board;
 mod fit;
+mod note;
 mod place;
 mod shelf;
 
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use std::rc::Rc;
 
 use egpui::{IconName, StickyNote, StickyNoteTone};
-use fuminel_plugin::{Access, Contributions, Manifest, Plugin, RailItem, Tier, WorkId};
-use gpui::{AnyElement, App, Pixels, Point, SharedString, Window, div, prelude::*, px};
+use fuminel_plugin::{Access, Contributions, Items, Manifest, Plugin, RailItem, Tier};
+use gpui::{AnyElement, App, Window, div, prelude::*, px};
 
 use bin::Bin;
 use board::Board;
-use place::Stowed;
 use shelf::Shelf;
 
 static MANIFEST: Manifest = Manifest {
     id: "sticky-notes",
     name: "付箋",
-    description: "画面の好きな所に貼る覚え書きです。いまは、再読み込みすると消えます。",
+    description: "画面の好きな所に貼る覚え書きです。",
     icon: IconName::StickyNote,
     cover,
     tier: Tier::Free,
@@ -50,26 +48,7 @@ fn cover() -> AnyElement {
         .into_any_element()
 }
 
-/// 付箋1枚の中身。
-struct Note {
-    id: usize,
-    tone: StickyNoteTone,
-    text: SharedString,
-    /// 窓の左上からの位置。
-    /// しまっている間も、出したときに戻る場所として残す。
-    position: Point<Pixels>,
-    stowed: Option<Stowed>,
-    /// ゴミ箱に入っている。
-    trashed: bool,
-}
-
-/// 後ろのものほど手前に出す。
-type Notes = Rc<RefCell<Vec<Note>>>;
-
-#[derive(Default)]
-pub struct StickyNotes {
-    works: RefCell<HashMap<WorkId, Notes>>,
-}
+pub struct StickyNotes;
 
 impl Plugin for StickyNotes {
     fn manifest(&self) -> &'static Manifest {
@@ -78,14 +57,13 @@ impl Plugin for StickyNotes {
 
     fn activate(
         &self,
-        work: WorkId,
+        items: Rc<dyn Items>,
         access: Access,
         window: &mut Window,
         cx: &mut App,
     ) -> Contributions {
         let editable = access == Access::Full;
-        let notes = self.works.borrow_mut().entry(work).or_default().clone();
-        let board = cx.new(|cx| Board::new(notes, editable, window, cx));
+        let board = cx.new(|cx| Board::new(items, editable, window, cx));
         let bin = cx.new(|cx| Bin::new(board.clone(), cx));
         let shelf = cx.new(|cx| Shelf::new(board.clone(), window, cx));
         Contributions {

@@ -5,7 +5,14 @@
 
 use std::{env, io};
 
-use axum::{Router, routing::get};
+use axum::{
+    Router,
+    extract::Request,
+    http::{HeaderValue, header::CACHE_CONTROL},
+    middleware::{self, Next},
+    response::Response,
+    routing::get,
+};
 use tokio::net::TcpListener;
 use tower_http::services::ServeDir;
 
@@ -16,9 +23,25 @@ async fn main() -> io::Result<()> {
 
     let app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .fallback_service(ServeDir::new(site).precompressed_br().precompressed_gzip());
+        .fallback_service(ServeDir::new(site).precompressed_br().precompressed_gzip())
+        .layer(middleware::from_fn(cache));
 
     let listener = TcpListener::bind(&addr).await?;
     println!("http://{}", listener.local_addr()?);
     axum::serve(listener, app).await
+}
+
+/// 名前に中身の印が付いたものは、ずっと残してよい。ほかは、使う前に毎回確かめさせる。
+async fn cache(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let marked = path.starts_with("/app-") || path.starts_with("/fonts-");
+    let mut response = next.run(request).await;
+    let kept = if marked && response.status().is_success() {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    let headers = response.headers_mut();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static(kept));
+    response
 }

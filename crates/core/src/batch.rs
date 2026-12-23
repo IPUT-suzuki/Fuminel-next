@@ -1,0 +1,111 @@
+//! 変更と、そのまとまり。
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Field, Id, Order, Value};
+
+/// 1つの変更。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Op {
+    /// 項目を書く。`None` なら消す。
+    Set(Id, Field, Option<Value>),
+    /// 段落を書く。消されていても元に戻せるように、置く場所も持つ。
+    Write {
+        id: Id,
+        of: Id,
+        order: Order,
+        /// 書いた人が見ていた版の番号。新しい段落なら 0。
+        base: u64,
+        /// `None` なら消す。
+        text: Option<Arc<str>>,
+    },
+    /// ぶつかった段落の版から、`keep` を選ぶ。`seen` は、選んだ人に見えていた版。
+    Choose { id: Id, keep: u64, seen: Vec<u64> },
+}
+
+/// まとめて当てる変更。当てる順番も、番号も、これを1つとして数える。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Batch {
+    pub(crate) ops: Vec<Op>,
+}
+
+impl Batch {
+    /// 同じまとまりの中で書いた版を指す番号。
+    pub(crate) const SELF: u64 = u64::MAX;
+
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    /// 変更を足す。同じ所を続けて書いたときは、あとのものだけを残す。
+    pub(crate) fn push(&mut self, op: Op) {
+        // 段落の当て方は、ロックや選択の前と後で変わる。その順番が入れ替わるまとめ方はしない。
+        let bars = |op: &Op| match op {
+            Op::Set(_, field, _) => matches!(field, Field::Locked | Field::Place),
+            Op::Choose { .. } => true,
+            Op::Write { .. } => false,
+        };
+        let writes = |op: &Op| !matches!(op, Op::Set(..));
+        let since = |stop: &dyn Fn(&Op) -> bool| {
+            let last = self.ops.iter().rposition(stop);
+            last.map_or(0, |at| at + 1)
+        };
+        let found = match &op {
+            Op::Set(id, field, _) => {
+                let since = if bars(&op) { since(&writes) } else { 0 };
+                let same = |old: &Op| matches!(old, Op::Set(a, b, _) if a == id && b == field);
+                (since..self.ops.len()).find(|at| same(&self.ops[*at]))
+            }
+            Op::Write { id, .. } => {
+                let same = |old: &Op| matches!(old, Op::Write { id: old, .. } if old == id);
+                (since(&bars)..self.ops.len()).rfind(|at| same(&self.ops[*at]))
+            }
+            Op::Choose { .. } => None,
+        };
+        match (found.map(|at| (at, &mut self.ops[at])), op) {
+            (
+                Some((at, Op::Write { base, text, .. })),
+                Op::Write {
+                    base: new_base,
+                    text: new_text,
+                    ..
+                },
+            ) if new_base == Self::SELF => {
+                // このまとまりで足した段落を、このまとまりで消した。
+                if *base == 0 && new_text.is_none() {
+                    self.ops.remove(at);
+                } else {
+                    *text = new_text;
+                }
+            }
+            // 項目は、あとから書いた順番に当てる。
+            (Some((at, Op::Set(..))), op @ Op::Set(..)) => {
+                self.ops.remove(at);
+                self.ops.push(op);
+            }
+            (_, op) => self.ops.push(op),
+        }
+    }
+
+    /// 版の番号 `from` を指す所を、`to` に替える。
+    pub(crate) fn renumber(&mut self, from: u64, to: u64) {
+        for op in &mut self.ops {
+            match op {
+                Op::Set(..) => {}
+                Op::Write { base, .. } => replace(base, from, to),
+                Op::Choose { keep, seen, .. } => {
+                    replace(keep, from, to);
+                    seen.iter_mut().for_each(|seen| replace(seen, from, to));
+                }
+            }
+        }
+    }
+}
+
+fn replace(seq: &mut u64, from: u64, to: u64) {
+    if *seq == from {
+        *seq = to;
+    }
+}

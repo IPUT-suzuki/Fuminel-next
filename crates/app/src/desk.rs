@@ -8,6 +8,7 @@ use egpui::{
     ActiveTheme, DragChip, DropHighlight, Icon, IconButton, IconName, PanelEmpty, PopupMenu,
     PopupMenuItem, ResizeHandle, TabStrip, TabStripHandle, TabStripItem, TooltipSide,
 };
+use fuminel_core::Id;
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, HitboxBehavior,
     LongPressEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
@@ -15,13 +16,13 @@ use gpui::{
 };
 
 use crate::{
-    assets::{PANEL_RIGHT, TEXT_HORIZONTAL, TEXT_VERTICAL},
+    assets::{PANEL_RIGHT, REDO, TEXT_HORIZONTAL, TEXT_VERTICAL},
     display::Display,
-    editor::{Editor, Focused},
+    editor::Editor,
+    frame::{TOP_HEIGHT, is_compact},
     look::tab_strip,
-    outline::{Grabbed, Id, Outline, Selected, Sent},
-    shell::{TOP_HEIGHT, is_compact},
-    typeset,
+    outline::{Grabbed, Outline, Selected, Sent},
+    vertical::Focused,
 };
 
 /// 境目を動かして狭くできる幅。
@@ -208,7 +209,7 @@ impl Desk {
             right_open: false,
             _outline: events,
         };
-        let vertical = Display::get(cx).vertical && typeset::available(cx);
+        let vertical = Display::get(cx).vertical;
         desk.panes.push(match first {
             Some(id) => Pane::new(desk.new_tab(id, vertical, window, cx), vertical),
             None => Pane {
@@ -374,7 +375,7 @@ impl Desk {
     }
 
     pub fn turn_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.shown_tab().is_some() && typeset::available(cx) {
+        if self.shown_tab().is_some() {
             self.turn(self.active, window, cx);
         }
     }
@@ -583,10 +584,9 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let added = self
+        let id = self
             .outline
             .update(cx, |outline, cx| outline.add_episode(chapter, cx));
-        let Some(id) = added else { return };
         self.active = pane;
         self.open(id, window, cx);
         self.activate(pane, cx);
@@ -781,11 +781,37 @@ impl Desk {
             )
             .on_select(cx.listener(move |desk, tab: &usize, _, cx| desk.show_tab(index, *tab, cx)))
             .on_close(cx.listener(move |desk, tab: &usize, _, cx| desk.close_tab(index, *tab, cx)))
-            .when(!pane.tabs.is_empty() && typeset::available(cx), |strip| {
+            .when(!pane.tabs.is_empty(), |strip| {
                 let (label, icon) = if pane.vertical {
                     ("横書きにする", TEXT_HORIZONTAL)
                 } else {
                     ("縦書きにする", TEXT_VERTICAL)
+                };
+                let undo = |id: &'static str, icon, label, redo: bool, can: bool| {
+                    IconButton::new((id, index), icon, label)
+                        .tooltip_side(TooltipSide::Left)
+                        .disabled(!can)
+                        .keep_focus(true)
+                        .on_click(cx.listener(move |desk, _, _, cx| {
+                            if let Some(Page::Episode(editor)) = desk.panes[index].page().cloned() {
+                                editor.update(cx, |editor, cx| editor.undo(redo, cx));
+                            }
+                        }))
+                };
+                let strip = match pane.page() {
+                    None => strip,
+                    Some(Page::Episode(editor)) => {
+                        let (can_undo, can_redo) = editor.read(cx).can_undo(cx);
+                        strip
+                            .trailing(undo(
+                                "undo",
+                                Icon::new(IconName::Undo2),
+                                "元に戻す",
+                                false,
+                                can_undo,
+                            ))
+                            .trailing(undo("redo", Icon::path(REDO), "やり直す", true, can_redo))
+                    }
                 };
                 strip.trailing(
                     IconButton::new(("turn", index), Icon::path(icon), label)

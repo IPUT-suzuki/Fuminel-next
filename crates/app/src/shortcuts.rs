@@ -1,6 +1,6 @@
 //! キーで呼べる操作と、その割り当て。端末ごとに覚える。
 
-use gpui::{App, Keystroke};
+use gpui::{App, Global, Keystroke};
 
 use crate::host;
 
@@ -154,14 +154,18 @@ impl Keys {
         (!held).then_some(&self.key)
     }
 
-    /// 割り当てられなければ、その理由。
-    pub fn refused(&self) -> Option<&'static str> {
+    /// 割り当てられなければ、その理由。キーの名前は、使っている端末に合わせる。
+    pub fn refused(&self, mac: bool) -> Option<&'static str> {
         let function = self
             .key
             .strip_prefix('f')
             .is_some_and(|n| n.parse::<u8>().is_ok());
         if !(self.secondary || self.other || self.alt || function) {
-            return Some("Ctrl や Alt と一緒に押してください。");
+            return Some(if mac {
+                "⌘ や Option と一緒に押してください。"
+            } else {
+                "Ctrl や Alt と一緒に押してください。"
+            });
         }
         let editing = matches!(
             self.key.as_str(),
@@ -204,6 +208,20 @@ impl Keys {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Shortcuts(Vec<(Command, Option<Keys>)>);
 
+impl Global for Shortcuts {}
+
+/// 残してあるキーを読む。
+pub(crate) fn init(cx: &mut App) {
+    let saved = host::get(cx).load(KEY).unwrap_or_default();
+    cx.set_global(Shortcuts::read(&saved));
+}
+
+/// キーを変えて、残す。
+pub(crate) fn change(cx: &mut App, edit: impl FnOnce(&mut Shortcuts)) {
+    edit(cx.global_mut());
+    host::get(cx).save(KEY, &Shortcuts::get(cx).write());
+}
+
 impl Default for Shortcuts {
     fn default() -> Self {
         Self(
@@ -215,12 +233,8 @@ impl Default for Shortcuts {
 }
 
 impl Shortcuts {
-    pub fn load(cx: &App) -> Self {
-        Self::read(&host::get(cx).load(KEY).unwrap_or_default())
-    }
-
-    pub fn save(&self, cx: &App) {
-        host::get(cx).save(KEY, &self.write());
+    pub fn get(cx: &App) -> &Self {
+        cx.global()
     }
 
     /// はじめのキーから変えたものだけを、1行に1つずつ残す。
@@ -295,7 +309,7 @@ mod tests {
         for command in Command::all() {
             if let Some(keys) = shortcuts.of(command) {
                 assert_eq!(shortcuts.find(keys), Some(command));
-                assert_eq!(keys.refused(), None);
+                assert_eq!(keys.refused(false), None);
             }
         }
     }

@@ -5,7 +5,6 @@ use gpui::{App, BorrowAppContext, Global, Pixels, SharedString, WindowAppearance
 use crate::{host, typeset};
 
 const KEY: &str = "display";
-const MINCHO_FILE: &str = "NotoSerifJP-Regular.otf";
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Brightness {
@@ -38,9 +37,16 @@ impl Face {
             Self::Mincho => "明朝",
         }
     }
+
+    fn file(self) -> &'static str {
+        match self {
+            Self::Gothic => "NotoSansCJKjp-Regular-Subset.otf",
+            Self::Mincho => "NotoSerifJP-Regular.otf",
+        }
+    }
 }
 
-/// 明朝は大きいので、選んだときに読み込む。
+/// 書体の読み込み。どれも大きいので画面を開いてから読み、明朝は選んだときに読む。
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Loading {
     NotYet,
@@ -62,7 +68,8 @@ pub(crate) struct Display {
     pub measure: f32,
     /// 作品を初めて開いたときに、縦書きで出す。
     pub vertical: bool,
-    pub mincho: Loading,
+    gothic: Loading,
+    mincho: Loading,
 }
 
 impl Global for Display {}
@@ -76,6 +83,7 @@ impl Default for Display {
             leading: 190.,
             measure: 40.,
             vertical: false,
+            gothic: Loading::NotYet,
             mincho: Loading::NotYet,
         }
     }
@@ -84,6 +92,20 @@ impl Default for Display {
 impl Display {
     pub fn get(cx: &App) -> Self {
         *cx.global::<Self>()
+    }
+
+    pub fn loading(&self, face: Face) -> Loading {
+        match face {
+            Face::Gothic => self.gothic,
+            Face::Mincho => self.mincho,
+        }
+    }
+
+    fn loading_mut(&mut self, face: Face) -> &mut Loading {
+        match face {
+            Face::Gothic => &mut self.gothic,
+            Face::Mincho => &mut self.mincho,
+        }
     }
 
     /// いま描ける書体。
@@ -172,7 +194,7 @@ pub(crate) const MEASURES: [(f32, &str); 3] = [(30., "30字"), (40., "40字"), (
 pub(crate) fn init(cx: &mut App) {
     let saved = host::get(cx).load(KEY).unwrap_or_default();
     cx.set_global(Display::read(&saved));
-    load_mincho(cx);
+    load_fonts(cx);
 }
 
 /// 値を変えて、この端末に残す。
@@ -182,27 +204,34 @@ pub(crate) fn change(cx: &mut App, edit: impl FnOnce(&mut Display)) {
     let display = Display::get(cx);
     host::get(cx).save(KEY, &display.write());
     if display.chosen != before {
-        load_mincho(cx);
+        load_fonts(cx);
     }
 }
 
-/// 明朝を選んでいて、まだ無ければ読み込む。
-fn load_mincho(cx: &mut App) {
-    let display = Display::get(cx);
-    if display.chosen != Face::Mincho || matches!(display.mincho, Loading::Now | Loading::Done) {
+/// 要る書体で、まだ無いものを読み込む。前に読み込めなかったものも、もう一度試す。
+pub(crate) fn load_fonts(cx: &mut App) {
+    load(Face::Gothic, cx);
+    if Display::get(cx).chosen == Face::Mincho {
+        load(Face::Mincho, cx);
+    }
+}
+
+fn load(face: Face, cx: &mut App) {
+    if matches!(Display::get(cx).loading(face), Loading::Now | Loading::Done) {
         return;
     }
-    cx.global_mut::<Display>().mincho = Loading::Now;
-    let request = host::get(cx).font(MINCHO_FILE);
+    *cx.global_mut::<Display>().loading_mut(face) = Loading::Now;
+    let request = host::get(cx).font(face.file());
     cx.spawn(async move |cx| {
         let font = request.await;
         cx.update(|cx| {
-            let added = font.is_ok_and(|font| typeset::add_mincho(font, cx));
-            cx.global_mut::<Display>().mincho = if added {
+            let added = font.is_ok_and(|font| typeset::add_font(face, font, cx));
+            *cx.global_mut::<Display>().loading_mut(face) = if added {
                 Loading::Done
             } else {
                 Loading::Failed
             };
+            cx.refresh_windows();
         });
     })
     .detach();

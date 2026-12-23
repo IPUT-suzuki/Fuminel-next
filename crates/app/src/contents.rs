@@ -1,0 +1,180 @@
+//! 作品の章と話。文書の中身から、画面に出す形を作る。
+
+use std::collections::HashMap;
+
+use fuminel_core::{Field, Id, Parent, Replica, State};
+use gpui::SharedString;
+
+/// 章と話に共通のもの。
+pub(crate) struct Entry {
+    pub id: Id,
+    pub title: SharedString,
+    /// 本文を書き換えられない。章に掛けると、中の話すべてに効く。
+    pub locked: bool,
+    /// 通読のときに出さない。通読は、まだ無い。
+    pub hidden: bool,
+    pub pinned: bool,
+    /// 消してゴミ箱にある。消したときに一覧に出ていた名前を持つ。
+    pub trashed: Option<SharedString>,
+}
+
+impl Entry {
+    fn new(id: Id, state: &State) -> Self {
+        let text = |field| {
+            state
+                .text(id, field)
+                .map(|text| SharedString::from(text.clone()))
+        };
+        Self {
+            id,
+            title: text(Field::Title).unwrap_or_default(),
+            locked: state.flag(id, Field::Locked),
+            hidden: state.flag(id, Field::Hidden),
+            pinned: state.flag(id, Field::Pinned),
+            trashed: text(Field::Trashed),
+        }
+    }
+
+    pub fn listed(&self) -> bool {
+        self.trashed.is_none()
+    }
+}
+
+pub(crate) struct Chapter {
+    pub entry: Entry,
+    pub episodes: Vec<Episode>,
+}
+
+impl Chapter {
+    /// ゴミ箱に入れていない話。
+    pub fn listed(&self) -> impl Iterator<Item = &Episode> {
+        self.episodes.iter().filter(|e| e.entry.listed())
+    }
+}
+
+pub(crate) struct Episode {
+    pub entry: Entry,
+    pub text: SharedString,
+    /// 本文が変わったかを見分ける番号。
+    revision: u64,
+}
+
+/// 名前を付けていなければ、並び順の番号で呼ぶ。
+pub(crate) fn chapter_name(index: usize, chapter: &Chapter) -> SharedString {
+    name(&chapter.entry.title, index, "章")
+}
+
+/// 話の番号は、章をまたいで続ける。
+pub(crate) fn episode_name(index: usize, episode: &Episode) -> SharedString {
+    name(&episode.entry.title, index, "話")
+}
+
+fn name(title: &SharedString, index: usize, unit: &str) -> SharedString {
+    if title.is_empty() {
+        format!("第{}{unit}", index + 1).into()
+    } else {
+        title.clone()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Contents {
+    pub chapters: Vec<Chapter>,
+}
+
+impl Contents {
+    pub fn new(replica: &Replica) -> Self {
+        let mut contents = Self::default();
+        contents.update(replica);
+        contents
+    }
+
+    /// 文書の中身に合わせる。変わっていない本文は、作り直さない。
+    pub fn update(&mut self, replica: &Replica) {
+        let state = replica.state();
+        let before = std::mem::take(&mut self.chapters);
+        let mut texts: HashMap<Id, (SharedString, u64)> = before
+            .into_iter()
+            .flat_map(|chapter| chapter.episodes)
+            .map(|episode| (episode.entry.id, (episode.text, episode.revision)))
+            .collect();
+        let children = state.children();
+        let of = |parent| children.get(&parent).into_iter().flatten().copied();
+        let mut episode = |id| {
+            let revision = replica.text_revision(id);
+            let kept = texts.remove(&id).filter(|(_, at)| *at == revision);
+            let (text, revision) = kept.unwrap_or_else(|| (replica.text(id).into(), revision));
+            Episode {
+                entry: Entry::new(id, state),
+                text,
+                revision,
+            }
+        };
+        self.chapters = of(Parent::Root)
+            .map(|id| Chapter {
+                entry: Entry::new(id, state),
+                episodes: of(Parent::Node(id)).map(&mut episode).collect(),
+            })
+            .collect();
+    }
+
+    /// ゴミ箱に入れていない章。
+    pub fn listed(&self) -> impl Iterator<Item = &Chapter> {
+        self.chapters.iter().filter(|c| c.entry.listed())
+    }
+
+    /// ゴミ箱に入れていない話の、名前と本文。
+    pub fn episodes(&self) -> impl Iterator<Item = (Id, SharedString, &SharedString)> {
+        let episodes = self.listed().flat_map(Chapter::listed).enumerate();
+        episodes.map(|(index, episode)| {
+            let name = episode_name(index, episode);
+            (episode.entry.id, name, &episode.text)
+        })
+    }
+
+    pub fn entry(&self, id: Id) -> Option<&Entry> {
+        let entries = self.chapters.iter().flat_map(|chapter| {
+            let episodes = chapter.episodes.iter().map(|episode| &episode.entry);
+            std::iter::once(&chapter.entry).chain(episodes)
+        });
+        entries.into_iter().find(|entry| entry.id == id)
+    }
+
+    /// 一覧に出す名前。
+    pub fn name(&self, id: Id) -> SharedString {
+        let chapter = self
+            .listed()
+            .enumerate()
+            .find(|(_, chapter)| chapter.entry.id == id)
+            .map(|(index, chapter)| chapter_name(index, chapter));
+        let episode = || {
+            self.episodes()
+                .find(|(episode, ..)| *episode == id)
+                .map(|(_, name, _)| name)
+        };
+        chapter.or_else(episode).unwrap_or_default()
+    }
+
+    /// 話の本文。
+    pub fn text(&self, id: Id) -> SharedString {
+        let episodes = self.chapters.iter().flat_map(|chapter| &chapter.episodes);
+        episodes
+            .into_iter()
+            .find(|episode| episode.entry.id == id)
+            .map(|episode| episode.text.clone())
+            .unwrap_or_default()
+    }
+
+    /// 話の本文を書き換えられない。
+    pub fn locked(&self, id: Id) -> bool {
+        self.chapters.iter().any(|chapter| {
+            let mut episodes = chapter.episodes.iter();
+            episodes.any(|e| e.entry.id == id && (e.entry.locked || chapter.entry.locked))
+        })
+    }
+
+    /// 話が、ゴミ箱に入らずに一覧にある。
+    pub fn has(&self, id: Id) -> bool {
+        self.episodes().any(|(episode, ..)| episode == id)
+    }
+}

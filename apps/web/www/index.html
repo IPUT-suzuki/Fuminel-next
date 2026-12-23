@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja">
+<html lang="ja" data-fonts="./{{fonts}}">
   <head>
     <meta charset="utf-8" />
     <meta
@@ -8,6 +8,9 @@
     />
     <title>Fuminel</title>
     <link rel="icon" href="data:," />
+    <link rel="modulepreload" href="./{{app}}/disk.js" />
+    <link rel="modulepreload" href="./{{app}}/tab.js" />
+    <link rel="modulepreload" href="./{{app}}/fuminel_web.js" />
     <link rel="license" href="./licenses.txt" />
     <style>
       html,
@@ -28,10 +31,15 @@
         font: 14px/1.7 system-ui;
         background: Canvas;
       }
+      #status button {
+        margin-top: 16px;
+        padding: 6px 16px;
+        font: inherit;
+      }
     </style>
   </head>
   <body>
     <div id="status" role="status">Fuminel を開いています…</div>
-    <script type="module" src="./main.js"></script>
+    <script type="module" src="./{{app}}/main.js"></script>
   </body>
 </html>

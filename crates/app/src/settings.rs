@@ -1,26 +1,32 @@
 //! 設定のページ。左の面で分類を選び、右の面に中身を出す。
 
+mod account;
+mod display;
+mod plugins;
+mod shortcuts;
+
 use egpui::{
-    ActiveTheme, Badge, Button, ButtonSize, ButtonVariant, Icon, IconName, ListRow, NumberField,
-    PanelHeading, PanelNote, PluginCard, SearchField, SettingGroup, SettingRow, StretchSwitch,
-    WaveSlider,
+    ActiveTheme, Icon, IconName, ListRow, PanelHeading, PanelNote, SearchField, TextInput,
+    TextInputEvent,
     chart::SegmentedControl,
-    form::{Select, SelectOption},
-    number_field::NumberChanged,
     scrollbar::{self, Scrollbar},
 };
-use fuminel_plugin::{Access, Tier, fold};
+use fuminel_plugin::fold;
 use gpui::{
-    AnyElement, App, Context, Entity, FontWeight, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    ScrollHandle, Subscription, Window, div, prelude::*, px,
 };
 
 use crate::{
     assets::{KEYBOARD, PUZZLE},
-    display::{self, Brightness, Display, Face, LEADINGS, Loading, MEASURES, SIZES},
+    display::Display,
+    frame::{is_compact, page_frame, side_panel},
+    plugins::Plugins,
     scroll::stop_at_ends,
-    shell::{Entry, Shell, page_frame, side_panel},
-    shortcuts::{self, Command, Keys, Shortcuts},
+    shortcuts::Command,
 };
+use display::Fields;
+use shortcuts::Recording;
 
 /// 中身の幅の上限。どの分類でも揃える。広すぎると、項目の名前と右端のボタンが離れて見にくい。
 const WIDTH: f32 = 760.;
@@ -50,7 +56,7 @@ const DISPLAY_ITEMS: [&str; 6] = [
 
 /// 設定の分類。
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Section {
+enum Section {
     Account,
     Display,
     Shortcuts,
@@ -75,13 +81,15 @@ impl Section {
     }
 
     /// 題の下に出す説明。
-    fn note(self) -> Option<&'static str> {
+    fn note(self, mac: bool) -> Option<&'static str> {
         match self {
             Self::Account => Some("仮の画面です。中身は見本で、ボタンはまだ動きません。"),
             Self::Display => None,
-            Self::Shortcuts if cfg!(target_family = "wasm") => Some(
-                "キーを押すと変えられます。Ctrl + W・T・N など、ブラウザが先に使うキーは選べません。",
-            ),
+            Self::Shortcuts if cfg!(target_family = "wasm") => Some(if mac {
+                "キーを押すと変えられます。⌘ + W・T・N など、ブラウザが先に使うキーは選べません。"
+            } else {
+                "キーを押すと変えられます。Ctrl + W・T・N など、ブラウザが先に使うキーは選べません。"
+            }),
             Self::Shortcuts => Some("キーを押すと変えられます。"),
             Self::Plugins => Some("使う機能を選んで、足します。オンとオフは、端末ごとに覚えます。"),
         }
@@ -97,51 +105,130 @@ impl Section {
     }
 }
 
-/// キーの入力を待っている操作。押したキーが使えなければ、その理由も持つ。
-pub(crate) struct Recording {
-    command: Command,
-    refused: Option<&'static str>,
+/// 利用者が分類を選んだ。
+pub(crate) struct Chosen;
+
+pub(crate) struct Settings {
+    section: Section,
+    plugins: Entity<Plugins>,
+    /// キーの入力を待っている操作。
+    recording: Option<Recording>,
+    fields: Fields,
+    /// プラグインの一覧の絞り込み。`None` なら全部、`Some` ならオンかオフのもの。
+    plugin_filter: Option<bool>,
+    plugin_search: Entity<TextInput>,
+    search: Entity<TextInput>,
+    scroll: ScrollHandle,
+    /// 画面の枠の焦点。キーの入力を待つ間は、ここで受ける。
+    frame: FocusHandle,
+    /// 右の面の幅と、左の面が開いているか。画面の枠が、描く前に決める。
+    pub width: f32,
+    pub side_open: bool,
+    _searches: [Subscription; 2],
+    _display: Subscription,
+    _plugins: Subscription,
 }
 
-impl Shell {
+impl EventEmitter<Chosen> for Settings {}
+
+impl Settings {
+    pub fn new(
+        plugins: Entity<Plugins>,
+        frame: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let [search, plugin_search] = ["検索", "プラグインを検索"].map(|placeholder| {
+            cx.new(|cx| {
+                TextInput::new(window, cx)
+                    .placeholder(placeholder)
+                    .text_size(px(13.))
+            })
+        });
+        let searches = [&search, &plugin_search].map(|search| {
+            cx.subscribe(search, |_, search, event, cx| match event {
+                TextInputEvent::Change => cx.notify(),
+                TextInputEvent::Escape => {
+                    search.update(cx, |search, cx| search.clear(cx));
+                    cx.notify();
+                }
+                _ => {}
+            })
+        });
+        Self {
+            section: Section::Account,
+            recording: None,
+            fields: Fields::new(window, cx),
+            plugin_filter: None,
+            plugin_search,
+            search,
+            scroll: ScrollHandle::new(),
+            frame,
+            width: 0.,
+            side_open: true,
+            _searches: searches,
+            _display: cx.observe_global::<Display>(|settings, cx| settings.fields.follow(cx)),
+            _plugins: cx.observe(&plugins, |_, _, cx| cx.notify()),
+            plugins,
+        }
+    }
+
+    /// 開き直したときのために、はじめの分類に戻す。
+    pub fn reset(&mut self, cx: &mut Context<Self>) {
+        self.section = Section::Account;
+        self.recording = None;
+        self.scroll = ScrollHandle::new();
+        self.plugin_filter = None;
+        for search in [&self.search, &self.plugin_search] {
+            search.update(cx, |search, cx| search.clear(cx));
+        }
+        cx.notify();
+    }
+
+    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.search.focus_handle(cx), cx);
+    }
+
+    fn choose(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.section = section;
+        self.recording = None;
+        self.scroll = ScrollHandle::new();
+        cx.emit(Chosen);
+        cx.notify();
+    }
+
     /// 検索の言葉が、分類の名前か、その中の項目に当たるか。
-    fn finds(&self, section: Section, word: &str) -> bool {
+    fn finds(&self, section: Section, word: &str, cx: &App) -> bool {
         let hit = |text: &str| fold(text).contains(word);
         hit(section.name())
             || match section {
                 Section::Account => ACCOUNT_ITEMS.iter().any(|item| hit(item)),
                 Section::Display => DISPLAY_ITEMS.iter().any(|item| hit(item)),
                 Section::Shortcuts => Command::all().any(|command| hit(command.name())),
-                Section::Plugins => self.entries.iter().any(|entry| {
-                    let manifest = entry.plugin.manifest();
+                Section::Plugins => self.plugins.read(cx).entries().iter().any(|entry| {
+                    let manifest = entry.manifest();
                     hit(manifest.name) || hit(manifest.description)
                 }),
             }
     }
 
     /// 左の面。検索欄の下に、分類を並べる。
-    pub(crate) fn settings_side(
-        &self,
-        section: Section,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    fn side(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().text_secondary;
-        let typed = self.settings_search.read(cx).value().trim().to_owned();
+        let typed = self.search.read(cx).value().trim().to_owned();
         let word = fold(&typed);
         let ink = cx.theme().text_primary;
         let mut groups = Vec::new();
         for (name, sections) in Section::GROUPS {
             let rows: Vec<_> = sections
                 .into_iter()
-                .filter(|each| self.finds(*each, &word))
+                .filter(|each| self.finds(*each, &word, cx))
                 .map(|each| {
                     ListRow::new(each.name())
-                        .selected(each == section)
+                        .selected(each == self.section)
                         .text_color(ink)
                         .gap(px(8.))
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            shell.show_settings(each, window, cx)
-                        }))
+                        .on_click(cx.listener(move |settings, _, _, cx| settings.choose(each, cx)))
                         .child(each.icon().size(px(16.)).color(muted))
                         .child(each.name())
                 })
@@ -169,38 +256,39 @@ impl Shell {
             .flex_col()
             .gap(px(14.))
             .text_size(px(13.))
-            .child(SearchField::new(&self.settings_search).clear_label("検索をやめる"))
+            .child(SearchField::new(&self.search).clear_label("検索をやめる"))
             .children(groups)
             .children(nothing)
+            .into_any_element()
     }
+}
 
+/// 左の面。
+pub(crate) fn side(settings: &Entity<Settings>, cx: &mut App) -> AnyElement {
+    settings.update(cx, |settings, cx| settings.side(cx))
+}
+
+impl Render for Settings {
     /// 右の面。左の面が閉じているときは、上で分類を選べるようにする。
-    pub(crate) fn settings_page(
-        &self,
-        section: Section,
-        side_open: bool,
-        compact: bool,
-        width: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let two_columns = width >= TWO_COLUMNS;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (section, compact) = (self.section, is_compact(window));
+        let two_columns = self.width >= TWO_COLUMNS;
         let content = match section {
-            Section::Account => account(),
-            Section::Display => display_page(&self.fields, compact, cx),
+            Section::Account => account::page(),
+            Section::Display => display::page(&self.fields, compact, cx),
             Section::Shortcuts => self.shortcuts_page(two_columns, cx),
-            Section::Plugins => self.plugins(compact, two_columns, cx),
+            Section::Plugins => self.plugins_page(compact, two_columns, cx),
         };
-        let picker = (!side_open).then(|| {
+        let picker = (!self.side_open).then(|| {
             let mut picker = SegmentedControl::new("sections", section);
             for each in Section::ALL {
                 picker = picker.option(each, each.name());
             }
-            picker.on_change(cx.listener(|shell, section: &Section, window, cx| {
-                shell.show_settings(*section, window, cx)
-            }))
+            picker.on_change(
+                cx.listener(|settings, section: &Section, _, cx| settings.choose(*section, cx)),
+            )
         });
-        let scroll = &self.settings_scroll;
+        let scroll = &self.scroll;
         let long = Scrollbar::shown(scroll, true);
         let (side, top) = if compact { (14., 12.) } else { (32., 18.) };
         page_frame(compact, cx.theme())
@@ -244,12 +332,14 @@ impl Shell {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(section.name()),
                                     )
-                                    .children(section.note().map(|note| {
-                                        div()
-                                            .text_size(px(13.))
-                                            .text_color(cx.theme().text_secondary)
-                                            .child(note)
-                                    })),
+                                    .children(section.note(cx.platform_info().is_mac()).map(
+                                        |note| {
+                                            div()
+                                                .text_size(px(13.))
+                                                .text_color(cx.theme().text_secondary)
+                                                .child(note)
+                                        },
+                                    )),
                             )
                             .child(content),
                     ),
@@ -266,535 +356,5 @@ impl Shell {
                 cx,
             ))
             .child(stop_at_ends(scroll))
-            .into_any_element()
     }
-
-    fn shortcuts_page(&self, two_columns: bool, cx: &mut Context<Self>) -> AnyElement {
-        let mut group = |name: &'static str, commands: &[Command]| {
-            let rows: Vec<_> = commands
-                .iter()
-                .map(|command| self.shortcut_row(*command, cx))
-                .collect();
-            SettingGroup::new(name).rows(rows)
-        };
-        let (writing, screen) = (
-            group("執筆", &shortcuts::WRITING),
-            group("画面", &shortcuts::SCREEN),
-        );
-        let changed = self.shortcuts != Shortcuts::default();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(18.))
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(if two_columns { 2 } else { 1 })
-                    .gap(px(18.))
-                    .child(writing)
-                    .child(screen),
-            )
-            .child(
-                div().flex().child(
-                    Button::new("reset-shortcuts")
-                        .label("はじめのキーに戻す")
-                        .size(ButtonSize::Sm)
-                        .variant(ButtonVariant::Outline)
-                        .disabled(!changed)
-                        .on_click(cx.listener(|shell, _, _, cx| {
-                            shell.recording = None;
-                            shell.shortcuts = Shortcuts::default();
-                            shell.shortcuts.save(cx);
-                            cx.notify();
-                        })),
-                ),
-            )
-            .into_any_element()
-    }
-
-    fn shortcut_row(&self, command: Command, cx: &mut Context<Self>) -> SettingRow {
-        let recording = self
-            .recording
-            .as_ref()
-            .filter(|recording| recording.command == command);
-        let mac = cx.platform_info().is_mac();
-        let label = match (recording, self.shortcuts.of(command)) {
-            (Some(_), _) => "キーを入力".to_owned(),
-            (None, Some(keys)) => keys.label(mac),
-            (None, None) => "なし".to_owned(),
-        };
-        let row = SettingRow::new(command.name()).control(
-            Button::new(command.id())
-                .label(label)
-                .size(ButtonSize::Sm)
-                .variant(match recording {
-                    Some(_) => ButtonVariant::Primary,
-                    None => ButtonVariant::Outline,
-                })
-                .on_click(cx.listener(move |shell, _, window, cx| {
-                    let waiting = shell.recording.take();
-                    if waiting.is_none_or(|recording| recording.command != command) {
-                        shell.recording = Some(Recording {
-                            command,
-                            refused: None,
-                        });
-                    }
-                    // Enter や Space が、このボタンを押すことにならないようにする。
-                    shell.focus_frame(window, cx);
-                    cx.notify();
-                })),
-        );
-        match recording {
-            Some(recording) => row.description(
-                recording
-                    .refused
-                    .unwrap_or("Esc でやめます。Backspace でキーを外します。"),
-            ),
-            None => row,
-        }
-    }
-
-    /// 待っている操作に、押したキーを割り当てる。
-    pub(crate) fn record(&mut self, keys: Keys, cx: &mut Context<Self>) {
-        let Some(recording) = &mut self.recording else {
-            return;
-        };
-        let command = recording.command;
-        cx.notify();
-        let keys = match keys.plain() {
-            Some("escape") => {
-                self.recording = None;
-                return;
-            }
-            Some("backspace" | "delete") => None,
-            _ => {
-                recording.refused = keys.refused();
-                if recording.refused.is_some() {
-                    return;
-                }
-                Some(keys)
-            }
-        };
-        self.recording = None;
-        self.shortcuts.set(command, keys);
-        self.shortcuts.save(cx);
-    }
-
-    /// プラグインの一覧。オンかオフか、名前か説明の言葉で絞れる。
-    fn plugins(&self, compact: bool, two_columns: bool, cx: &mut Context<Self>) -> AnyElement {
-        let on = |entry: &Entry| entry.access != Access::Off;
-        let all = self.entries.len();
-        let used = self.entries.iter().filter(|entry| on(entry)).count();
-        let filter = SegmentedControl::new("plugin-filter", self.plugin_filter)
-            .option(None, format!("すべて {all}"))
-            .option(Some(true), format!("オン {used}"))
-            .option(Some(false), format!("オフ {}", all - used))
-            .on_change(cx.listener(|shell, filter: &Option<bool>, _, cx| {
-                shell.plugin_filter = *filter;
-                cx.notify();
-            }));
-        let word = fold(self.plugin_search.read(cx).value());
-        let cards: Vec<_> = self
-            .entries
-            .iter()
-            .filter(|entry| self.plugin_filter.is_none_or(|wanted| wanted == on(entry)))
-            .filter(|entry| {
-                let manifest = entry.plugin.manifest();
-                [manifest.name, manifest.description]
-                    .iter()
-                    .any(|text| fold(text).contains(&word))
-            })
-            .map(|entry| self.plugin_card(entry, cx))
-            .collect();
-        let nothing = cards
-            .is_empty()
-            .then(|| PanelNote::new("当てはまるプラグインはありません。"));
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(
-                div()
-                    .flex()
-                    .map(|bar| {
-                        if compact {
-                            bar.flex_col().items_start()
-                        } else {
-                            bar.items_center()
-                        }
-                    })
-                    .gap(px(8.))
-                    .child(div().flex_none().child(filter))
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .when(!compact, |search| search.flex_1())
-                            .child(
-                                SearchField::new(&self.plugin_search).clear_label("検索をやめる"),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(if two_columns { 2 } else { 1 })
-                    .gap(px(8.))
-                    .children(cards),
-            )
-            .children(nothing)
-            .into_any_element()
-    }
-
-    fn plugin_card(&self, entry: &Entry, cx: &mut Context<Self>) -> PluginCard {
-        let manifest = entry.plugin.manifest();
-        let id = manifest.id;
-        let enabled = entry.access != Access::Off;
-        // 契約していなければオンにできない。契約が切れたあとに、オフにすることはできる。
-        let locked = !enabled && !self.plan.covers(manifest.tier);
-        PluginCard::new(manifest.name)
-            .cover((manifest.cover)())
-            .description(manifest.description)
-            .when(manifest.tier == Tier::Plus, |card| {
-                card.badge(Badge::new((id, 0usize)).text("Plus"))
-            })
-            .when(entry.access == Access::ReadOnly, |card| {
-                card.description("Plus の契約が切れているため、見るだけです。")
-            })
-            .control(
-                StretchSwitch::new(id)
-                    .checked(enabled)
-                    .disabled(locked)
-                    .on_change(cx.listener(move |shell, on: &bool, window, cx| {
-                        shell.set_enabled(id, *on, window, cx);
-                    })),
-            )
-    }
-}
-
-/// 選べる値を並べた切り替え。
-fn choice<T: Copy + PartialEq + 'static>(
-    id: &'static str,
-    value: T,
-    options: impl IntoIterator<Item = (T, &'static str)>,
-    set: fn(&mut Display, T),
-) -> SegmentedControl<T> {
-    let mut control = SegmentedControl::new(id, value);
-    for (value, label) in options {
-        control = control.option(value, label);
-    }
-    control.on_change(move |value, _, cx| {
-        display::change(cx, |display| set(display, *value));
-    })
-}
-
-/// よく使う値から選ぶほか、「詳細」を開くと数でも決められる項目。
-struct Detail {
-    id: &'static str,
-    name: &'static str,
-    note: Option<&'static str>,
-    choices: &'static [(f32, &'static str)],
-    unit: &'static str,
-    range: (f32, f32),
-    /// スライダーが止まる間隔。欄には、もっと細かい数も入る。
-    step: f32,
-    decimals: usize,
-    get: fn(&Display) -> f32,
-    set: fn(&mut Display, f32),
-}
-
-const DETAILS: [Detail; 3] = [
-    Detail {
-        id: "size",
-        name: "文字の大きさ",
-        note: None,
-        choices: &SIZES,
-        unit: "px",
-        range: display::SIZE,
-        step: 0.5,
-        decimals: 1,
-        get: |display| display.size,
-        set: |display, size| display.size = size,
-    },
-    Detail {
-        id: "leading",
-        name: "行間",
-        note: None,
-        choices: &LEADINGS,
-        unit: "%",
-        range: display::LEADING,
-        step: 5.,
-        decimals: 0,
-        get: |display| display.leading,
-        set: |display, leading| display.leading = leading,
-    },
-    Detail {
-        id: "measure",
-        name: "1行の最大字数",
-        note: Some("画面が狭いときは、画面の幅で折り返します。"),
-        choices: &MEASURES,
-        unit: "字",
-        range: display::MEASURE,
-        step: 1.,
-        decimals: 0,
-        get: |display| display.measure,
-        set: |display, measure| display.measure = measure,
-    },
-];
-
-/// [`DETAILS`] の数字の欄と、「詳細」を開いているか。
-pub(crate) struct Fields {
-    fields: [Entity<NumberField>; DETAILS.len()],
-    open: [bool; DETAILS.len()],
-    _events: [Subscription; DETAILS.len()],
-}
-
-impl Fields {
-    pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let display = Display::get(cx);
-        let fields = DETAILS.map(|detail| {
-            let value = (detail.get)(&display);
-            cx.new(|cx| {
-                NumberField::new(value, detail.range, window, cx)
-                    .decimals(detail.decimals, cx)
-                    .unit(detail.unit)
-            })
-        });
-        let events = std::array::from_fn(|index| {
-            let set = DETAILS[index].set;
-            cx.subscribe(&fields[index], move |_, _, number: &NumberChanged, cx| {
-                display::change(cx, |display| set(display, number.0));
-            })
-        });
-        Self {
-            fields,
-            open: [false; DETAILS.len()],
-            _events: events,
-        }
-    }
-
-    /// ほかの所で変えた値を、欄に写す。
-    pub fn follow(&self, cx: &mut App) {
-        let display = Display::get(cx);
-        for (field, detail) in self.fields.iter().zip(&DETAILS) {
-            field.update(cx, |field, cx| field.set_value((detail.get)(&display), cx));
-        }
-    }
-
-    /// 狭い面では、名前の下に切り替えと「詳細」を置く。
-    fn rows(&self, compact: bool, cx: &Context<Shell>) -> Vec<SettingRow> {
-        let display = Display::get(cx);
-        let row = |(index, detail): (usize, &Detail)| {
-            let (open, set, value) = (self.open[index], detail.set, (detail.get)(&display));
-            let toggle = Button::new((detail.id, 1_usize))
-                .label("詳細")
-                .size(ButtonSize::Sm)
-                .variant(ButtonVariant::Ghost)
-                .right_icon(Icon::new(if open {
-                    IconName::ChevronUp
-                } else {
-                    IconName::ChevronDown
-                }))
-                .on_click(cx.listener(move |shell, _, _, cx| {
-                    shell.fields.open[index] ^= true;
-                    cx.notify();
-                }));
-            let choices = div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .child(choice(
-                    detail.id,
-                    value,
-                    detail.choices.iter().copied(),
-                    set,
-                ))
-                .child(toggle);
-            let numbers = open.then(|| {
-                let slider = WaveSlider::new((detail.id, 2_usize))
-                    .label(detail.name)
-                    .bars(if compact { 24 } else { 36 })
-                    .min(detail.range.0)
-                    .max(detail.range.1)
-                    .step(detail.step)
-                    .show_value(false)
-                    .value(value)
-                    .on_change(move |value, _, cx| {
-                        display::change(cx, |display| set(display, *value));
-                    });
-                // スライダーの周りの余白を除いて、行の高さを保つ。
-                let slider = div()
-                    .h(px(36.))
-                    .mx(px(-16.))
-                    .flex()
-                    .items_center()
-                    .child(slider);
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .map(|line| {
-                        if compact {
-                            line.justify_between()
-                        } else {
-                            line.justify_end()
-                        }
-                    })
-                    .child(slider)
-                    .child(self.fields[index].clone())
-            });
-            let mut row = SettingRow::new(detail.name);
-            if let Some(note) = detail.note {
-                row = row.description(note);
-            }
-            if compact {
-                row.below(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.))
-                        .child(choices.justify_between())
-                        .children(numbers),
-                )
-            } else {
-                let row = row.control(choices);
-                match numbers {
-                    Some(numbers) => row.below(numbers),
-                    None => row,
-                }
-            }
-        };
-        DETAILS.iter().enumerate().map(row).collect()
-    }
-}
-
-fn display_page(fields: &Fields, compact: bool, cx: &Context<Shell>) -> AnyElement {
-    let theme = cx.theme();
-    let display = Display::get(cx);
-    let font = SettingRow::new("書体").control(
-        div().w(px(160.)).child(
-            Select::new("font")
-                .options(Face::ALL.map(|face| SelectOption::new(face.id(), face.name())))
-                .value(display.chosen.id())
-                .on_change(|id, _, cx| {
-                    if let Some(face) = Face::ALL.into_iter().find(|face| face.id() == id.as_ref())
-                    {
-                        display::change(cx, |display| display.chosen = face);
-                    }
-                }),
-        ),
-    );
-    let font = match display.mincho {
-        Loading::Now => font.description("明朝を読み込んでいます。"),
-        Loading::Failed if display.chosen == Face::Mincho => {
-            font.description("明朝を読み込めませんでした。もう一度選んでください。")
-        }
-        _ => font,
-    };
-    // 執筆面が隠れているので、ここで見え方を確かめられるようにする。
-    let sample = div()
-        .px(px(16.))
-        .py(px(14.))
-        .rounded(px(12.))
-        .border_1()
-        .border_color(theme.border)
-        .text_size(display.text_size())
-        .line_height(display.line_height())
-        .when_some(display.family(), |sample, family| sample.font_family(family))
-        .child(
-            div()
-                .max_w(display.text_size() * display.measure + px(1.))
-                .child("　吾輩は猫である。名前はまだ無い。")
-                .child("　どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。"),
-        );
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(18.))
-        .child(
-            SettingGroup::new("画面").row(SettingRow::new("明るさ").control(choice(
-                "brightness",
-                display.brightness,
-                [
-                    (Brightness::System, "端末に合わせる"),
-                    (Brightness::Light, "明るい"),
-                    (Brightness::Dark, "暗い"),
-                ],
-                |display, brightness| display.brightness = brightness,
-            ))),
-        )
-        .child(
-            SettingGroup::new("本文")
-                .row(font)
-                .rows(fields.rows(compact, cx))
-                .row(
-                    SettingRow::new("はじめの向き")
-                        .description("作品を初めて開いたときの向きです。")
-                        .control(choice(
-                            "direction",
-                            display.vertical,
-                            [(false, "横書き"), (true, "縦書き")],
-                            |display, vertical| display.vertical = vertical,
-                        )),
-                ),
-        )
-        .child(sample)
-        .into_any_element()
-}
-
-/// アカウントの仮の画面。中身は見本で、ボタンは何もしない。
-fn account() -> AnyElement {
-    let button = |id: &'static str, label: &'static str, variant: ButtonVariant| {
-        Button::new(id)
-            .label(label)
-            .size(ButtonSize::Sm)
-            .variant(variant)
-    };
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(18.))
-        .child(
-            SettingGroup::new("プロフィール").row(
-                SettingRow::new("見本の名前")
-                    .icon(Icon::new(IconName::CircleUserRound))
-                    .description("mihon@example.com")
-                    .control(button("edit-name", "変更", ButtonVariant::Outline)),
-            ),
-        )
-        .child(
-            SettingGroup::new("プラン").row(
-                SettingRow::new("無料")
-                    .icon(Icon::new(IconName::CreditCard))
-                    .description("100MB のうち 12MB を使用中")
-                    .control(button("plus", "Plus にする", ButtonVariant::Primary)),
-            ),
-        )
-        .child(
-            SettingGroup::new("ログイン中の端末")
-                .row(SettingRow::new("Windows の Chrome").description("この端末"))
-                .row(
-                    SettingRow::new("iPhone の Safari")
-                        .description("最後に使った日：昨日")
-                        .control(button(
-                            "sign-out-device",
-                            "ログアウト",
-                            ButtonVariant::Outline,
-                        )),
-                ),
-        )
-        .child(
-            SettingGroup::new("アカウントの操作")
-                .row(
-                    SettingRow::new("ログアウト")
-                        .description("この端末では、作品を開けなくなります。")
-                        .control(button("sign-out", "ログアウト", ButtonVariant::Outline)),
-                )
-                .row(
-                    SettingRow::new("アカウントを削除")
-                        .description("すべての作品が消えます。元に戻せません。")
-                        .control(button("delete-account", "削除", ButtonVariant::Destructive)),
-                ),
-        )
-        .into_any_element()
 }
