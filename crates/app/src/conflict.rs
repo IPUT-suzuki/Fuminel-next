@@ -2,31 +2,36 @@
 
 use egpui::{ActiveTheme, Button, ButtonSize, ButtonVariant};
 use fuminel_core::{Field, Id, Parent};
+use fuminel_plugin::Access;
 use gpui::{
     AnyElement, App, Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px,
 };
 
-use crate::{cloud, frame::is_compact, outline::Outline, recovery::note};
+use crate::{cloud, frame::is_compact, outline::Outline, plugins::Plugins, recovery::note};
 
 /// 並べる文の、これより長い分は送って見る。
 const HEIGHT: f32 = 320.;
 
-/// まだ選んでいない段落の数。ゴミ箱にあるものの分は数えない。
-pub(crate) fn count(outline: &Entity<Outline>, cx: &App) -> usize {
-    split(outline, cx).count()
+/// まだ選んでいない段落の数。ゴミ箱にあるものと、書けないプラグインのものは数えない。
+pub(crate) fn count(outline: &Entity<Outline>, plugins: &Entity<Plugins>, cx: &App) -> usize {
+    split(outline, plugins, cx).count()
 }
 
-fn split<'a>(outline: &'a Entity<Outline>, cx: &'a App) -> impl Iterator<Item = (Id, Id)> + 'a {
-    let outline = outline.read(cx);
+fn split<'a>(
+    outline: &'a Entity<Outline>,
+    plugins: &'a Entity<Plugins>,
+    cx: &'a App,
+) -> impl Iterator<Item = (Id, Id)> + 'a {
+    let (outline, plugins) = (outline.read(cx), plugins.read(cx));
     let replica = outline.document().read(cx).replica();
     replica
         .split()
         .map(|(id, paragraph)| (id, paragraph.of))
-        .filter(|(_, of)| outline.has(*of) || plugin(outline, *of, cx).is_some())
+        .filter(|(_, of)| outline.has(*of) || plugin(outline, plugins, *of, cx).is_some())
 }
 
-/// ゴミ箱に無い付箋などなら、それを作ったプラグインの名前。
-fn plugin(outline: &Outline, id: Id, cx: &App) -> Option<&'static str> {
+/// ゴミ箱に無い付箋などなら、それを作ったプラグインの名前。オフか、読むだけのプラグインなら `None`。
+fn plugin(outline: &Outline, plugins: &Plugins, id: Id, cx: &App) -> Option<&'static str> {
     let state = outline.document().read(cx).state();
     let (Parent::Plugin(plugin), _) = state.place(id)? else {
         return None;
@@ -34,21 +39,22 @@ fn plugin(outline: &Outline, id: Id, cx: &App) -> Option<&'static str> {
     if state.text(id, Field::Trashed).is_some() {
         return None;
     }
-    let plugins = crate::plugins();
-    let mut plugins = plugins.iter().map(|plugin| plugin.manifest());
-    Some(plugins.find(|manifest| manifest.id == &**plugin)?.name)
+    let mut entries = plugins.entries().iter();
+    let entry = entries.find(|entry| entry.manifest().id == &**plugin)?;
+    (entry.access == Access::Full).then_some(entry.manifest().name)
 }
 
 /// 初めの1か所を選んでもらう。もう無ければ `None`。
 pub(crate) fn choice<V: 'static>(
     outline: &Entity<Outline>,
+    plugins: &Entity<Plugins>,
     window: &Window,
     cx: &mut Context<V>,
 ) -> Option<AnyElement> {
-    let left = count(outline, cx);
-    let (id, of) = split(outline, cx).next()?;
+    let left = count(outline, plugins, cx);
+    let (id, of) = split(outline, plugins, cx).next()?;
     let theme = cx.theme().clone();
-    let name = match plugin(outline.read(cx), of, cx) {
+    let name = match plugin(outline.read(cx), plugins.read(cx), of, cx) {
         Some(plugin) => plugin.into(),
         None => outline.read(cx).name(of),
     };

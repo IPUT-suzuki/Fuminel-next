@@ -156,7 +156,7 @@ impl Shell {
                 cx.notify();
             }),
         ];
-        let notices = cx.new(|_| Notices::default());
+        let notices = cx.new(|_| Notices::new(plugins.clone()));
         let log_in = [
             cx.subscribe(&notices, |_, _, _: &LogInAgain, cx| cx.emit(LogInAgain)),
             cx.subscribe(&settings, |_, _, _: &LogInAgain, cx| cx.emit(LogInAgain)),

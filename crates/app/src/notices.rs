@@ -16,11 +16,12 @@ use crate::{
     cloud::{self, Act, Cloud, Halt, LogInAgain, Stage},
     conflict, document,
     outline::{Outline, Revised},
+    plugins::Plugins,
     recovery::{actions, message, note},
 };
 
-#[derive(Default)]
 pub(crate) struct Notices {
+    plugins: Entity<Plugins>,
     /// 開いている作品の目次。
     outline: Option<Entity<Outline>>,
     _outline: Option<Subscription>,
@@ -37,6 +38,18 @@ pub(crate) struct Notices {
 impl EventEmitter<LogInAgain> for Notices {}
 
 impl Notices {
+    pub fn new(plugins: Entity<Plugins>) -> Self {
+        Self {
+            plugins,
+            outline: None,
+            _outline: None,
+            code: None,
+            choosing: false,
+            current: Vec::new(),
+            dismissed: Vec::new(),
+        }
+    }
+
     /// 執筆画面に出ている作品を合わせる。
     pub fn show(&mut self, outline: Option<Entity<Outline>>, cx: &mut Context<Self>) {
         if self.outline != outline {
@@ -223,7 +236,7 @@ impl Notices {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut alerts = Vec::new();
-        let count = conflict::count(outline, cx);
+        let count = conflict::count(outline, &self.plugins, cx);
         if count > 0 {
             let open = cx.listener(|notices, _, _, cx| {
                 notices.choosing = true;
@@ -441,7 +454,7 @@ impl Render for Notices {
             .outline
             .clone()
             .filter(|_| self.choosing)
-            .and_then(|outline| conflict::choice(&outline, window, cx));
+            .and_then(|outline| conflict::choice(&outline, &self.plugins, window, cx));
         // 全部選び終わったら閉じる。
         self.choosing &= choice.is_some();
         let choosing = dialog("choice", choice.is_some(), 720., cx)
