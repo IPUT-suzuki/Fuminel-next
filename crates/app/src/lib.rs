@@ -137,6 +137,8 @@ pub fn open(host: impl Host + 'static, cx: &mut App) -> Task<gpui::Result<()>> {
                 cx.new(|cx| Root::new(start, window, cx))
             })
         });
-        opening.await.map(|_| ())
+        opening.await?;
+        host::ask_to_last(cx);
+        Ok(())
     })
 }

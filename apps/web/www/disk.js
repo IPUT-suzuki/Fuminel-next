@@ -135,6 +135,11 @@ export class Disk {
     return [transaction, transaction.objectStore(STORE)]
   }
 
+  /** 空きが少なくなったときなどに、ブラウザが作品を消さないように頼む。約束されたら `true`。 */
+  async lasts() {
+    return (await navigator.storage?.persist?.()) ?? false
+  }
+
   /** ログインのしかたが変わったので、ほかのタブを開き直す。 */
   reopenOthers() {
     this.#channel.postMessage({ reopen: true })

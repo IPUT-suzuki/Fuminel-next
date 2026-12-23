@@ -110,8 +110,6 @@ try {
     })
     // 並べた窓に移ってすぐ書いても、続きから書けるようにする。
     addEventListener('blur', () => flush().catch(console.error))
-    // 空きが少なくなったときに、ブラウザが作品を消さないように頼む。
-    navigator.storage?.persist?.()
     // オフラインでも開けるようにする。開くのを遅らせないように、開いてから残す。
     navigator.serviceWorker?.register('./sw.js').catch(console.warn)
   })

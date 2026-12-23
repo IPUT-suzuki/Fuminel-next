@@ -12,6 +12,7 @@ use jiff::{Timestamp, Zoned, tz::TimeZone};
 use super::Settings;
 use crate::{
     cloud::{self, Act, Cloud, Halt},
+    host,
     notices::dialog,
     recovery::{NewWords, OldWords, Typed, Written, actions, note},
     root::Root,
@@ -20,6 +21,10 @@ use crate::{
 /// ログアウトの前に伝えること。端末に残す作品は、封をしていない。
 const LEFT: &str = "作品の写しは、この端末に残ります。ほかの人も使う端末なら、ログアウトしたあとで、\
                     ブラウザの設定からこのサイトのデータを消してください。";
+
+/// 残した作品を消さないと約束されていないときに、伝えること。iPhone では、ホーム画面のものは別の所に残す。
+const VANISHING: &str = "しばらく開かないとブラウザが作品を消すことがありますが、ホーム画面に足した Fuminel で書くと\
+                         消えにくくなります（iPhone では、いまの作品は移りません）。";
 
 /// 開いている窓。
 pub(super) enum Ask {
@@ -70,10 +75,13 @@ fn seen(seconds: u64, now: &Zoned) -> String {
 impl Settings {
     pub(super) fn account_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(cloud) = cloud::get(cx) else {
-            return PanelNote::new(
-                "この Fuminel は、クラウドを使わない設定です。作品は、この端末だけに残ります。",
-            )
-            .into_any_element();
+            let mut text =
+                "この Fuminel は、クラウドを使わない設定です。作品は、この端末だけに残ります。"
+                    .to_owned();
+            if !host::is_lasting(cx) {
+                text += VANISHING;
+            }
+            return PanelNote::new(text).into_any_element();
         };
         let state = cloud.read(cx);
         // つながっていないときは、端末や鍵を変えさせない。

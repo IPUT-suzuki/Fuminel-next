@@ -36,6 +36,9 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn erase(this: &Disk, prefixes: Vec<String>) -> Promise;
 
+    #[wasm_bindgen(method)]
+    fn lasts(this: &Disk) -> Promise;
+
     #[wasm_bindgen(method, js_name = reopenOthers)]
     fn reopen_others(this: &Disk);
 
@@ -289,6 +292,11 @@ impl Host for Browser {
     fn erase(&self, prefixes: Vec<String>) -> WriteRequest {
         let erasing = JsFuture::from(self.disk.erase(prefixes));
         Box::pin(async move { erasing.await.map(|_| ()).map_err(message) })
+    }
+
+    fn lasts(&self) -> Request<bool> {
+        let asking = JsFuture::from(self.disk.lasts());
+        Box::pin(async move { asking.await.map(|lasts| lasts.is_truthy()).map_err(message) })
     }
 
     fn reopen_others(&self) {
