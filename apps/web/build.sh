@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Web 版を target/site/ に作る。配信用は PROFILE=release で、小さく作ってよく圧縮する。
+# 途中で止まっても前のものが残るように、別の所に作り、できてから入れ替える。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 profile="${PROFILE:-fast}"
 target="${CARGO_TARGET_DIR:-target}"
-site=target/site
+site=target/site.new
 
 cargo build --locked --profile "$profile" --target wasm32-unknown-unknown -p fuminel-web
 rm -rf "$site"
@@ -15,20 +16,52 @@ cp apps/web/www/* "$site/"
 mv "$site"/{main,disk,keys,net,theme}.js "$site/app/"
 cp crates/app/assets/fonts/* "$site/fonts/"
 
-# egpui・gpui と、Wasm に入るフォントやアイコンのライセンス
-cargo metadata --locked --format-version 1 | node -e '
-  const fs = require("node:fs"), path = require("node:path")
-  const { packages } = JSON.parse(fs.readFileSync(0))
-  for (const name of ["egpui", "gpui"]) {
-    const { manifest_path, source, license } = packages.find((p) => p.name === name)
+# Wasm に入る依存のすべてのライセンスを並べる。同じ文は1度だけ書く。
+# Wasm には、panic したときに出すソースのパスが入る。作った機械のパスと、非公開の依存のファイル名は、同じ長さの
+# 「_」で消す。RUSTFLAGS で替えると、すべて作り直しになる。
+cargo metadata --locked --format-version 1 --filter-platform wasm32-unknown-unknown | SITE="$site" node -e '
+  const fs = require("node:fs"), os = require("node:os"), path = require("node:path")
+  const { SITE } = process.env
+  const { packages, resolve } = JSON.parse(fs.readFileSync(0))
+  const byId = new Map(packages.map((p) => [p.id, p]))
+  const nodes = new Map(resolve.nodes.map((node) => [node.id, node]))
+  // 組み立てるときだけ使うもの（build script、マクロ）は入らない。
+  const isMacro = (id) => byId.get(id).targets.some((target) => target.kind.includes("proc-macro"))
+  const used = new Set([packages.find((p) => p.name === "fuminel-web").id])
+  for (const id of used)
+    for (const { pkg, dep_kinds } of nodes.get(id).deps)
+      if (dep_kinds.some(({ kind }) => kind === null) && !isMacro(pkg)) used.add(pkg)
+  const order = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  const outside = [...used].map((id) => byId.get(id)).filter((p) => p.source).sort(order)
+
+  const texts = new Map()
+  for (const { name, version, source, license, license_file, manifest_path } of outside) {
     const dir = path.dirname(manifest_path)
-    console.log(`${name} (${license})\nSource: ${source}\n`)
-    for (const file of fs.readdirSync(dir).filter((f) => f.startsWith("LICENSE")).sort())
-      console.log(`---- ${file} ----\n${fs.readFileSync(path.join(dir, file), "utf8")}`)
-    // 日本語の書体は egpui のものを使い、Wasm には入れずに並べて置く。
-    const font = path.join(dir, "assets/fonts/NotoSansCJKjp-Regular-Subset.otf")
-    if (name === "egpui") fs.copyFileSync(font, "'"$site"'/fonts/" + path.basename(font))
-  }' >"$site/licenses.txt"
+    console.log(`${name} ${version} (${license ?? license_file ?? "?"})\nSource: ${source}`)
+    const files = fs.readdirSync(dir).filter((f) => /^(licen[cs]e|copying|copyright|notice|unlicense)/i.test(f))
+    const all = new Set([...files, ...(license_file ? [license_file] : [])].map((f) => path.join(dir, f)))
+    for (const file of [...all].filter((file) => fs.statSync(file).isFile()).sort()) {
+      const text = fs.readFileSync(file, "utf8").trim()
+      texts.set(text, [...(texts.get(text) ?? []), `${name} ${version} ${path.basename(file)}`])
+    }
+  }
+  for (const [text, names] of texts) console.log(`\n---- ${names.join(", ")} ----\n${text}`)
+
+  // 日本語の書体は egpui のものを使い、Wasm には入れずに並べて置く。
+  const egpui = path.dirname(outside.find((p) => p.name === "egpui").manifest_path)
+  const font = "NotoSansCJKjp-Regular-Subset.otf"
+  fs.copyFileSync(path.join(egpui, "assets/fonts", font), path.join(SITE, "fonts", font))
+
+  const wasm = path.join(SITE, "app/fuminel_web_bg.wasm")
+  const escape = (text) => text.replace(/[^\w/]/g, "\\$&")
+  const gpui = outside.find((p) => p.name === "gpui").manifest_path
+  const checkouts = escape(gpui.slice(0, gpui.indexOf("/fuminel-gpui-")))
+  const hide = (code, pattern) => code.replace(pattern, (found) => "_".repeat(found.length))
+  let code = fs.readFileSync(wasm, "latin1")
+  code = hide(code, new RegExp(`${checkouts}/fuminel-(gpui|jlreq)-[\\w./-]+?\\.rs`, "g"))
+  for (const dir of [process.cwd(), os.homedir()]) code = hide(code, new RegExp(escape(dir), "g"))
+  fs.writeFileSync(wasm, code, "latin1")
+  ' >"$site/licenses.txt"
 
 # 中身が変わったときだけ名前が変わるようにして、変わらないものを何度も読ませない。圧縮したものも作る。
 PROFILE="$profile" SITE="$site" node -e '
@@ -65,3 +98,6 @@ PROFILE="$profile" SITE="$site" node -e '
     if (PROFILE === "release")
       fs.writeFileSync(path.join(SITE, `${file}.gz`), zlib.gzipSync(bytes, { level: 9 }))
   }'
+
+rm -rf target/site
+mv "$site" target/site
