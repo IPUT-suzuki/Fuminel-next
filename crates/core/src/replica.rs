@@ -311,6 +311,29 @@ impl Replica {
             base,
             text,
         });
+        self.unite(line.id);
+    }
+
+    /// まだ番号の決まっていない版がほかの版と同じ文なら、選んだことにしてまとめる。
+    ///
+    /// 当てる決まりは変えないので、どの版の Fuminel でも同じ結果になる。
+    fn unite(&mut self, id: Id) {
+        let Some(paragraph) = self.view.paragraph(id) else {
+            return;
+        };
+        let versions = &paragraph.versions;
+        if versions.len() < 2 || self.view.locked(paragraph.of) {
+            return;
+        }
+        let pending = queued(self.closed.len());
+        let same = |mine: &Version| {
+            let same = versions.iter().filter(|version| version.text == mine.text);
+            let seen: Vec<u64> = same.map(|version| version.seq).collect();
+            (mine.seq > pending && seen.len() > 1).then_some((mine.seq, seen))
+        };
+        if let Some((keep, seen)) = versions.iter().rev().find_map(same) {
+            self.stack(Op::Choose { id, keep, seen });
+        }
     }
 
     /// ぶつかった段落の版から、`keep` 番を選ぶ。いま見えているほかの版は、ゴミ箱に移す。
@@ -515,6 +538,15 @@ impl Replica {
     /// 送るまとまりと、それがこの端末の何番目か。もう送ってあれば、番号が決まるまで同じものを返す。
     pub fn outgoing(&mut self) -> Option<(u64, &Batch)> {
         if self.sent.is_none() && self.is_pending() {
+            // 書いたあとで、同じ文の版が届いていることがある。
+            let mine = self.closed.iter().chain([&self.open]);
+            let written = mine.flat_map(|batch| &batch.ops).filter_map(|op| match op {
+                Op::Write { id, .. } => Some(*id),
+                _ => None,
+            });
+            for id in written.collect::<BTreeSet<_>>() {
+                self.unite(id);
+            }
             if self.closed.is_empty() {
                 self.closed.push(std::mem::take(&mut self.open));
             }
@@ -1105,10 +1137,17 @@ impl Replica {
                 *chosen = same.map(|version| version.seq).collect();
             }
         }
+        let written = match &op {
+            Op::Write { id, .. } => Some(*id),
+            _ => None,
+        };
         // 同じ場所の変更が無ければ、まとめる相手を探さない。段落が多くても遅くしない。
-        match keys.insert(key(&op)) && matches!(op, Op::Write { .. }) {
+        match keys.insert(key(&op)) && written.is_some() {
             true => self.stack_new(op),
             false => self.stack(op),
+        }
+        if let Some(id) = written {
+            self.unite(id);
         }
     }
 

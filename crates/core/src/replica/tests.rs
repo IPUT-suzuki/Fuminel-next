@@ -893,6 +893,37 @@ fn everything_can_be_written_again() {
 }
 
 #[test]
+fn versions_with_the_same_text_become_one() {
+    let (mut server, mut a, mut b) = pair("海");
+    type_text(&mut a, "青い海");
+    type_text(&mut b, "赤い海");
+    server.take(&mut a);
+    server.take(&mut b);
+    type_text(&mut b, "青い海");
+    assert_eq!(versions(&b), [["青い海"]]);
+    server.take(&mut b);
+    server.take(&mut a);
+    assert_eq!(a.state(), b.state());
+    assert_eq!(a.split().count(), 0);
+    // まとめる前に、もう片方が書き進めていたら、どちらも残す。
+    let (mut server, mut a, mut b) = pair("海");
+    type_text(&mut a, "青い海");
+    type_text(&mut b, "赤い海");
+    server.take(&mut a);
+    server.take(&mut b);
+    server.give(&mut a);
+    type_text(&mut b, "青い海");
+    type_text(&mut a, "青い海だ");
+    server.take(&mut a);
+    server.take(&mut b);
+    server.take(&mut a);
+    assert_eq!(a.state(), b.state());
+    assert_eq!(versions(&a), [["青い海だ", "青い海"]]);
+}
+
+/// 容量のために断られたあとで消した文は、順番を待つまとまりがあっても送らない。
+
+#[test]
 fn tabs_and_devices_come_to_the_same_text() {
     for seed in 1..=300u64 {
         let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
