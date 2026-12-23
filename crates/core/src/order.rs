@@ -12,38 +12,42 @@ pub struct Order(Vec<u8>);
 
 /// 終わりに足すときの、前との間。
 const STEP: u32 = 1 << 8;
+/// 続けて並べるときの、前との間。乱数の幅に比べて小さいので、ほかの人が並べたものとはまず重ならない。
+const NEXT: u32 = 1 << 4;
 /// 隣よりこれだけ長ければ、同じ向きに続けて足しているとみなす。
 const LONGER: usize = 2;
 
 impl Order {
     /// `before` と `after` の間に、`count` 個を並べる。`None` は端。
-    pub fn spread(before: Option<&Self>, after: Option<&Self>, count: usize) -> Vec<Self> {
-        let mut orders = Vec::with_capacity(count);
-        match after {
-            None => {
-                let mut last = before.cloned();
-                for _ in 0..count {
-                    let next = Self::between(last.as_ref(), None);
-                    orders.push(next.clone());
-                    last = Some(next);
-                }
-            }
-            Some(_) if count == 1 => orders.push(Self::between(before, after)),
-            Some(after) => Self::halve(before, after, count, &mut orders),
+    ///
+    /// 2つ目からは前のもののすぐ後ろに並べ、つながっていない端末が同じ所に並べたものと入り混じらないようにする。
+    /// `goes_on` なら、`before` は同じ人が続けて並べているもので、1つ目もそのすぐ後ろに並べる。
+    pub fn spread(
+        before: Option<&Self>,
+        after: Option<&Self>,
+        count: usize,
+        goes_on: bool,
+    ) -> Vec<Self> {
+        let mut orders: Vec<Self> = Vec::with_capacity(count);
+        for at in 0..count {
+            let last = orders.last().or(before);
+            let next = last.filter(|_| at > 0 || goes_on).and_then(Self::next);
+            let next = next.filter(|next| after.is_none_or(|after| next < after));
+            let next = next.unwrap_or_else(|| Self::between(last, after));
+            orders.push(next);
         }
         orders
     }
 
-    /// 真ん中から決めて、長さが伸びすぎないようにする。
-    fn halve(before: Option<&Self>, after: &Self, count: usize, orders: &mut Vec<Self>) {
-        if count == 0 {
-            return;
-        }
-        let left = count / 2;
-        let middle = Self::place(before, Some(after), Near::Middle);
-        Self::halve(before, &middle, left, orders);
-        orders.push(middle.clone());
-        Self::halve(Some(&middle), after, count - left - 1, orders);
+    /// すぐ後ろ。終わりの乱数を少し進めるだけなので、長くならない。進める余りが無ければ `None`。
+    fn next(&self) -> Option<Self> {
+        let (head, noise) = self.0.split_last_chunk::<3>()?;
+        let [a, b, c] = *noise;
+        let noise = u32::from_be_bytes([0, a, b, c]) + NEXT;
+        let [0, a, b, c] = noise.to_be_bytes() else {
+            return None;
+        };
+        Some(Self([head, &[a, b, c | 1]].concat()))
     }
 
     /// `before` と `after` の間。つながっていない端末が同じ所に足しても重ならないように、終わりに乱数を付ける。
@@ -115,7 +119,7 @@ mod tests {
     #[test]
     fn writing_on_stays_short() {
         // 真ん中に挟み続けて伸びたものが、もうあっても、並びは崩れない。
-        let mut old = Order::spread(None, None, 100);
+        let mut old = Order::spread(None, None, 100, false);
         for at in 50..250 {
             let new = Order::place(old.get(at - 1), old.get(at), Near::Middle);
             old.insert(at, new);
@@ -128,11 +132,14 @@ mod tests {
             (|_, count| 1 + random() as usize % (count - 1), 60_000),
         ];
         for (next, most) in patterns {
-            for (mut orders, mut at) in [(Order::spread(None, None, 100), 50), (old.clone(), 250)] {
+            for (mut orders, mut at) in [
+                (Order::spread(None, None, 100, false), 50),
+                (old.clone(), 250),
+            ] {
                 let mut size = 0;
                 let start = orders[at - 1].0.len();
                 for _ in 0..5000 {
-                    let new = Order::spread(orders.get(at - 1), orders.get(at), 1).remove(0);
+                    let new = Order::spread(orders.get(at - 1), orders.get(at), 1, false).remove(0);
                     size += new.0.len().saturating_sub(start);
                     orders.insert(at, new);
                     at = next(at, orders.len());
@@ -145,7 +152,7 @@ mod tests {
 
     #[test]
     fn two_devices_at_the_same_place_do_not_collide() {
-        let ends = Order::spread(None, None, 2);
+        let ends = Order::spread(None, None, 2, false);
         let write = || {
             let mut last = ends[0].clone();
             let next = |_| {
@@ -162,7 +169,7 @@ mod tests {
 
     #[test]
     fn something_always_fits_between() {
-        let mut orders = Order::spread(None, None, 3);
+        let mut orders = Order::spread(None, None, 3, false);
         for round in 0..2000 {
             // 同じ所に続けて挟んでも、ばらばらに挟んでも、並びが崩れない。
             let at = if round % 2 == 0 {
@@ -180,10 +187,57 @@ mod tests {
     #[test]
     fn many_at_once_stay_short() {
         for after in [None, Some(Order::between(None, None))] {
-            let orders = Order::spread(None, after.as_ref(), 20_000);
+            let orders = Order::spread(None, after.as_ref(), 20_000, false);
             assert!(orders.is_sorted_by(|a, b| a < b));
             assert!(after.is_none_or(|after| orders.iter().all(|order| *order < after)));
             assert!(orders.iter().all(|order| order.0.len() < 90));
         }
+    }
+
+    #[test]
+    fn what_two_people_write_on_at_the_same_place_is_not_mixed() {
+        let ends = Order::spread(None, None, 2, false);
+        for after in [None, Some(&ends[1])] {
+            let mut mixed = 0;
+            for _ in 0..300 {
+                // 1つずつ書いた人と、まとめて貼った人。
+                let mut one = Order::spread(Some(&ends[0]), after, 1, false);
+                for _ in 1..20 {
+                    one.extend(Order::spread(one.last(), after, 1, true));
+                }
+                let many = Order::spread(Some(&ends[0]), after, 20, false);
+                for orders in [&one, &many] {
+                    assert!(orders.is_sorted_by(|a, b| a < b));
+                    assert!(ends[0] < orders[0] && after.is_none_or(|after| orders[19] < *after));
+                    assert!(
+                        orders
+                            .iter()
+                            .all(|order| order.0.len() == orders[0].0.len())
+                    );
+                }
+                mixed += usize::from(one[0] < many[19] && many[0] < one[19]);
+            }
+            assert!(mixed < 5, "{mixed}");
+        }
+    }
+
+    #[test]
+    fn writing_between_what_was_written_on_stays_short() {
+        // 続けて書いた所にも、前からある所にも、書き続けては別の所に移る。
+        let mut orders = Order::spread(None, None, 100, false);
+        let start = orders[0].0.len();
+        let mut size = 0;
+        for _ in 0..500 {
+            let mut at = random() as usize % (orders.len() + 1);
+            for step in 0..10 {
+                let before = at.checked_sub(1).map(|at| &orders[at]);
+                let new = Order::spread(before, orders.get(at), 1, step > 0).remove(0);
+                size += new.0.len().saturating_sub(start);
+                orders.insert(at, new);
+                at += 1;
+            }
+        }
+        assert!(orders.is_sorted_by(|a, b| a < b));
+        assert!(size < 60_000, "{size}");
     }
 }

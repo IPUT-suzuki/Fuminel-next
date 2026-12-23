@@ -95,6 +95,8 @@ pub struct Replica {
     revision: u64,
     /// 話や付箋ごとの、文が変わったときの `revision`。
     texts: BTreeMap<Id, u64>,
+    /// この画面が終わりに足した段落。その後ろに足すものは、続きとして並べる。
+    added: Option<Id>,
 }
 
 /// 端末に残し終えていない変更。同じ端末のほかの画面が先に残したら、その上に重ね直す。
@@ -124,6 +126,7 @@ impl Replica {
             saving: 0,
             revision: 0,
             texts: BTreeMap::new(),
+            added: None,
         }
     }
 
@@ -231,10 +234,12 @@ impl Replica {
         for line in &old[kept..] {
             self.write_line(of, line, None);
         }
+        let last = lines.last();
         let orders = Order::spread(
-            lines.last().map(|line| &line.order),
+            last.map(|line| &line.order),
             after.first().map(|line| &line.order),
             new.len() - kept,
+            last.is_some_and(|line| self.added == Some(line.id)),
         );
         for (order, text) in orders.into_iter().zip(&new[kept..]) {
             let line = Line {
@@ -255,6 +260,7 @@ impl Replica {
             self.touch(&op);
             self.open.ops.push(op);
             self.dirty.insert("open".into());
+            self.added = Some(line.id);
             lines.push(line);
         }
         lines.extend_from_slice(after);
@@ -887,6 +893,7 @@ impl Replica {
         self.unsaved = old.unsaved;
         self.revision = old.revision;
         self.texts = old.texts;
+        self.added = old.added;
         self.stack_again(before);
         Ok(())
     }
