@@ -71,7 +71,7 @@ impl Plugins {
         let mut plugins = Self {
             entries: plugins.into_iter().map(entry).collect(),
             enabled: enabled(cx),
-            // 契約の確認は、アカウントを作るときにサーバーとつなぐ。
+            // 契約を確かめる仕組みは、まだ無い。
             plan: Plan::Free,
             _switched: cx.observe_global::<Switched>(|plugins, cx| {
                 plugins.enabled = enabled(cx);
