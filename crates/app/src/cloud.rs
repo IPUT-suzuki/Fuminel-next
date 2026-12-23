@@ -599,7 +599,7 @@ impl Cloud {
                 asks,
                 recovery,
             } => {
-                self.heads = docs.into_iter().collect();
+                self.heads = docs.into_iter().map(|(doc, head, _)| (doc, head)).collect();
                 self.usage = Some(usage);
                 self.hear_devices(devices, cx);
                 self.asks = asks;

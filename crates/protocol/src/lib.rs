@@ -16,7 +16,7 @@ use fuminel_crypto::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// 形を変えたら増やす。サーバーと違えば、画面を読み直してもらう。
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 /// 端末から送る1つのかたまりの上限。これより大きいものは分けて送る。
 pub const CHUNK: usize = 64 << 10;
 /// 端末から送る1つの全体の上限。
@@ -206,8 +206,8 @@ pub enum ToClient {
     Challenge([u8; 32]),
     /// 承認済みの端末がつながった。
     Welcome {
-        /// 文書ごとの、いちばん新しい番号。
-        docs: Vec<(Doc, u64)>,
+        /// 文書ごとの、いちばん新しい番号と、その番号のまとまりの照合値。照合値は、分からなければ `None`。
+        docs: Vec<(Doc, u64, Option<Mark>)>,
         usage: Usage,
         devices: Vec<Device>,
         /// 承認を待っている端末。
@@ -237,6 +237,8 @@ pub enum ToClient {
         doc: Doc,
         count: u64,
         seq: u64,
+        /// 残したあとの、クラウドの使用量。
+        used: u64,
     },
     /// 送ったまとまりの番号が合わない。開き直して続きを受け取る。
     Stale {

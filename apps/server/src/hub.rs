@@ -476,7 +476,7 @@ impl Hub {
                     Kept::Stale => ToClient::Stale { doc },
                     Kept::Full => ToClient::Full { doc },
                     Kept::Erased => ToClient::Erased { doc },
-                    Kept::Done(seq) => {
+                    Kept::Done((seq, used)) => {
                         let sealed = Sealed {
                             seq,
                             device: me,
@@ -484,7 +484,12 @@ impl Hub {
                             bytes,
                         };
                         room.tell_others(doc, seat.id, &ToClient::Batch { doc, sealed });
-                        ToClient::Kept { doc, count, seq }
+                        ToClient::Kept {
+                            doc,
+                            count,
+                            seq,
+                            used,
+                        }
                     }
                 };
                 reply(&room, &answer);
@@ -541,9 +546,16 @@ impl Hub {
                             bytes,
                         };
                         room.tell_others(doc, seat.id, &ToClient::Batch { doc, sealed });
-                        reply(&room, &ToClient::Kept { doc, count, seq });
-                        room.tell_compacted(doc, seat.id, seq, manifest);
                         let usage = self.store.usage(account).await?;
+                        let used = usage.used;
+                        let kept = ToClient::Kept {
+                            doc,
+                            count,
+                            seq,
+                            used,
+                        };
+                        reply(&room, &kept);
+                        room.tell_compacted(doc, seat.id, seq, manifest);
                         room.tell_known(&ToClient::Usage(usage));
                     }
                 }

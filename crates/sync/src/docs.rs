@@ -538,7 +538,12 @@ mod tests {
             let ToServer::Push { doc, count, .. } = push else {
                 panic!("{push:?}");
             };
-            let kept = ToClient::Kept { doc, count, seq };
+            let kept = ToClient::Kept {
+                doc,
+                count,
+                seq,
+                used: 0,
+            };
             self.docs.receive(DOC, kept, master, &mut self.replica);
         }
     }
@@ -727,7 +732,12 @@ mod tests {
                 ToServer::Push { count, bytes, .. } => match self.keep(me, count, bytes) {
                     Some(sealed) => {
                         let seq = sealed.seq;
-                        let kept = ToClient::Kept { doc, count, seq };
+                        let kept = ToClient::Kept {
+                            doc,
+                            count,
+                            seq,
+                            used: 0,
+                        };
                         (vec![kept], vec![ToClient::Batch { doc, sealed }])
                     }
                     None => stale,
@@ -763,7 +773,12 @@ mod tests {
                     };
                     self.compact(seq, parts, manifest.clone());
                     let told = ToClient::Compacted { doc, seq, manifest };
-                    let kept = ToClient::Kept { doc, count, seq };
+                    let kept = ToClient::Kept {
+                        doc,
+                        count,
+                        seq,
+                        used: 0,
+                    };
                     let batch = ToClient::Batch { doc, sealed };
                     (vec![kept, told.clone()], vec![batch, told])
                 }

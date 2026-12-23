@@ -3,7 +3,7 @@
 use std::error::Error;
 
 use fuminel_crypto::Account;
-use fuminel_protocol::{Device, Doc, NewDevice, Opened, Sealed, Tag, Usage};
+use fuminel_protocol::{Device, Doc, Mark, NewDevice, Opened, Sealed, Tag, Usage};
 use sqlx::{
     Connection, Executor, PgConnection, PgPool, Row,
     postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
@@ -43,7 +43,7 @@ impl<T> Kept<T> {
 
 /// つながった端末に、初めに知らせること。
 pub struct Overview {
-    pub docs: Vec<(Doc, u64)>,
+    pub docs: Vec<(Doc, u64, Option<Mark>)>,
     pub usage: Usage,
     pub devices: Vec<Device>,
     /// 復元コードを確かめる公開の鍵。
@@ -215,15 +215,17 @@ impl Store {
 
     pub async fn overview(&self, account: &Account) -> Result<Overview> {
         let account = uuid(account);
-        let docs =
-            sqlx::query_as("select id, head from fuminel.docs where account = $1 and not erased")
-                .bind(account)
-                .fetch_all(&self.0);
+        let docs = "select d.id, d.head, case when d.head = d.base then d.base_mark else b.mark end
+              from fuminel.docs d left join fuminel.batches b
+                on b.account = d.account and b.doc = d.id and b.seq = d.head
+             where d.account = $1 and not d.erased";
+        let docs = sqlx::query_as(docs).bind(account).fetch_all(&self.0);
         let recovery =
             sqlx::query_scalar("select recovery_public from fuminel.accounts where id = $1")
                 .bind(account)
                 .fetch_one(&self.0);
-        let (docs, usage, devices, recovery): (Vec<(i64, i64)>, _, _, _) = tokio::try_join!(
+        type Head = (i64, i64, Option<Vec<u8>>);
+        let (docs, usage, devices, recovery): (Vec<Head>, _, _, _) = tokio::try_join!(
             docs,
             self.usage_of(account),
             self.devices_of(account),
@@ -232,7 +234,10 @@ impl Store {
         Ok(Overview {
             docs: docs
                 .into_iter()
-                .map(|(doc, head)| (from_db(doc), from_db(head)))
+                .map(|(doc, head, mark)| {
+                    let mark = mark.and_then(|mark| mark.try_into().ok());
+                    (from_db(doc), from_db(head), mark)
+                })
                 .collect(),
             usage,
             devices,
@@ -344,7 +349,7 @@ impl Store {
         Ok(opened)
     }
 
-    /// 変更のまとまりを残し、番号を返す。
+    /// 変更のまとまりを残し、番号と、そのあとの使用量を返す。
     pub async fn push(
         &self,
         account: &Account,
@@ -352,8 +357,11 @@ impl Store {
         device: u64,
         count: u64,
         bytes: &[u8],
-    ) -> Result<Kept<u64>> {
-        let seq: i64 = sqlx::query_scalar("select fuminel.push($1, $2, $3, $4, $5)")
+    ) -> Result<Kept<(u64, u64)>> {
+        // アカウントが無ければ、使用量も無い。
+        let sql = "select new_seq, coalesce(now_used, 0) \
+                   from fuminel.push_counted($1, $2, $3, $4, $5)";
+        let (seq, used): (i64, i64) = sqlx::query_as(sql)
             .bind(uuid(account))
             .bind(to_db(doc))
             .bind(to_db(device))
@@ -361,7 +369,7 @@ impl Store {
             .bind(bytes)
             .fetch_one(&self.0)
             .await?;
-        Ok(Kept::new(seq, from_db(seq)))
+        Ok(Kept::new(seq, (from_db(seq), from_db(used))))
     }
 
     pub async fn compact(
