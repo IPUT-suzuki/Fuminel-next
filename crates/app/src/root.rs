@@ -6,21 +6,21 @@ use fuminel_sync::{
     login::{Config, Session},
 };
 use gpui::{
-    AppContext, AsyncApp, AsyncWindowContext, Context, Entity, FocusHandle, SharedString,
-    Subscription, WeakEntity, Window, div, prelude::*, px, relative,
+    App, AppContext, AsyncApp, AsyncWindowContext, Context, Div, Entity, FocusHandle, FontWeight,
+    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative,
 };
 
-use egpui::{ActiveTheme, Button, ButtonSize};
+use egpui::{ActiveTheme, Button, ButtonSize, ButtonVariant};
 
 use crate::{
-    cloud::{self, Cloud, CloudEvent, Leaving, LogInAgain},
+    cloud::{self, Act, Cloud, CloudEvent, Deletion, Leaving, LogInAgain},
     display::Display,
     document,
     gate::{Arrival, Entered, Gate},
     host,
     login::{self, Kept},
     look::paint,
-    recovery::message,
+    recovery::{actions, message, note},
     remains::Remains,
     shell::Shell,
 };
@@ -77,7 +77,7 @@ enum Page {
     Shell(
         Entity<Shell>,
         #[expect(dead_code)] Subscription,
-        #[expect(dead_code)] Option<Subscription>,
+        #[expect(dead_code)] Option<[Subscription; 2]>,
     ),
     /// 切り替えている途中。
     Blank,
@@ -91,6 +91,8 @@ pub(crate) struct Root {
     arrival: Arrival,
     /// ログインの画面で、キーを受ける。
     focus: FocusHandle,
+    /// アカウントの削除を頼んだあとの画面を出している。
+    deleting: bool,
     _appearance: [Subscription; 2],
 }
 
@@ -102,6 +104,7 @@ impl Root {
             page: Page::Blank,
             arrival: start.arrival,
             focus: cx.focus_handle(),
+            deleting: false,
             _appearance: [
                 cx.observe_window_appearance(window, |_, window, cx| paint(window, cx)),
                 cx.observe_global_in::<Display>(window, |_, window, cx| paint(window, cx)),
@@ -121,12 +124,24 @@ impl Root {
     fn show_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shell = cx.new(|cx| Shell::new(crate::plugins(), window, cx));
         let left = cloud::get(cx).map(|cloud| {
-            cx.subscribe_in(&cloud, window, |root, cloud, event, window, cx| {
+            let left = cx.subscribe_in(&cloud, window, |root, cloud, event, window, cx| {
                 if let CloudEvent::Left(leaving) = event {
                     root.leave(cloud, *leaving, window, cx);
                 }
-            })
+            });
+            let deleting = cx.observe_in(&cloud, window, |root, cloud, window, cx| {
+                let deleting = cloud.read(cx).deletion().is_some();
+                if deleting && !root.deleting {
+                    window.focus(&root.focus, cx);
+                }
+                if deleting || root.deleting {
+                    root.deleting = deleting;
+                    cx.notify();
+                }
+            });
+            [left, deleting]
         });
+        self.deleting = false;
         let again = cx.subscribe_in(&shell, window, |root, _, _: &LogInAgain, window, cx| {
             root.log_in_again(window, cx);
         });
@@ -284,7 +299,11 @@ impl Root {
         }
         let saving = document::flush(cx);
         self.page = Page::Blank;
-        let forgetting = login::forget(&account, cx);
+        let forgetting = match leaving {
+            // アカウントは残っているかもしれない。鍵が無いと、写しも開けなくなる。
+            Leaving::Unsure => login::forget_session(cx),
+            _ => login::forget(&account, cx),
+        };
         cx.spawn_in(window, async move |root, cx| {
             for saving in saving {
                 let _ = saving.await;
@@ -303,7 +322,10 @@ impl Root {
             root.update_in(cx, |root, window, cx| {
                 Cloud::stop(cx);
                 // ほかの端末でのことなら、どの画面にも届く。消している途中の画面を、開き直さない。
-                if matches!(leaving, Leaving::SignedOut(_) | Leaving::Deleted) {
+                if matches!(
+                    leaving,
+                    Leaving::SignedOut(_) | Leaving::Deleted | Leaving::Unsure
+                ) {
                     host::get(cx).reopen_others();
                 }
                 if left {
@@ -330,6 +352,11 @@ impl Root {
                         (Leaving::DeletedElsewhere, _) => {
                             "ほかの端末から、アカウントが削除されました".into()
                         }
+                        (Leaving::Unsure, _) => {
+                            "アカウントを削除できたかを、確かめられませんでした。この端末の鍵と作品は、残してあります。\
+                             もう一度ログインして、前の作品が開けば、削除されていません。"
+                                .into()
+                        }
                         (Leaving::Deleted, Ok(())) => "アカウントを削除しました".into(),
                         (Leaving::Deleted, Err(error)) => {
                             format!("アカウントは削除しました。{error}").into()
@@ -354,13 +381,86 @@ impl Root {
         }
         Ok(())
     }
+
+    /// アカウントの削除を頼んだあと、済んだと分かるまで出す画面。書いている途中で消えないように、作品は出さない。
+    fn deletion(deletion: Deletion, cx: &App) -> Div {
+        let (title, text) = match deletion {
+            Deletion::Asked => (
+                "アカウントを削除しています",
+                "クラウドの返事を待っています。返事が届いてから、この端末の作品も消します。",
+            ),
+            Deletion::Cut => (
+                "アカウントを削除できたか、まだ分かりません",
+                "返事が届く前に、接続が切れました。つながると確かめます。それまで、この端末の作品は消しません。",
+            ),
+            Deletion::Undone => (
+                "アカウントは、削除されていません",
+                "接続が切れて、頼みが届きませんでした。クラウドの作品も、この端末の作品も残っています。",
+            ),
+        };
+        let act = |id: &'static str, label: &'static str, variant: ButtonVariant, act: Act| {
+            Button::new(id)
+                .label(label)
+                .size(ButtonSize::Sm)
+                .variant(variant)
+                .on_click(move |_, _, cx| {
+                    if let Some(cloud) = cloud::get(cx) {
+                        cloud.update(cx, |cloud, cx| act(cloud, cx));
+                    }
+                })
+        };
+        let back = (deletion != Deletion::Asked).then(|| {
+            act(
+                "stop-deleting",
+                "作品に戻る",
+                ButtonVariant::Outline,
+                Box::new(|cloud, cx| cloud.stop_deleting(cx)),
+            )
+        });
+        let again = (deletion == Deletion::Undone).then(|| {
+            act(
+                "delete-again",
+                "もう一度削除する",
+                ButtonVariant::Destructive,
+                Box::new(|cloud, cx| cloud.delete_account(cx)),
+            )
+        });
+        div()
+            .size_full()
+            .p(px(24.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(420.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .child(note(text, cx))
+                    .child(actions().children(back).children(again)),
+            )
+    }
 }
 
 impl Render for Root {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let gate = match &self.page {
-            Page::Shell(shell, ..) => return shell.clone().into_any_element(),
+            Page::Shell(shell, ..) => {
+                let deletion = cloud::get(cx).and_then(|cloud| cloud.read(cx).deletion());
+                match deletion {
+                    Some(deletion) => Some(Self::deletion(deletion, cx).into_any_element()),
+                    None => return shell.clone().into_any_element(),
+                }
+            }
             Page::Gate(gate, ..) => Some(gate.clone().into_any_element()),
             Page::Blank => None,
             Page::Failed(error) => Some(

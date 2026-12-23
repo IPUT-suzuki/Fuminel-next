@@ -457,7 +457,7 @@ impl Settings {
             .child(actions().child(close("やめる")).child(act(
                 "delete-now",
                 "すべて削除する",
-                Box::new(|cloud, _| cloud.delete_account()),
+                Box::new(|cloud, cx| cloud.delete_account(cx)),
             ))),
         });
         dialog("account-dialog", body.is_some(), 460., cx)

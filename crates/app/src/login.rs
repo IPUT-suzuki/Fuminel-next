@@ -246,6 +246,11 @@ pub(crate) fn forget(account: &Account, cx: &App) -> Vec<host::WriteRequest> {
         .collect()
 }
 
+/// 端末から、ログインの印だけを消す。
+pub(crate) fn forget_session(cx: &App) -> Vec<host::WriteRequest> {
+    vec![host::get(cx).keep(SESSION, None)]
+}
+
 /// ほかのアカウントの鍵を消す。
 pub(crate) async fn forget_others(accounts: &[String], cx: &AsyncApp) -> Result<(), String> {
     for account in accounts {

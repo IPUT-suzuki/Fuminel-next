@@ -154,8 +154,21 @@ pub(crate) enum Leaving {
     Removed,
     /// この端末から、アカウントを削除した。
     Deleted,
+    /// アカウントの削除を頼んだが、済んだかを確かめられない。
+    Unsure,
     /// ほかの端末から、アカウントが削除された。
     DeletedElsewhere,
+}
+
+/// アカウントの削除を頼んだあとの様子。
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Deletion {
+    /// 返事を待っている。
+    Asked,
+    /// 返事が届く前に切れた。つなぎ直せば、済んだかが分かる。
+    Cut,
+    /// 届いていなかった。もう一度頼むかは、利用者が決める。
+    Undone,
 }
 
 /// 切れたログインを、やり直してもらう。画面のいちばん外側まで送る。
@@ -256,6 +269,8 @@ pub(crate) struct Cloud {
     scanned: Option<Scanned>,
     /// ログアウトか削除を頼み、返事を待っている。
     leaving: Option<Leaving>,
+    /// 頼んだ削除が、届いていなかった。
+    undone: bool,
     /// 復元コードを替えるように頼んだ。
     renewing: Option<[u8; 32]>,
     /// ほかの端末で、復元コードが替えられた。
@@ -314,6 +329,7 @@ impl Cloud {
                     approving: None,
                     scanned,
                     leaving: None,
+                    undone: false,
                     renewing: None,
                     replaced: false,
                 };
@@ -513,7 +529,7 @@ impl Cloud {
         };
         let session = match login::fresh(&config, &session, 60, cx).await {
             Ok(session) => session,
-            Err(LoginError::Ended) if Self::left(cloud, cx) => return After::Stop,
+            Err(LoginError::Ended) if Self::left(cloud, None, cx) => return After::Stop,
             Err(LoginError::Ended) => return halt(Halt::Login, cx),
             Err(_) => return After::Retry,
         };
@@ -530,12 +546,11 @@ impl Cloud {
             Err(_) => return After::Retry,
         };
         match first {
-            // 頼んだログアウトか削除は済んでいて、返事だけを受け取れなかった。
-            ToClient::Refused(Refusal::Removed | Refusal::Unknown) if Self::left(cloud, cx) => {
+            ToClient::Refused(Refusal::Removed) => {
+                Self::left(cloud, Some(Leaving::Removed), cx);
                 return After::Stop;
             }
-            ToClient::Refused(Refusal::Removed) => {
-                let _ = cloud.update(cx, |_, cx| cx.emit(CloudEvent::Left(Leaving::Removed)));
+            ToClient::Refused(Refusal::Unknown) if Self::left(cloud, None, cx) => {
                 return After::Stop;
             }
             ToClient::Refused(Refusal::Unknown) => return halt(Halt::Unknown, cx),
@@ -547,6 +562,7 @@ impl Cloud {
                 });
                 return match ended {
                     Ok(false) => After::Retry,
+                    _ if Self::left(cloud, None, cx) => After::Stop,
                     _ => halt(Halt::Login, cx),
                 };
             }
@@ -574,14 +590,25 @@ impl Cloud {
         }
     }
 
-    /// ログアウトか削除を頼んであれば、済んだことにする。
-    fn left(cloud: &WeakEntity<Self>, cx: &mut AsyncApp) -> bool {
+    /// つなぎ直しを断られた。この端末で開けなくなったなら、`true` を返す。`why` は、断られた理由から分かること。
+    ///
+    /// 頼んだログアウトは、どの理由でも、済んだことにする。頼んだ削除は、返事ごとに違う。
+    ///
+    /// - `Deleted` が届いた：済んだ。このときだけ、端末の作品も消す
+    /// - `Welcome`：届いていなかった。利用者に知らせ、もう一度頼むかを決めてもらう
+    /// - `Removed`：アカウントは残っていて、ほかの端末から外された
+    /// - `Unknown` か、ログイン切れ：確かめられない。アカウントが消えると外した端末の記録も消えるので、済んでいても
+    ///   こうなるが、クラウドを控えから戻したときや、ログインが取り消されたときも、同じになる
+    fn left(cloud: &WeakEntity<Self>, why: Option<Leaving>, cx: &mut AsyncApp) -> bool {
         let left = cloud.update(cx, |cloud, cx| {
-            let leaving = cloud.leaving.take();
-            if let Some(leaving) = leaving {
-                cx.emit(CloudEvent::Left(leaving));
+            let left = match cloud.leaving.take() {
+                Some(Leaving::Deleted) => why.or(Some(Leaving::Unsure)),
+                asked => asked.or(why),
+            };
+            if let Some(left) = left {
+                cx.emit(CloudEvent::Left(left));
             }
-            leaving.is_some()
+            left.is_some()
         });
         left.unwrap_or(false)
     }
@@ -604,9 +631,9 @@ impl Cloud {
                 self.hear_devices(devices, cx);
                 self.asks = asks;
                 self.hear_recovery(recovery, cx);
-                // 頼みが届く前に切れていたので、もう一度頼む。
+                // 頼みが届く前に切れていた。
                 match self.leaving {
-                    Some(Leaving::Deleted) => self.send(&ToServer::DeleteAccount),
+                    Some(Leaving::Deleted) => (self.leaving, self.undone) = (None, true),
                     Some(_) => self.remove_device(self.identity.device),
                     None => {}
                 }
@@ -1171,9 +1198,24 @@ impl Cloud {
     }
 
     /// アカウントと、クラウドと端末の作品をすべて消す。端末の作品は、クラウドから消えたという返事を待って消す。
-    pub fn delete_account(&mut self) {
-        self.leaving = Some(Leaving::Deleted);
+    pub fn delete_account(&mut self, cx: &mut Context<Self>) {
+        (self.leaving, self.undone) = (Some(Leaving::Deleted), false);
         self.send(&ToServer::DeleteAccount);
+        cx.notify();
+    }
+
+    pub fn deletion(&self) -> Option<Deletion> {
+        match self.leaving {
+            Some(Leaving::Deleted) if self.sender.is_some() => Some(Deletion::Asked),
+            Some(Leaving::Deleted) => Some(Deletion::Cut),
+            _ => self.undone.then_some(Deletion::Undone),
+        }
+    }
+
+    /// 削除をやめて、作品に戻る。頼みがもう届いていたら、ほかの端末で削除されたときと同じに扱い、作品の写しは残す。
+    pub fn stop_deleting(&mut self, cx: &mut Context<Self>) {
+        (self.leaving, self.undone) = (None, false);
+        cx.notify();
     }
 
     pub fn account(&self) -> fuminel_crypto::Account {
