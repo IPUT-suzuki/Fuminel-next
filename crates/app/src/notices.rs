@@ -1,5 +1,7 @@
 //! 作業の面の下に出すお知らせと、そこから開く窓：新しい端末の承認、ぶつかった段落、同期できない理由。
 
+use std::fmt::Display;
+
 use egpui::{
     ActiveTheme, Alert, AlertDescription, AlertTitle, AlertTone, Button, ButtonSize, ButtonVariant,
     Dialog, Loader, OTPInput,
@@ -52,9 +54,10 @@ impl Notices {
         self.choosing || cloud::get(cx).is_some_and(|cloud| cloud.read(cx).approving.is_some())
     }
 
+    /// `id` は、中身の文が同じになりうるお知らせも見分けられるものにする。
     fn alert(
         &mut self,
-        id: &'static str,
+        id: impl Display,
         tone: AlertTone,
         title: impl Into<SharedString>,
         text: impl Into<SharedString>,
@@ -62,16 +65,17 @@ impl Notices {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (title, text) = (title.into(), text.into());
-        let key = SharedString::from(format!("{title}{text}"));
+        let key = SharedString::from(format!("{id}/{title}{text}"));
         self.current.push(key.clone());
         if self.dismissed.contains(&key) {
             return None;
         }
+        let id = key.clone();
         let dismiss = cx.listener(move |notices: &mut Self, _: &(), _, cx| {
             notices.dismissed.push(key.clone());
             cx.notify();
         });
-        let alert = Alert::new((id, title.len()))
+        let alert = Alert::new(id)
             .tone(tone)
             .dismissible(true)
             .on_dismiss(move |window, cx| dismiss(&(), window, cx))
@@ -102,17 +106,35 @@ impl Notices {
             .filter(|(request, _)| Some(request.id) != answering)
             .map(|(request, label)| (request.id, label.clone()))
             .collect();
+        let strangers: Vec<_> = state
+            .strangers()
+            .map(|(id, label)| (id, label.to_owned()))
+            .collect();
         for (id, label) in asks {
             let approve = cx.listener({
                 let cloud = cloud.clone();
                 move |_, _, _, cx| cloud.update(cx, |cloud, cx| cloud.approve(id, cx))
             });
             alerts.extend(self.alert(
-                "ask",
+                format!("ask-{id}"),
                 AlertTone::Info,
                 format!("「{label}」がログインしようとしています"),
                 "ご自分の端末なら、確かめて承認してください。",
                 Some(button("answer", "確かめる").on_click(approve)),
+                cx,
+            ));
+        }
+        for (id, label) in strangers {
+            let known = cx.listener({
+                let cloud = cloud.clone();
+                move |_, _, _, cx| cloud.update(cx, |cloud, cx| cloud.know_device(id, cx))
+            });
+            alerts.extend(self.alert(
+                format!("device-{id}"),
+                AlertTone::Warning,
+                format!("「{label}」が、このアカウントに加わりました"),
+                "心当たりが無ければ、設定の「アカウント」でその端末を外し、復元コードを作り直してください。",
+                Some(button("known", "自分の端末です").on_click(known)),
                 cx,
             ));
         }

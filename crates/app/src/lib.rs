@@ -117,6 +117,11 @@ pub fn setting_changed(key: &str, cx: &mut App) {
                 cloud.update(cx, |cloud, cx| cloud.compare_recovery(cx));
             }
         }
+        _ if key.starts_with(cloud::KNOWN) => {
+            if let Some(cloud) = cloud::get(cx) {
+                cloud.update(cx, |cloud, cx| cloud.compare_devices(cx));
+            }
+        }
         _ => return,
     }
     cx.refresh_windows();

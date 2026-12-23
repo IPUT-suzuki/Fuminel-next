@@ -50,6 +50,8 @@ const HIDDEN: Duration = Duration::from_secs(300);
 const DOZED: Duration = Duration::from_secs(60);
 /// 前に見た復元コードの照合値を残す名前。
 pub(crate) const SEEN: &str = "recovery-";
+/// 知っている端末を残す名前。
+pub(crate) const KNOWN: &str = "devices-";
 /// 文書ごとに、どこまで同期したかを残す名前。
 pub(crate) const SYNCED: &str = "synced/";
 
@@ -239,6 +241,8 @@ pub(crate) struct Cloud {
     /// 送って、残ったという返事を待っているものの大きさ。
     sending: HashMap<Doc, u64>,
     pub devices: Vec<Device>,
+    /// 知らないうちに加わった端末の番号。
+    strangers: Vec<u64>,
     recovery: Option<[u8; 32]>,
     pub asks: Vec<(Request, String)>,
     pub approving: Option<Approving>,
@@ -297,6 +301,7 @@ impl Cloud {
                     usage: None,
                     sending: HashMap::new(),
                     devices: Vec::new(),
+                    strangers: Vec::new(),
                     recovery: None,
                     asks: Vec::new(),
                     approving: None,
@@ -562,7 +567,7 @@ impl Cloud {
             } => {
                 self.heads = docs.into_iter().collect();
                 self.usage = Some(usage);
-                self.devices = devices;
+                self.hear_devices(devices, cx);
                 self.asks = asks;
                 self.hear_recovery(recovery, cx);
                 // 頼みが届く前に切れていたので、もう一度頼む。
@@ -582,7 +587,7 @@ impl Cloud {
                     self.push_all(cx).detach();
                 }
             }
-            ToClient::Devices(devices) => self.devices = devices,
+            ToClient::Devices(devices) => self.hear_devices(devices, cx),
             ToClient::Recovery(recovery) => self.hear_recovery(recovery, cx),
             ToClient::Asked { request, label } => {
                 self.asks.push((request, label));
@@ -994,6 +999,49 @@ impl Cloud {
         self.send(&ToServer::RemoveDevice(id));
     }
 
+    fn known_devices(&self) -> String {
+        format!("{KNOWN}{}", login::account_name(&self.identity.account))
+    }
+
+    /// 端末の一覧が届いた。外れた端末は忘れ、また加わったら知らせられるようにする。
+    ///
+    /// 24語を盗まれると、だれも承認しないまま端末が加わる。
+    fn hear_devices(&mut self, devices: Vec<Device>, cx: &mut Context<Self>) {
+        self.devices = devices;
+        let (known, _) = self.tell_apart(cx);
+        host::get(cx).save(&self.known_devices(), &known);
+        self.compare_devices(cx);
+    }
+
+    /// 端末の一覧を、覚えているものと比べる。同じ端末のほかの画面が、知っているものとして覚えたときにも呼ぶ。
+    pub fn compare_devices(&mut self, cx: &mut Context<Self>) {
+        self.strangers = self.tell_apart(cx).1;
+        cx.notify();
+    }
+
+    fn tell_apart(&self, cx: &App) -> (String, Vec<u64>) {
+        let before = host::get(cx).load(&self.known_devices());
+        let now: Vec<_> = self.devices.iter().map(|device| device.id).collect();
+        tell_apart(before.as_deref(), &now, self.me())
+    }
+
+    /// 知らないうちに加わった端末の、番号と名前。
+    pub fn strangers(&self) -> impl Iterator<Item = (u64, &str)> {
+        let strangers = self.strangers.iter();
+        strangers.filter_map(|id| Some((*id, self.device_name(*id)?)))
+    }
+
+    /// 端末を、利用者が知っているものとして覚える。
+    pub fn know_device(&mut self, id: u64, cx: &mut Context<Self>) {
+        let host = host::get(cx);
+        let name = self.known_devices();
+        if let Some(known) = host.load(&name) {
+            host.save(&name, &format!("{known} {id:x}"));
+        }
+        self.strangers.retain(|each| *each != id);
+        cx.notify();
+    }
+
     /// 復元コードの控えが正しいか。
     pub fn is_recovery(&self, recovery: &Recovery) -> bool {
         self.recovery == Some(sha256(&recovery.signer().public()))
@@ -1180,6 +1228,8 @@ impl Cloud {
         if let Some(wrapped) = approving.approver.wrap(&self.identity.master, code) {
             approving.stage = Stage::Sent;
             let claim = approving.approver.claim().clone();
+            let device = approving.approver.request().device;
+            self.know_device(device, cx);
             self.send(&ToServer::Approve { id, claim, wrapped });
         }
     }
@@ -1206,6 +1256,35 @@ impl Cloud {
     }
 }
 
+/// 前に覚えた端末と比べて、これから覚えるものと、知らない端末に分ける。初めて見るときは、すべて知っているものとする。
+fn tell_apart(before: Option<&str>, now: &[u64], me: u64) -> (String, Vec<u64>) {
+    let before = before.map(|before| {
+        let ids = before.split_whitespace();
+        ids.filter_map(|id| u64::from_str_radix(id, 16).ok())
+            .collect::<HashSet<_>>()
+    });
+    let is_known = |id: &u64| *id == me || before.as_ref().is_none_or(|known| known.contains(id));
+    let (known, strangers): (Vec<_>, _) = now.iter().partition(|id| is_known(id));
+    let known: Vec<_> = known.iter().map(|id: &u64| format!("{id:x}")).collect();
+    (known.join(" "), strangers)
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_devices_added_later_are_strangers() {
+        let (known, strangers) = tell_apart(None, &[1, 2], 1);
+        assert_eq!((&*known, strangers), ("1 2", vec![]));
+        let (known, strangers) = tell_apart(Some(&known), &[1, 2, 31], 1);
+        assert_eq!((&*known, strangers), ("1 2", vec![31]));
+        // 外した端末がまた加わったら、もう一度知らせる。
+        let (known, _) = tell_apart(Some(&known), &[1], 1);
+        assert_eq!(tell_apart(Some(&known), &[1, 2], 1).1, vec![2]);
+    }
 }

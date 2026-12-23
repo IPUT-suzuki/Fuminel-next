@@ -19,7 +19,7 @@
 | 右のサイドバーの空のときの文 | `shell.rs` `right` | 対応済み | `PanelNote` |
 | サイドバーの幅を変える境目 | `shell.rs` `handles` | 対応済み | `ResizeHandle` |
 | 保存状態の札と、鼓動する丸 | `status.rs` `badge` | 対応済み | `Badge`・`StatusDot` |
-| お知らせ（承認の頼み、ぶつかった段落、ロック、ログイン切れ、容量など） | `notices.rs` `alert` | 対応済み | `Alert`・`Button` |
+| お知らせ（承認の頼み、ぶつかった段落、ロック、ログイン切れ、容量、知らない端末など） | `notices.rs` `alert` | 対応済み | `Alert`・`Button` |
 | 新しい端末を承認する窓 | `notices.rs` `approval`・`dialog` | 対応済み | `Dialog`・`OTPInput`・`Loader`・`Button` |
 | ゴミ箱の見出し | `shell.rs` `trash` | 対応済み | `PanelHeading` |
 | 帯・サイドバー・執筆面・下のバーの配置と、本棚・設定の面の枠 | `shell.rs` `render`、`frame.rs` | 対象外 | このアプリだけの配置 |
