@@ -4,19 +4,62 @@ import * as net from './net.js'
 
 const status = document.querySelector('#status')
 
-function fail(error) {
-  console.error(error)
-  const title = document.createElement('h1')
-  title.textContent = 'Fuminel を開けませんでした'
-  const text = document.createElement('p')
-  text.textContent = '接続を確認して、再読み込みしてください。'
+/** 画面の代わりに、`title` と `lines` を出す。 */
+function show(title, ...lines) {
+  const elements = [title, ...lines].map((text, at) => {
+    const element = document.createElement(at ? 'p' : 'h1')
+    element.textContent = text
+    return element
+  })
   status.className = 'failed'
-  status.replaceChildren(title, text)
+  status.replaceChildren(...elements)
+  document.body.append(status)
 }
 
-// 開く途中の Rust の panic は、promise の外で起きることがある。
-addEventListener('error', (event) => {
-  if (status.isConnected) fail(event.error)
+/** 開けなかったわけに合わせて、できること。 */
+function advice(error) {
+  const text = String(error)
+  if (error instanceof WebAssembly.CompileError || error instanceof WebAssembly.LinkError)
+    return 'このブラウザでは動きません。ブラウザを新しくしてください。'
+  if (/graphics/i.test(text))
+    return 'このブラウザでは、画面を描けません。ブラウザを新しくするか、設定でハードウェア アクセラレーションを使うようにしてください。'
+  if (/^(InvalidState|Security|Unknown|Quota\w*|Version|NotAllowed)Error/.test(text))
+    return 'この端末に残したものを読めません。ブラウザの設定で、サイトのデータを残せるようにしてから、再読み込みしてください。'
+  if (!navigator.onLine || /fetch|load|network|HTTP|サーバー/i.test(text))
+    return '接続を確認して、再読み込みしてください。'
+  return '再読み込みしてください。'
+}
+
+function fail(error) {
+  console.error(error)
+  show('Fuminel を開けませんでした', advice(error), `わけ：${error}`)
+}
+
+/** 開いたあとに Rust が panic するか、描けなくなった。書いても残らないか、見えないので、書かせない。 */
+function stop() {
+  show('Fuminel が止まりました', '読み直すと、この端末に残した所から続けられます。')
+  const again = document.createElement('button')
+  again.textContent = '読み直す'
+  again.onclick = () => location.reload()
+  status.append(again)
+  again.focus()
+}
+
+let opened = false
+// Rust の panic は、起動の promise の外で起きることがある。
+function caught(error) {
+  if (opened && error instanceof WebAssembly.RuntimeError) stop()
+  else if (!opened) fail(error)
+}
+addEventListener('error', (event) => caught(event.error))
+addEventListener('unhandledrejection', ({ reason }) => {
+  if (reason instanceof WebAssembly.RuntimeError) caught(reason)
+})
+// 画面を描けないときに、gpui が知らせる。
+addEventListener('gpuigraphicslost', (event) => {
+  event.preventDefault()
+  if (event.detail.phase === 'draw') stop()
+  else fail(event.detail.message)
 })
 
 // 編集メニューや iPhone の3本指の「元に戻す」は、キーを押さずに来る。Fuminel の「元に戻す」に替える。
@@ -53,6 +96,8 @@ try {
   addEventListener('storage', ({ key }) => key && setting_changed(key))
   start(fonts, gothic, disk, new Keys(), net, (error) => {
     if (error !== undefined) return fail(error)
+    opened = true
+    if (status.className === 'failed') return
     status.remove()
     // 画面を閉じる前に、必ず呼ばれるのはここだけ。
     addEventListener('visibilitychange', () => {
