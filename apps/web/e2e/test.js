@@ -103,7 +103,7 @@ async function shortcut(page, key) {
 
 /** メールの番号でログインする。`nth` は、このアドレスでログインする回数。 */
 async function logIn(page, address, nth) {
-  await type(page, 550, 371, address)
+  await type(page, 550, 445, address)
   await page.keyboard.press('Enter')
   let code
   await until('番号が届く', async () => (code = await cloud.code(address, nth)))

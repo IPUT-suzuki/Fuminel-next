@@ -36,7 +36,7 @@
 | ログインを切り替えられなかったわけと、開き直すボタン | `root.rs` `render` | 対応済み | `Alert`・`Button` |
 | 承認してもらう QR | `qr.rs` | 仮実装 | 未作成 |
 | 24語のコピーとダウンロード、確かめる欄、入力する欄 | `recovery.rs` `NewWords`・`OldWords` | 対応済み | `form::Input`・`form::Textarea`・`Button` |
-| 札の中の、Fuminel の印 | `gate.rs` `card`・`body`、`logo.rs` `mark` | 対象外 | このアプリだけの絵 |
+| 札の中の、Fuminel の印 | `gate.rs` `heading`・`body`、`logo.rs` `mark` | 対象外 | このアプリだけの絵 |
 | ログインの札の枠、24語の並べ方 | `gate.rs` `card`、`recovery.rs` `sheet` | 対象外 | このアプリだけの配置 |
 
 ## 設定（`crates/app/src/settings.rs` と `settings/`）

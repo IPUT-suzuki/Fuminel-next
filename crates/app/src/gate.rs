@@ -781,7 +781,7 @@ impl Gate {
 
     fn title(&self) -> &'static str {
         match &self.step {
-            Step::Busy(_) | Step::Email | Step::Code(_) | Step::Retry => "Fuminel にログイン",
+            Step::Busy(_) | Step::Email | Step::Code(_) | Step::Retry => "ログイン",
             Step::Create(..) => "復元コードを控える",
             Step::Join => "この端末を加える",
             Step::Scan(_) => "QR を読んで承認",
@@ -821,7 +821,7 @@ impl Gate {
                     wide(button("send-code", "メールで番号を受け取る", ButtonVariant::Primary))
                         .on_click(cx.listener(|gate, _, window, cx| gate.send_code(window, cx))),
                 )
-                .child(note("初めての方は、そのままアカウントを作れます。", cx))
+                .child(note("初めての方は、そのままアカウントを作れます。", cx).text_center())
                 .children(self.remains.as_ref().map(|remains| {
                     let text = match remains.unsent {
                         true => format!("この端末に、作品の写しが残っています。{UNSENT}"),
@@ -1009,6 +1009,42 @@ impl Gate {
         }
     }
 
+    /// 札の題。ログインの初めの画面では、印と名前を大きく出す。
+    fn heading(&self, cx: &App) -> Div {
+        let title = self.title();
+        if !matches!(self.step, Step::Busy(_) | Step::Email | Step::Retry) {
+            return div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .text_size(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(logo::mark(px(24.), cx))
+                .child(div().min_w_0().child(title));
+        }
+        div()
+            .pt(px(12.))
+            .pb(px(8.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(logo::mark(px(80.), cx))
+            .child(
+                div()
+                    .mt(px(16.))
+                    .text_size(px(28.))
+                    .line_height(px(36.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Fuminel"),
+            )
+            .child(
+                div()
+                    .mt(px(2.))
+                    .text_color(cx.theme().text_secondary)
+                    .child(title),
+            )
+    }
+
     /// 題と中身を載せる札。
     fn card(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
@@ -1039,16 +1075,7 @@ impl Gate {
             .flex()
             .flex_col()
             .gap(px(16.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(logo::mark(px(24.), cx))
-                    .child(div().min_w_0().child(self.title())),
-            )
+            .child(self.heading(cx))
             .children(self.reason.clone().map(|reason| {
                 Alert::new("gate-reason")
                     .tone(AlertTone::Info)
