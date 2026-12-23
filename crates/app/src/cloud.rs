@@ -873,9 +873,10 @@ impl Cloud {
             return done;
         }
         watched.staging = true;
-        let full = self.docs.is_full(doc);
+        // 断られたら、あとから消したものと合わせて、もう一度試す。
+        let refused = self.docs.is_full(doc) || self.docs.trouble(doc) == Some(Trouble::Large);
         let staging = document.update(cx, |document, cx| {
-            if full {
+            if refused {
                 document.sync(cx, |replica| replica.unsend());
             }
             document.stage(cx)
@@ -893,11 +894,11 @@ impl Cloud {
                     return;
                 };
                 let replica = document.read(cx).replica();
-                if replica.sent().is_some() {
-                    cloud.send_staged(doc, cx);
-                } else if replica.is_pending() {
+                if replica.sent().is_none() && replica.is_pending() {
                     // 残している間に、ほかの画面が送り終えた。残りはあとで送る。
                     cloud.push_later(doc, true, cx);
+                } else {
+                    cloud.send_staged(doc, cx);
                 }
             });
         })

@@ -13,6 +13,8 @@ use fuminel_protocol::{
 
 /// 変更がこれより多くたまったら、クラウドの部分を替える。
 const LOG_LIMIT: u64 = 256 << 10;
+/// 一度に送る中身の上限。番号などを足しても、サーバーの上限を超えない大きさにする。
+const MOST: usize = if cfg!(test) { 1 << 20 } else { LARGEST - 1024 };
 
 /// 同期を続けられない理由。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +25,8 @@ pub enum Trouble {
     Newer,
     /// クラウドから完全に消されている。
     Erased,
+    /// 書いたものが大きすぎて、一度に送れない。小さくなれば、また送れる。
+    Large,
 }
 
 impl fmt::Display for Trouble {
@@ -30,6 +34,7 @@ impl fmt::Display for Trouble {
         f.write_str(match self {
             Self::Sealed => "クラウドの中身を開けませんでした",
             Self::Erased => "この作品は、クラウドから完全に消されています",
+            Self::Large => "一度に書き足した文が大きすぎて、送れません。減らすと、同期が戻ります",
             Self::Newer => "新しい Fuminel で書かれています。画面を読み直してください",
         })
     }
@@ -100,6 +105,8 @@ struct Link {
     full: bool,
     /// 部分ごと替えても残せなかったときの、中身の大きさ。これより小さくなるまで、もう試さない。
     tried: Option<usize>,
+    /// 一度に送れなかったまとまりの、封をする前の大きさ。これより小さくなるまで、もう試さない。
+    large: Option<usize>,
     log_size: u64,
     manifest: Manifest,
     trouble: Option<Trouble>,
@@ -123,6 +130,7 @@ impl Docs {
             compacting: false,
             full: false,
             tried: None,
+            large: None,
             log_size: 0,
             manifest: Manifest::default(),
             trouble: None,
@@ -167,7 +175,8 @@ impl Docs {
     }
 
     pub fn trouble(&self, doc: Doc) -> Option<Trouble> {
-        self.0.get(&doc)?.trouble
+        let link = self.0.get(&doc)?;
+        link.trouble.or(link.large.map(|_| Trouble::Large))
     }
 
     /// 容量に空きができた。残せなかったものを、もう一度送れるようにする。
@@ -190,7 +199,16 @@ impl Docs {
         }
         let seen = replica.seq();
         let (count, batch) = replica.outgoing()?;
-        let bytes = link.key.seal_batch(me, count, seen, &batch.to_bytes());
+        let whole = batch.to_bytes();
+        if link.large.is_some_and(|large| whole.len() >= large) {
+            return None;
+        }
+        let bytes = link.key.seal_batch(me, count, seen, &whole);
+        if bytes.len() > MOST {
+            link.large = Some(whole.len());
+            return None;
+        }
+        link.large = None;
         link.pushing = Some((batch.clone(), bytes.len() as u64, mark(&bytes)));
         Some(ToServer::Push { doc, count, bytes })
     }
@@ -198,6 +216,10 @@ impl Docs {
     /// 変更がたまっているか、完全に消したものがあれば、クラウドの部分を替える。
     pub fn compact(&mut self, doc: Doc, replica: &Replica) -> Option<ToServer> {
         let link = self.0.get_mut(&doc)?;
+        if replica.sent().is_none() {
+            // 送れなかったものを、すべて消した。
+            link.large = None;
+        }
         if !link.live || link.full || link.waits() {
             return None;
         }
@@ -210,6 +232,14 @@ impl Docs {
         }
         let parts = link.seal(replica, seq);
         let manifest = link.manifest.seal_with(&link.key, seq, &parts);
+        let sizes = parts
+            .iter()
+            .map(|(_, bytes)| bytes.as_ref().map_or(0, Vec::len) + 32);
+        if manifest.len() + sizes.sum::<usize>() > MOST {
+            // 大きすぎて、一度に替えられない。変更がまたたまるまで、試さない。
+            link.log_size = 0;
+            return None;
+        }
         link.compacting = true;
         Some(ToServer::Compact {
             doc,
@@ -957,5 +987,26 @@ mod tests {
             text.contains("4が書いた") && text.contains("2が書いた"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn what_is_too_large_waits_until_it_is_smaller() {
+        let master = Master::new();
+        let mut device = Device::new(1, &master);
+        device.hear(Opened::default(), &master);
+        let bytes: Vec<u128> = (0..80_000).map(|_| u128::from_be_bytes(random())).collect();
+        let long: String = bytes.iter().map(|number| number.to_string()).collect();
+        let Device { docs, replica } = &mut device;
+        replica.edit(EPISODE, &[], &format!("海\n{long}"));
+        for _ in 0..2 {
+            assert_eq!(docs.push(DOC, 1, replica), None);
+            assert_eq!(docs.trouble(DOC), Some(Trouble::Large));
+            replica.unsend();
+        }
+        let shown = replica.lines(EPISODE);
+        replica.edit(EPISODE, &shown, "海");
+        assert!(docs.push(DOC, 1, replica).is_some());
+        assert_eq!(docs.trouble(DOC), None);
+        assert_eq!(replica.text(EPISODE), "海");
     }
 }
