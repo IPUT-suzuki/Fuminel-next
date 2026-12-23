@@ -25,17 +25,28 @@ fuminel-gpui と fuminel-jlreq は非公開。使う版は `Cargo.toml` の `rev
 
 ## 構成
 
+- `crates/core`：作品の中身と、変更の重ね方。gpui にも、保存や通信にも依存させない
 - `crates/plugin`：プラグインと画面の枠の間の約束
 - `crates/app`：本棚と、執筆画面の枠（左の帯、目次のサイドバー、執筆面、右のサイドバー）。OS にもブラウザにも依存させない。同梱するプラグインは `src/lib.rs` の `plugins()` に並べる
 - `plugins/*`：公式プラグイン。1つを1つの crate にする
-- `apps/web`：Web 版の入口
+- `apps/web`：Web 版の入口。`e2e/` はブラウザでの試験
 - `apps/server`：サーバー（axum）。いまは Web 版を配信するだけ
 
 デスクトップ版とスマホ版も、このリポジトリの `apps/` に足す。
 
+`crates/app` の中は、画面の枠（`shell.rs`）から本棚・設定・執筆面へ、執筆面から目次・本文へと、一方向に使う。下の側が上に伝えることは gpui のイベントで送る。
+
+## 中身と保存
+
+- 中身は「本棚」1つと、作品ごとの文書（`crates/app/src/document.rs`）に持つ。変えるときは必ず `Document` を通す。残すのは `Document` が行う
+- 文書は、項目（あとに書いたものが勝つ）と、段落（同時に書かれたら両方残す）だけでできている。新しい中身も、このどちらかで表す
+- 端末ごとに違うこと（残す場所、フォント）は、`crates/app/src/host.rs` の `Host` に足して `apps/*` で作る
+- 残した中身の形を変えるときは、前の形も読めるようにする
+
 ## プラグイン
 
 - 本体に無くてよい機能は、プラグインにする
+- プラグインの中身は、渡された `Items` で作品の文書に残す
 - プラグインは `crates/plugin` だけに依存し、`crates/app` やほかのプラグインに依存しない
 - 差し込む場所が足りなければ、使うプラグインを作るときに `Contributions` へ足す
 - 中身は基本は作品ごとに分け、全部の作品で使うものだけ共通にする
@@ -56,4 +67,11 @@ cargo run -p fuminel-server   # http://127.0.0.1:8080
 ```sh
 cargo clippy --workspace
 cargo clippy -p fuminel-web --target wasm32-unknown-unknown
+```
+
+ブラウザでの試験は、Chromium と WebKit（Safari の仕組み）の両方で行う。GitHub Actions（`.github/workflows/ci.yml`）でも、同じ検査と試験をする。
+
+```sh
+cargo test --workspace
+cd apps/web/e2e && npm ci && npx playwright install chromium webkit && npm test -- chromium webkit
 ```

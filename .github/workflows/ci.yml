@@ -1,0 +1,113 @@
+# どの変更も Linux で確かめる。Mac と Windows は遅いので、main へ入れる PR と、手で動かしたときだけ確かめる。
+#
+# 外からの PR には鍵が渡らず、非公開の依存を取れないので、書式だけを確かめる。
+name: CI
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 新しく push したら、同じブランチの古いものは止める。
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  format:
+    name: 書式
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+
+  check:
+    name: 検査と試験 (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((github.base_ref == 'main' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-15", "windows-latest"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          gpui-key: ${{ secrets.FUMINEL_GPUI_DEPLOY_KEY }}
+          jlreq-key: ${{ secrets.FUMINEL_JLREQ_DEPLOY_KEY }}
+      - run: cargo clippy --workspace --all-targets --locked
+      - run: cargo test --workspace --locked
+      - if: runner.os == 'Linux'
+        run: cargo clippy -p fuminel-web --target wasm32-unknown-unknown --locked
+
+  # Safari は Chromium と別の仕組み（WebKit）で動く。Mac の WebKit のほうが、本物の Safari に近い。
+  web:
+    name: ブラウザ (${{ matrix.os }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON((github.base_ref == 'main' || github.event_name == 'workflow_dispatch') && '["ubuntu-latest", "macos-15"]' || '["ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      BROWSERS: ${{ matrix.os == 'macos-15' && 'webkit' || 'chromium webkit' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          gpui-key: ${{ secrets.FUMINEL_GPUI_DEPLOY_KEY }}
+          jlreq-key: ${{ secrets.FUMINEL_JLREQ_DEPLOY_KEY }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: wasm-bindgen を入れる
+        run: |
+          case "$RUNNER_OS" in
+            Linux) name=x86_64-unknown-linux-musl sum=9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f ;;
+            macOS) name=aarch64-apple-darwin sum=b90ddb9357f584b1af897d58ad77e4cce2b48fc17e2a967bc249a87f72809444 ;;
+          esac
+          name=wasm-bindgen-0.2.130-$name
+          cd "$RUNNER_TEMP"
+          curl -sSfLO "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/$name.tar.gz"
+          echo "$sum  $name.tar.gz" | shasum -a 256 -c
+          tar xzf "$name.tar.gz"
+          echo "$PWD/$name" >>"$GITHUB_PATH"
+      - run: ./apps/web/build.sh
+      - run: cargo build -p fuminel-server --locked
+      - run: npm ci --ignore-scripts
+        working-directory: apps/web/e2e
+      - run: npx playwright install --with-deps $BROWSERS
+        working-directory: apps/web/e2e
+      - run: npm test -- $BROWSERS
+        working-directory: apps/web/e2e
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screens-${{ matrix.os }}
+          path: target/e2e/
+          retention-days: 7
+          if-no-files-found: ignore

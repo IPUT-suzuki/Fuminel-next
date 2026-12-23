@@ -1,0 +1,49 @@
+# 非公開の fuminel-gpui と fuminel-jlreq を含む、依存するものを取ってくる。このあとは鍵もネットワークも使わない。
+#
+# 公開リポジトリのキャッシュは誰でも読めるので、非公開のコードが入る ~/.cargo/git と target/ は残さない。
+name: setup
+description: 依存するものを取ってくる
+inputs:
+  gpui-key:
+    description: fuminel-gpui の読み取り専用の鍵
+    required: true
+  jlreq-key:
+    description: fuminel-jlreq の読み取り専用の鍵
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: >-
+        sudo apt-get update -qq && sudo apt-get install -y -qq libxkbcommon-dev libxkbcommon-x11-dev
+        libwayland-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev
+
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+        key: registry-${{ hashFiles('Cargo.lock') }}
+        restore-keys: registry-
+
+    - shell: bash
+      env:
+        GPUI_KEY: ${{ inputs.gpui-key }}
+        JLREQ_KEY: ${{ inputs.jlreq-key }}
+      run: |
+        umask 077
+        mkdir -p ~/.ssh
+        echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >>~/.ssh/known_hosts
+        printf '%s\n' "$GPUI_KEY" >~/.ssh/fuminel-gpui
+        printf '%s\n' "$JLREQ_KEY" >~/.ssh/fuminel-jlreq
+        trap 'rm -f ~/.ssh/fuminel-gpui ~/.ssh/fuminel-jlreq' EXIT
+        for name in fuminel-gpui fuminel-jlreq; do
+          printf 'Host %s\n  HostName github.com\n  HostKeyAlias github.com\n  User git\n  IdentityFile ~/.ssh/%s\n  IdentitiesOnly yes\n' \
+            "$name" "$name" >>~/.ssh/config
+          git config --global "url.ssh://$name/IPUT-suzuki/$name.insteadOf" "https://github.com/IPUT-suzuki/$name"
+        done
+        rustup toolchain install
+        cargo fetch --locked
+        echo CARGO_NET_OFFLINE=true >>"$GITHUB_ENV"
