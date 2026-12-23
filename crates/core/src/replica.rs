@@ -228,6 +228,10 @@ impl Replica {
         self.touch(&op);
         self.open.push(op);
         self.dirty.insert("open".into());
+        // 選んだあとの書き込みは、選べたかどうかで結果が変わる。まとめたあとの変更で作り直す。
+        if self.open.chooses() {
+            self.replay(&BTreeSet::new());
+        }
     }
 
     fn touch(&mut self, op: &Op) {

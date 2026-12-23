@@ -39,6 +39,11 @@ impl Batch {
         self.ops.is_empty()
     }
 
+    /// 段落の版を選ぶ変更がある。
+    pub(crate) fn chooses(&self) -> bool {
+        self.ops.iter().any(|op| matches!(op, Op::Choose { .. }))
+    }
+
     /// 変更を足す。同じ所を続けて書いたときは、あとのものだけを残す。
     pub(crate) fn push(&mut self, op: Op) {
         // 段落の当て方は、ロックや選択の前と後で変わる。その順番が入れ替わるまとめ方はしない。

@@ -279,7 +279,10 @@ impl State {
             seen = seen.filter(|at| *at > 0 && versions[*at].by == by);
         }
         match (seen, text) {
-            (Some(at), Some(text)) => versions[at] = new(text),
+            (Some(at), Some(text)) => {
+                versions[at] = new(text);
+                self.supersede(id, at);
+            }
             (Some(at), None) => {
                 versions.remove(at);
                 if versions.iter().all(|version| version.text.is_none()) {
@@ -289,6 +292,8 @@ impl State {
             (None, Some(text)) => {
                 if versions.iter().all(|v| v.text.as_ref() != Some(text)) {
                     versions.push(new(text));
+                    let at = versions.len() - 1;
+                    self.supersede(id, at);
                 }
             }
             // 消すのと書くのがぶつかったら、書いたほうを残す。
@@ -296,23 +301,41 @@ impl State {
         }
     }
 
+    /// 版は番号で見分けるので、`at` 番目と同じまとまりで先に書いた版は、ゴミ箱に移す。
+    ///
+    /// 選んだあとで書き直したが、その間にほかの端末も書いていて選べなかった、というときにだけ起こる。
+    fn supersede(&mut self, id: Id, at: usize) {
+        let Some(paragraph) = self.paragraphs.get_mut(&id) else {
+            return;
+        };
+        let seq = paragraph.versions[at].seq;
+        let mut index = 0..;
+        let old = paragraph
+            .versions
+            .extract_if(.., |version| index.next() != Some(at) && version.seq == seq);
+        for text in old.filter_map(|version| version.text) {
+            let of = paragraph.of;
+            self.scraps.insert((id, seq), Scrap { of, text });
+        }
+    }
+
     /// `seen` の版のうち `keep` だけを残し、ほかはゴミ箱に移す。選んだ人が見ていない版は残す。
+    ///
+    /// `keep` がそのあとで書き換えられていたら、書き換えた版が残る。消されていたら、終わりの1つは残す。
     fn choose(&mut self, id: Id, keep: u64, seen: &[u64]) {
         let Some(paragraph) = self.paragraphs.get_mut(&id) else {
             return;
         };
-        if paragraph.versions.iter().all(|version| version.seq != keep) {
-            // 選んだ版が、そのあとで書き換えられた。何も捨てずに、もう一度選んでもらう。
+        let gone = |version: &Version| version.seq != keep && seen.contains(&version.seq);
+        if paragraph.versions.iter().all(gone) {
             return;
         }
-        let gone = |version: &Version| version.seq != keep && seen.contains(&version.seq);
-        for version in paragraph.versions.iter().filter(|version| gone(version)) {
-            if let Some(text) = version.text.clone().filter(|text| !text.is_empty()) {
+        for version in paragraph.versions.extract_if(.., |version| gone(version)) {
+            if let Some(text) = version.text.filter(|text| !text.is_empty()) {
                 let of = paragraph.of;
                 self.scraps.insert((id, version.seq), Scrap { of, text });
             }
         }
-        paragraph.versions.retain(|version| !gone(version));
         if paragraph.versions.iter().all(|v| v.text.is_none()) {
             self.take(id);
         }

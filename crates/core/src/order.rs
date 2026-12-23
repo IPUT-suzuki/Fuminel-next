@@ -75,7 +75,7 @@ impl Order {
             }
         }
         let noise = random().to_be_bytes();
-        bytes.extend([noise[0], noise[1] | 1]);
+        bytes.extend([noise[0], noise[1], noise[2] | 1]);
         Self(bytes)
     }
 }
@@ -107,7 +107,7 @@ mod tests {
             let orders = Order::spread(None, after.as_ref(), 20_000);
             assert!(orders.is_sorted_by(|a, b| a < b));
             assert!(after.is_none_or(|after| orders.iter().all(|order| *order < after)));
-            assert!(orders.iter().all(|order| order.0.len() < 70));
+            assert!(orders.iter().all(|order| order.0.len() < 90));
         }
     }
 }

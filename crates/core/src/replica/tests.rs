@@ -286,8 +286,8 @@ fn any_order_of_syncing_ends_in_the_same_state() {
                         _ => lines[at] = format!("{who}-{step}"),
                     }
                     let text = lines.join("\n");
-                    // 版が2つある段落を消すと、もう片方の版が出る。
-                    let split = replica.split().next().is_some();
+                    // 版が2つある段落を消すと、もう片方の版が出る。選んだ版が消されていたときも同じ。
+                    let split = replica.split().next().is_some() || replica.open.chooses();
                     type_text(replica, &text);
                     assert!(split || replica.text(EPISODE) == text, "種 {seed}");
                 }
