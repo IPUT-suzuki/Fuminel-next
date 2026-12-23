@@ -3,9 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "screens": "node screens.js",
     "test": "node test.js"
   },
   "devDependencies": {
+    "jsqr": "^1.4.0",
     "playwright": "1.66.1"
   }
 }

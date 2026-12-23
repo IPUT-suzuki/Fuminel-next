@@ -9,75 +9,12 @@
 // 画面は1枚の絵なので、書いたものは端末に残した中身で確かめる。画面の写真は target/e2e/ に残す。
 
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
 import { mkdir, readFile } from 'node:fs/promises'
-import { once } from 'node:events'
-import { fileURLToPath } from 'node:url'
 import * as playwright from 'playwright'
 import * as cloud from './cloud.js'
+import { ARGS, begin, kept, logIn, ready, root, serve, servers, shortcut, type, until } from './page.js'
 
-const root = fileURLToPath(new URL('../../../', import.meta.url))
 const shots = `${root}target/e2e/`
-/** 描くのに GPU を使えない機械でも動かす。 */
-const ARGS = {
-  chromium: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'],
-}
-
-const servers = []
-
-/** サーバーを動かし、アドレスを返す。 */
-async function serve(env = {}) {
-  const server = spawn(process.env.FUMINEL_SERVER ?? `${root}target/debug/fuminel-server`, {
-    cwd: root,
-    env: { ...process.env, FUMINEL_ADDR: '127.0.0.1:0', ...env },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  })
-  servers.push(server)
-  const [line] = await once(server.stdout, 'data')
-  return line.toString().trim()
-}
-
-/** 開いて、作品を1つ作れる所まで待つ。 */
-async function ready(page) {
-  await page.waitForFunction(() => !document.querySelector('#status'), null, { timeout: 60_000 })
-  await page.waitForTimeout(1000)
-}
-
-/** 端末に残した中身に、`text` があるか。 */
-function kept(page, text) {
-  return page.evaluate(async (text) => {
-    const done = (request) =>
-      new Promise((resolve, reject) => {
-        request.onsuccess = () => resolve(request.result)
-        request.onerror = () => reject(request.error)
-      })
-    const base = await done(indexedDB.open('fuminel'))
-    const values = await done(base.transaction('parts').objectStore('parts').getAll())
-    base.close()
-    return values.some((value) => value instanceof Uint8Array && new TextDecoder().decode(value).includes(text))
-  }, text)
-}
-
-async function until(what, check) {
-  const end = Date.now() + 15_000
-  while (!(await check())) {
-    assert(Date.now() < end, `待っても、こうならない：${what}`)
-    await new Promise((resolve) => setTimeout(resolve, 200))
-  }
-}
-
-/** 空の本棚の「新しい作品を書く」を押す。 */
-async function begin(page) {
-  await page.mouse.click(676, 536)
-  await page.waitForTimeout(1000)
-}
-
-/** 欄を押し、焦点が移ってから入力する。 */
-async function type(page, x, y, text) {
-  await page.mouse.click(x, y)
-  await page.waitForTimeout(500)
-  await page.keyboard.insertText(text)
-}
 
 /** 本棚の「続きから」の作品を開く。 */
 async function resume(page) {
@@ -93,23 +30,6 @@ async function shown(page) {
   await shortcut(page, 'c')
   await page.waitForTimeout(200)
   return page.evaluate(() => globalThis.copied)
-}
-
-/** Mac では Ctrl の代わりに ⌘ を押す。Playwright の WebKit は、どの OS の上でも Mac と名乗る。 */
-async function shortcut(page, key) {
-  const mac = await page.evaluate(() => navigator.userAgent.includes('Mac'))
-  await page.keyboard.press(`${mac ? 'Meta' : 'Control'}+${key}`)
-}
-
-/** メールの番号でログインする。`nth` は、このアドレスでログインする回数。 */
-async function logIn(page, address, nth) {
-  await type(page, 550, 445, address)
-  await page.keyboard.press('Enter')
-  let code
-  await until('番号が届く', async () => (code = await cloud.code(address, nth)))
-  await page.waitForTimeout(1000)
-  for (const digit of code) await page.keyboard.press(digit, { delay: 50 })
-  await page.waitForTimeout(3000)
 }
 
 const tests = {
