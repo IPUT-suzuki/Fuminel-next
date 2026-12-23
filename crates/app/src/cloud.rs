@@ -48,6 +48,8 @@ const SILENCE: Duration = Duration::from_secs(100);
 const HIDDEN: Duration = Duration::from_secs(300);
 /// これより長く隠れていたら、切れたのに気づいていないことがあるので、つなぎ直す。
 const DOZED: Duration = Duration::from_secs(60);
+/// サーバーが、中身のほかに、まとまり1つの大きさとして数える分。
+const ROW: u64 = 256;
 /// 前に見た復元コードの照合値を残す名前。
 pub(crate) const SEEN: &str = "recovery-";
 /// 知っている端末を残す名前。
@@ -720,7 +722,7 @@ impl Cloud {
     fn count(&mut self, doc: Doc, message: &ToClient) {
         let (seq, size) = match message {
             ToClient::Kept { seq, .. } => (*seq, self.sending.remove(&doc).unwrap_or_default()),
-            ToClient::Batch { sealed, .. } => (sealed.seq, sealed.bytes.len() as u64),
+            ToClient::Batch { sealed, .. } => (sealed.seq, sealed.bytes.len() as u64 + ROW),
             ToClient::Opened { opened, .. } => {
                 self.sending.remove(&doc);
                 (opened.head, 0)
@@ -1018,7 +1020,7 @@ impl Cloud {
             })
         });
         if let Some(ToServer::Push { bytes, .. }) = &push {
-            self.sending.insert(doc, bytes.len() as u64);
+            self.sending.insert(doc, bytes.len() as u64 + ROW);
         }
         for message in [push, compact].into_iter().flatten() {
             self.send(&message);
