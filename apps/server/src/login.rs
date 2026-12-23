@@ -1,8 +1,7 @@
 //! ログインの印（Supabase Auth の JWT）を確かめる。
 
 use std::{
-    collections::HashMap,
-    sync::{Arc, RwLock},
+    sync::{Arc, PoisonError, RwLock},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -25,20 +24,15 @@ const AGAIN: Duration = Duration::from_secs(5);
 /// 知っている鍵も、これだけたったら取り直す。
 const RENEW: Duration = Duration::from_secs(10 * 60);
 
-/// 断ったログインを覚えておく長さ。印の期限より長くする。
-const DENIED: Duration = Duration::from_secs(24 * 60 * 60);
-
 /// 公開の鍵は手元に持っておき、確かめるたびに Supabase に聞かない。
 pub struct Login {
     /// Supabase Auth のアドレス。`https://….supabase.co/auth/v1` の形。
     auth: String,
     /// 公開してよい鍵（`sb_publishable_…`）。Supabase の入口を通るのに要る。
     key: String,
-    keys: RwLock<Arc<JwkSet>>,
+    keys: Arc<RwLock<Arc<JwkSet>>>,
     /// 次に取り直してよい時刻。
-    next: Mutex<Option<Instant>>,
-    /// 承認を断ったログインと、断った時刻。
-    denied: RwLock<HashMap<String, Instant>>,
+    next: Arc<Mutex<Option<Instant>>>,
 }
 
 #[derive(Deserialize)]
@@ -87,10 +81,13 @@ fn now() -> u64 {
     now.unwrap_or_default().as_secs()
 }
 
-/// Supabase の、公開してはいけない鍵か。
-pub fn is_secret(key: &str) -> bool {
-    let role = insecure_decode_claims::<Value>(key).map(|claims| claims["role"].clone());
-    key.starts_with("sb_secret_") || role.is_ok_and(|role| role == "service_role")
+/// Supabase の、公開してよい鍵か。
+pub fn is_public(key: &str) -> bool {
+    if let Some(name) = key.strip_prefix("sb_publishable_") {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "_-".contains(c);
+        return !name.is_empty() && name.chars().all(plain);
+    }
+    insecure_decode_claims::<Value>(key).is_ok_and(|claims| claims["role"] == "anon")
 }
 
 impl Login {
@@ -98,13 +95,12 @@ impl Login {
         Self {
             auth,
             key,
-            keys: RwLock::new(Arc::new(JwkSet { keys: Vec::new() })),
-            next: Mutex::new(None),
-            denied: RwLock::default(),
+            keys: Arc::new(RwLock::new(Arc::new(JwkSet { keys: Vec::new() }))),
+            next: Arc::default(),
         }
     }
 
-    /// 印が本物で、期限の内で、断ったログインのものでなければ、中身を返す。
+    /// 印が本物で、期限の内なら、中身を返す。断ったログインのものかは、部屋に入るときに確かめる。
     pub async fn check(&self, token: &str) -> Option<Session> {
         let kid = decode_header(token).ok()?.kid?;
         if self.find(&kid).is_none() {
@@ -123,17 +119,7 @@ impl Login {
             id: claims.session_id.unwrap_or_else(|| token.to_owned()),
             expires: claims.exp,
         };
-        let denied = self.denied.read().ok()?.contains_key(&session.id);
-        (allowed && !denied).then_some(session)
-    }
-
-    /// このログインの印を、もう受け付けない。Supabase で取り消しても、配り終えた印は期限まで本物に見える。
-    pub fn deny(&self, session: &Session) {
-        if let Ok(mut denied) = self.denied.write() {
-            let now = Instant::now();
-            denied.retain(|_, at| now - *at < DENIED);
-            denied.insert(session.id.clone(), now);
-        }
+        allowed.then_some(session)
     }
 
     fn find(&self, kid: &str) -> Option<DecodingKey> {
@@ -150,30 +136,28 @@ impl Login {
     }
 
     async fn fetch(&self) {
-        let mut next = self.next.lock().await;
+        let mut next = self.next.clone().lock_owned().await;
         if next.is_some_and(|next| Instant::now() < next) {
             return;
         }
         let url = format!("{}/.well-known/jwks.json", self.auth);
-        let keys = tokio::task::spawn_blocking(move || -> Result<JwkSet, ureq::Error> {
+        let kept = self.keys.clone();
+        // 待つ端末が切れても最後まで続け、そのあいだは錠を放さない。同時に取りに行くのは、いつも1つだけになる。
+        let fetching = tokio::task::spawn_blocking(move || {
             let request = ureq::get(url).config().timeout_global(Some(TIMEOUT));
-            request.build().call()?.body_mut().read_json()
-        });
-        let keys = keys.await;
-        let wait = if matches!(keys, Ok(Ok(_))) {
-            REFETCH
-        } else {
-            AGAIN
-        };
-        *next = Some(Instant::now() + wait);
-        match keys {
-            Ok(Ok(keys)) => {
-                if let Ok(mut kept) = self.keys.write() {
-                    *kept = Arc::new(keys);
+            let answer = request.build().call();
+            let keys = answer.and_then(|mut answer| answer.body_mut().read_json());
+            let wait = if keys.is_ok() { REFETCH } else { AGAIN };
+            *next = Some(Instant::now() + wait);
+            match keys {
+                Ok(keys) => {
+                    *kept.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(keys);
                 }
+                Err(error) => eprintln!("ログインの鍵を取れませんでした：{error}"),
             }
-            Ok(Err(error)) => eprintln!("ログインの鍵を取れませんでした：{error}"),
-            Err(error) => eprintln!("ログインの鍵を取れませんでした：{error}"),
+        });
+        if let Err(error) = fetching.await {
+            eprintln!("ログインの鍵を取れませんでした：{error}");
         }
     }
 
@@ -206,12 +190,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_secret_key_is_told_from_a_public_one() {
+    fn only_a_public_key_is_used() {
         let old = |role: &str| {
             let claims = format!(r#"{{"iss":"supabase","role":"{role}"}}"#);
             format!("{}.{}.x", BASE64.encode("{}"), BASE64.encode(claims))
         };
-        assert!(is_secret("sb_secret_x") && is_secret(&old("service_role")));
-        assert!(!is_secret("sb_publishable_x") && !is_secret(&old("anon")) && !is_secret("test"));
+        assert!(is_public("sb_publishable_x-1_y") && is_public(&old("anon")));
+        for key in ["sb_secret_x", " sb_secret_x", "sb_publishable_", "test", ""] {
+            assert!(!is_public(key), "{key}");
+        }
+        assert!(!is_public("sb_publishable_x sb_secret_x") && !is_public(&old("service_role")));
     }
 }

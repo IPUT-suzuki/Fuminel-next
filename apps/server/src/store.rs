@@ -2,7 +2,7 @@
 
 use std::error::Error;
 
-use fuminel_crypto::Account;
+use fuminel_crypto::{Account, sha256};
 use fuminel_protocol::{Device, Doc, Mark, NewDevice, Opened, Sealed, Tag, Usage};
 use sqlx::{
     Connection, Executor, PgConnection, PgPool, Row,
@@ -165,6 +165,30 @@ impl Store {
     /// 端末を加える。同じ番号で鍵の違う端末がもうあれば、加えずに `false`。
     pub async fn add_device(&self, account: &Account, device: &NewDevice) -> Result<bool> {
         add_device(&self.0, account, device).await
+    }
+
+    /// このログインを断ったことを残す。印の期限より長く、1日残す。
+    pub async fn deny(&self, account: &Account, login: &str) -> Result<()> {
+        let sql = "with old as (delete from fuminel.denied where at < now() - interval '1 day' \
+                                 and (account, login) <> ($1, $2)) \
+                   insert into fuminel.denied (account, login) values ($1, $2) \
+                   on conflict (account, login) do update set at = now()";
+        sqlx::query(sql)
+            .bind(uuid(account))
+            .bind(&sha256(login.as_bytes())[..])
+            .execute(&self.0)
+            .await?;
+        Ok(())
+    }
+
+    /// 断ったログインか。
+    pub async fn is_denied(&self, account: &Account, login: &str) -> Result<bool> {
+        let sql = "select exists (select 1 from fuminel.denied where account = $1 and login = $2)";
+        sqlx::query_scalar(sql)
+            .bind(uuid(account))
+            .bind(&sha256(login.as_bytes())[..])
+            .fetch_one(&self.0)
+            .await
     }
 
     pub async fn remove_device(&self, account: &Account, device: u64) -> Result<()> {

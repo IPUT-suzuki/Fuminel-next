@@ -10,7 +10,7 @@ const PORT = 55442
 
 export const env = {
   FUMINEL_SUPABASE_URL: `http://127.0.0.1:${PORT}`,
-  FUMINEL_SUPABASE_KEY: 'test',
+  FUMINEL_SUPABASE_KEY: 'sb_publishable_test',
   FUMINEL_DATABASE_URL: 'postgres://postgres:test@127.0.0.1:55439/postgres',
 }
 

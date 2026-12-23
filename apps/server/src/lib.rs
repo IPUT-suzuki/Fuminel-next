@@ -83,17 +83,19 @@ impl Server {
         let mut app = Router::new().route("/healthz", get(|| async { "ok" }));
         let (mut public, mut auth, mut turn) = (Value::Null, String::new(), None);
         if let Some(cloud) = config.cloud {
-            if login::is_secret(&cloud.key) {
-                let error = "FUMINEL_SUPABASE_KEY に、公開してはいけない鍵が入っています。\
-                             公開してよい鍵（sb_publishable_…）に替えてください";
+            // 貼り付けたときに付いた空白は、落とす。
+            let key = cloud.key.trim().to_owned();
+            if !login::is_public(&key) {
+                let error = "FUMINEL_SUPABASE_KEY には、公開してよい鍵（sb_publishable_…）だけを\
+                             入れてください";
                 return Err(error.into());
             }
             let url = cloud.url.trim_end_matches('/');
             auth = format!("{url}/auth/v1");
-            public = json!({ "auth": auth, "key": cloud.key });
+            public = json!({ "auth": auth, "key": key });
             let options = store::options(&cloud.database, cloud.certificate.as_deref())?;
             let store = Store::open(options.clone()).await?;
-            let login = Login::new(auth.clone(), cloud.key);
+            let login = Login::new(auth.clone(), key);
             let open = watch::Sender::new(false);
             let sync = Sync {
                 hub: Arc::new(Hub::new(store, login)),

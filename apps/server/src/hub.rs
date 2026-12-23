@@ -293,6 +293,24 @@ impl Room {
         }
     }
 
+    /// 断ったログインの、まだ承認されていない席をすべて切る。同じ接続や別の席から、頼み直させない。
+    fn deny(&mut self, login: &str) {
+        let denied = self.links.iter();
+        let denied = denied.filter(|link| link.device.is_none() && link.login == login);
+        let denied: Vec<_> = denied.map(|link| link.id).collect();
+        for id in denied {
+            let asked = self.asks.iter().any(|ask| ask.from == id);
+            if let Some(link) = self.link(id) {
+                link.send(&match asked {
+                    true => ToClient::Denied,
+                    false => ToClient::Refused(Refusal::Login),
+                });
+                link.close.notify_one();
+            }
+            self.leave(id);
+        }
+    }
+
     fn take_ask(&mut self, id: u64) -> Option<Ask> {
         let at = self.asks.iter().position(|ask| ask.request.id == id)?;
         Some(self.asks.swap_remove(at))
@@ -350,6 +368,10 @@ impl Hub {
         let cut = Arc::new(AtomicBool::new(false));
         let budget = {
             let mut inside = room.lock().await;
+            // 部屋の中で確かめ、断るのと行き違いに入れないようにする。
+            if self.store.is_denied(&account, &login.id).await? {
+                return Err(Leave::Refused(Refusal::Login));
+            }
             let same = |link: &&Link| link.device.is_some() == device.is_some();
             let count = inside.links.iter().filter(same).count();
             if device.is_some() && count >= LINKS {
@@ -647,14 +669,13 @@ impl Hub {
                 room.tell_known(&ToClient::Devices(devices));
             }
             ToServer::Deny { id } => {
-                if let Some(ask) = room.take_ask(id) {
-                    if let Some(link) = room.link(ask.from) {
-                        link.send(&ToClient::Denied);
-                    }
-                    room.end_ask(&ask, false);
+                let found = room.asks.iter().find(|ask| ask.request.id == id);
+                if let Some(ask) = found {
+                    let (login, token) = (ask.login.id.clone(), ask.token.clone());
+                    self.store.deny(account, &login).await?;
+                    room.deny(&login);
                     drop(room);
-                    self.login.deny(&ask.login);
-                    self.login.sign_out(ask.token).await;
+                    self.login.sign_out(token).await;
                 }
             }
             _ => return Err(Leave::Refused(Refusal::Broken)),
