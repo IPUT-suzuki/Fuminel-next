@@ -22,6 +22,8 @@ npm run screens -- desk shelf-trash    # 名前がこれで始まるものだけ
 flowchart TD
   open([アドレスを開く]) --> loading[開いています]
   loading -->|読み込めない・描けない| failed[開けませんでした]
+  loading -->|本体を読めない| unread[本体を読めませんでした]
+  unread -->|再読み込み| loading
   loading -->|鍵かログインが無い<br>Google から戻った| login[ログイン]
   loading -->|鍵とログインがある<br>クラウドを使わない設定| shelf
   login -->|済んだ・あとでログインする| shelf
@@ -47,6 +49,7 @@ wasm が動く前と、動かなくなった後の画面。HTML で描く。
 |---|---|
 | <img src="screens/entry-loading.png" width="420" alt="開いています"> | **開いています**（`entry-loading`）<br>コード：`apps/web/www/index.html` `#status.loading`<br><br>0.8秒たっても開いていなければ、印が出る。開けたら、本棚かログインへ。 |
 | <img src="screens/entry-failed.png" width="420" alt="開けませんでした"> | **開けませんでした**（`entry-failed`）<br>コード：`apps/web/www/main.js` `fail`<br><br>読み込みに失敗した、ブラウザが古い、残したものを読めない、描けない。わけに合わせて、できることを出す。利用者が再読み込みする。 |
+| <img src="screens/entry-unread.png" width="420" alt="本体を読めませんでした"> | **本体を読めませんでした**（`entry-unread`）<br>コード：`apps/web/www/index.html` `#unread`、`apps/web/www/theme.js`<br><br>`main.js` か、そこから読むファイルを読めない。「再読み込み」で入口から開き直す。 |
 | <img src="screens/entry-stopped.png" width="420" alt="止まりました"> | **止まりました**（`entry-stopped`）<br>コード：`apps/web/www/main.js` `stop`<br><br>開いたあとに panic したか、描けなくなった。「読み直す」で開き直す。**ふつうの操作で出たら不具合。** |
 
 ## ログイン

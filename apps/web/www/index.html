@@ -59,12 +59,12 @@
         color: var(--text);
       }
       /* すぐに開けたときは、何も出さない。 */
-      #status.loading {
+      :root[data-loading] #status.loading {
         font-size: 0;
         opacity: 0;
         animation: appear 0.3s 0.8s forwards;
       }
-      #status.loading::before {
+      :root[data-loading] #status.loading::before {
         content: '';
         width: 24px;
         height: 24px;
@@ -72,6 +72,13 @@
         border-top-color: var(--text);
         border-radius: 50%;
         animation: turn 0.9s linear infinite;
+      }
+      :root[data-loading] #unread,
+      :root:not([data-loading]) #opening {
+        display: none;
+      }
+      #unread {
+        display: contents;
       }
       #status.failed {
         background: var(--ground);
@@ -86,7 +93,8 @@
         color: var(--quiet);
         overflow-wrap: anywhere;
       }
-      #status button {
+      #status button,
+      #status a {
         margin-top: 8px;
         padding: 8px 20px;
         border: 1px solid var(--line);
@@ -94,6 +102,7 @@
         background: none;
         font: inherit;
         color: inherit;
+        text-decoration: none;
       }
       @keyframes appear {
         from {
@@ -109,14 +118,21 @@
         }
       }
       @media (prefers-reduced-motion: reduce) {
-        #status.loading::before {
+        :root[data-loading] #status.loading::before {
           animation-duration: 4s;
         }
       }
     </style>
   </head>
   <body>
-    <div id="status" class="loading" role="status">Fuminel を開いています…</div>
+    <div id="status" class="loading" role="status">
+      <span id="opening">Fuminel を開いています…</span>
+      <div id="unread">
+        <h1>Fuminel を開けませんでした</h1>
+        <p>接続を確認して、再読み込みしてください。</p>
+        <a href="./">再読み込み</a>
+      </div>
+    </div>
     <script type="module" src="./{{app}}/main.js"></script>
   </body>
 </html>

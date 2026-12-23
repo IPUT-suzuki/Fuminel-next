@@ -105,6 +105,12 @@ const scenes = {
     await failed.waitForSelector('#status.failed')
     await shoot(failed, 'entry-failed')
 
+    const unread = await device()
+    await unread.route('**/main.js', (route) => route.abort())
+    await unread.goto(url)
+    await unread.waitForSelector('#unread a')
+    await shoot(unread, 'entry-unread')
+
     const stopped = await open(url)
     await stopped.evaluate(() => {
       dispatchEvent(new CustomEvent('gpuigraphicslost', { cancelable: true, detail: { phase: 'draw' } }))
