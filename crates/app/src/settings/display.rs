@@ -216,10 +216,13 @@ pub(super) fn page(fields: &Fields, compact: bool, cx: &Context<Settings>) -> An
             Select::new("font")
                 .options(Face::ALL.map(|face| SelectOption::new(face.id(), face.name())))
                 .value(display.chosen.id())
+                // 読み込めなかった書体は、もう一度選ぶと読み直す。
+                .pick_again(true)
                 .on_change(|id, _, cx| {
                     if let Some(face) = Face::ALL.into_iter().find(|face| face.id() == id.as_ref())
                     {
                         display::change(cx, |display| display.chosen = face);
+                        display::load_fonts(cx);
                     }
                 }),
         ),

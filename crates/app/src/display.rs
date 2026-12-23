@@ -211,13 +211,8 @@ pub(crate) fn reload(cx: &mut App) {
 
 /// 値を変えて、この端末に残す。
 pub(crate) fn change(cx: &mut App, edit: impl FnOnce(&mut Display)) {
-    let before = Display::get(cx).chosen;
     cx.update_global::<Display, _>(|display, _| edit(display));
-    let display = Display::get(cx);
-    host::get(cx).save(KEY, &display.write());
-    if display.chosen != before {
-        load_fonts(cx);
-    }
+    host::get(cx).save(KEY, &Display::get(cx).write());
 }
 
 /// 要る書体で、まだ無いものを読み込む。前に読み込めなかったものも、もう一度試す。
