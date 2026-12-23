@@ -19,7 +19,7 @@ const CONFIG: &str = "config";
 const SESSION: &str = "session";
 /// 承認された端末の鍵を残す名前の頭。
 const IDENTITY: &str = "identity-";
-/// 加わる手続きの途中の、端末の鍵。途中でやり直しても、同じ端末として扱われるようにする。
+/// 加わる手続きの途中の、端末の番号と鍵。途中でやり直しても、同じ端末として扱われるようにする。
 const SIGNER: &str = "signer";
 /// Google のログインの間だけ残す値。
 const VERIFIER: &str = "google";
@@ -208,17 +208,26 @@ pub(crate) async fn keep_verifier(verifier: Option<&str>, cx: &AsyncApp) -> Resu
     keep(VERIFIER, verifier.map(|text| text.as_bytes().to_vec()), cx).await
 }
 
-/// 加わる手続きに使う、端末の鍵。
-pub(crate) async fn signer(cx: &AsyncApp) -> Result<Signer, String> {
+/// 加わる手続きに使う、端末の番号と鍵。
+///
+/// 番号は、加わるたびに新しくする。使い回すと、前の登録がクラウドに残っているときに加われず、クラウドを控えから
+/// 戻したときに、外した端末とみなされる。
+pub(crate) async fn newcomer(cx: &AsyncApp) -> Result<(u64, Signer), String> {
     let kept = cx.update(|cx| host::get(cx).kept()).await?;
-    let seed = kept.into_iter().find(|(name, _)| name == SIGNER);
-    let seed = seed.and_then(|(_, seed)| <[u8; 64]>::try_from(seed).ok());
-    if let Some(seed) = seed {
-        return Ok(Signer::from_seed(&seed.into()));
+    let kept = kept.into_iter().find(|(name, _)| name == SIGNER);
+    // 番号の無い、前の Fuminel が残したものは使わない。
+    let kept = kept.and_then(|(_, bytes)| {
+        let (device, seed) = bytes.split_first_chunk()?;
+        let seed = <[u8; 64]>::try_from(seed).ok()?;
+        Some((u64::from_be_bytes(*device), Signer::from_seed(&seed.into())))
+    });
+    if let Some(kept) = kept {
+        return Ok(kept);
     }
-    let signer = Signer::new();
-    keep(SIGNER, Some(signer.seed().to_vec()), cx).await?;
-    Ok(signer)
+    let (device, signer) = (fuminel_core::new_id(), Signer::new());
+    let bytes = [&device.to_be_bytes()[..], &signer.seed()[..]].concat();
+    keep(SIGNER, Some(bytes), cx).await?;
+    Ok((device, signer))
 }
 
 /// 承認された端末の鍵を残す。残せなければ、次に開くときに使えないので、失敗にする。

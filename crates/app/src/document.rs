@@ -151,7 +151,7 @@ struct Device(Id);
 impl Global for Device {}
 
 /// この端末の番号。
-pub(crate) fn device(cx: &mut App) -> Id {
+fn device(cx: &mut App) -> Id {
     if let Some(device) = cx.try_global::<Device>() {
         return device.0;
     }
@@ -162,7 +162,7 @@ pub(crate) fn device(cx: &mut App) -> Id {
     id
 }
 
-/// クラウドに登録した番号を、文書でも使う。違うと、書いたものをクラウドが受け取らない。
+/// クラウドに登録した番号を、文書でも使う。違うと、書いたものをクラウドが受け取らない。番号は、加わるたびに替わる。
 pub(crate) fn set_device(id: Id, cx: &mut App) {
     host::get(cx).save(DEVICE, &format!("{id:016x}"));
     cx.set_global(Device(id));

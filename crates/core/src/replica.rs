@@ -521,11 +521,17 @@ impl Replica {
         if seq != self.seq + 1 {
             return Err(Gap);
         }
-        let sent = self.sent.take().ok_or(Gap)?;
-        self.renumber(SENT, seq);
-        self.dirty.insert("sent".into());
+        let sent = self.sent.clone().ok_or(Gap)?;
+        self.settle_sent(seq);
         self.confirm(&sent, self.me, seq);
         Ok(())
+    }
+
+    /// 送ったまとまりは、`seq` 番に決まっていた。
+    fn settle_sent(&mut self, seq: u64) {
+        self.renumber(SENT, seq);
+        self.sent = None;
+        self.dirty.insert("sent".into());
     }
 
     /// 端末 `by` の `count` 番目の変更が、`seq` 番として届いた。
@@ -533,9 +539,10 @@ impl Replica {
         if seq != self.seq + 1 || count != self.next_count(by) {
             return Err(Gap);
         }
-        // 番号が決まったという返事を、受け取れていなかった。
-        if by == self.me && self.sent.as_ref() == Some(batch) {
-            return self.acknowledge(seq);
+        // 番号が決まったという返事を、受け取れていなかった。加わり直すと端末の番号が替わるので、前の番号で送った
+        // ものも、中身で見分ける。
+        if self.sent.as_ref() == Some(batch) {
+            self.settle_sent(seq);
         }
         self.confirm(batch, by, seq);
         Ok(())
@@ -683,15 +690,15 @@ impl Replica {
             changed: BTreeMap::new(),
         };
         self.dirty.extend(["meta".into(), "cloud".into()]);
-        // 送ったまとまりが、もう入っていることがある。
-        if let (Some(sent), Some(last)) = (&self.sent, self.lasts.get(&self.me))
-            && last.digest == digest(sent)
-            && before.1.get(&self.me).map_or(0, |last| last.count) + 1 == last.count
-        {
-            let seq = last.seq;
-            self.renumber(SENT, seq);
-            self.sent = None;
-            self.dirty.insert("sent".into());
+        // 送ったまとまりが、もう入っていることがある。前の番号で送ったものも探す。
+        let sent = self.sent.as_ref().map(digest);
+        let mut lasts = self.lasts.iter();
+        let found = lasts.find(|(by, last)| {
+            let count = before.1.get(by).map_or(0, |last| last.count);
+            Some(last.digest) == sent && last.count == count + 1
+        });
+        if let Some((_, last)) = found {
+            self.settle_sent(last.seq);
         }
         self.show_all();
         Ok(())

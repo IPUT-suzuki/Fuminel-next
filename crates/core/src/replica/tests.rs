@@ -434,6 +434,36 @@ fn a_hole_in_what_arrives_is_told() {
     assert_eq!(b.text(EPISODE), "山");
 }
 
+/// 送った返事を受け取る前に外され、新しい番号で加わり直した。前の番号で書いたものは、消えも二重にもならない。
+#[test]
+fn what_an_old_number_wrote_goes_on_under_a_new_one() {
+    for compacted in [false, true] {
+        let (mut server, mut a, mut b) = pair("海");
+        type_text(&mut a, "青い海");
+        server.push(&mut a);
+        type_text(&mut a, "青い海\n空");
+        server.give(&mut b);
+        type_text(&mut b, "青い海と船");
+        server.take(&mut b);
+        if compacted {
+            server.compact(&mut b);
+        }
+        let parts = a.part_names().into_iter();
+        let kept = parts.chain(["sent", "closed", "open", "meta", "cloud"].map(String::from));
+        let kept: Vec<_> = kept
+            .filter_map(|name| Some((name.clone(), a.part(&name)?)))
+            .collect();
+        let mut again = Replica::load(3, kept).unwrap();
+        while again.is_pending() {
+            server.take(&mut again);
+        }
+        server.give(&mut b);
+        assert_eq!(again.state(), b.state());
+        assert_eq!(b.text(EPISODE), "青い海と船\n空");
+        assert_eq!(b.split().count(), 0);
+    }
+}
+
 /// クラウドの中身が、控えから前の状態に戻った。端末にあるものを送り直して、元に戻す。
 #[test]
 fn a_cloud_that_went_back_is_filled_again() {
