@@ -2,7 +2,7 @@
 //!
 //! 位置は2つの軸で表す。行に沿う向き（下）と、行から行へ進む向き（左）。
 
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use fuminel_jlreq::{
     Alignment, DocumentBuilder, FontLibrary, GlyphTransform, LayoutEngine, LayoutError,
@@ -126,10 +126,14 @@ impl Global for Typesetters {}
 
 /// 読み込んだ書体を、横書きでも縦書きでも使えるようにする。使えないフォントなら `false`。
 pub(crate) fn add_font(face: Face, font: Vec<u8>, cx: &mut App) -> bool {
-    let Ok(typesetter) = Typesetter::new(&font) else {
+    let font: Arc<[u8]> = font.into();
+    let Ok(typesetter) = Typesetter::new(font.clone()) else {
         return false;
     };
-    let added = cx.text_system().add_fonts(vec![Cow::Owned(font)]).is_ok();
+    // 大きいので、組むのと描くのとで同じものを使う。足した書体は外せないので、終わりまで持っていてよい。
+    let font: &'static Arc<[u8]> = Box::leak(Box::new(font));
+    let added = cx.text_system().add_fonts(vec![Cow::Borrowed(font)]);
+    let added = added.is_ok();
     if added {
         let typesetters = cx.default_global::<Typesetters>();
         *typesetters.of(face) = Some(typesetter);
@@ -161,7 +165,7 @@ pub(crate) fn typeset(
 }
 
 impl Typesetter {
-    fn new(font: &[u8]) -> Result<Self, LayoutError> {
+    fn new(font: Arc<[u8]>) -> Result<Self, LayoutError> {
         let mut fonts = FontLibrary::new();
         fonts.register_font(font)?;
         let descent = fonts
