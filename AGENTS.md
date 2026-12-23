@@ -23,6 +23,8 @@ fuminel-gpui と fuminel-jlreq は非公開。使う版は `Cargo.toml` の `rev
 
 左の帯のボタンで開く面には、題と閉じるボタン（×）を付けない。開け閉めは帯のボタンで行う。
 
+利用者へのお知らせは、すべて `crates/app/src/notices.rs` の `gather` に足す。左下に浮かべ、画面の配置は動かさない。閉じたものも、帯のベルの一覧に残る。
+
 メニューで選ばれているものを示すチェックは、行の右端に置く（`PopupMenuItem::checked`）。
 
 ## 構成

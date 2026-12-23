@@ -20,10 +20,10 @@ use crate::{
     assets::PANEL_RIGHT,
     cloud::{self, LogInAgain},
     desk::{Desk, OpenRight, Tabs},
-    frame::{TOP_HEIGHT, is_compact, kept, side_panel},
+    frame::{RAIL_WIDTH, STATUS_HEIGHT, TOP_HEIGHT, is_compact, kept, side_panel},
     library::{self, Erased, Library, OpenWork},
     logo,
-    notices::Notices,
+    notices::{self, Notices},
     outline::{self, Grabbed, Outline, Revised, Selected},
     plugins::{Entry, Plugins},
     settings::{self, Chosen, Settings},
@@ -31,7 +31,6 @@ use crate::{
     status::{Online, Status},
 };
 
-const RAIL_WIDTH: f32 = 40.;
 /// 左右のサイドバーの、境目を動かすまでの幅。
 const PANEL_WIDTH: f32 = 220.;
 const RIGHT_WIDTH: f32 = 260.;
@@ -39,13 +38,13 @@ const RIGHT_WIDTH: f32 = 260.;
 const MIN_SIDE_WIDTH: f32 = 160.;
 /// 執筆面がこれより狭くなるなら、右のサイドバーを執筆面の代わりに出す。
 const DESK_WIDTH: f32 = 320.;
-const STATUS_HEIGHT: f32 = 24.;
 /// 閉じた作品を、手放せるか確かめるまでの間。
 const LINGER: Duration = Duration::from_secs(5);
 
 /// サイドバーの代わりに出す面。
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Panel {
+    Notices,
     Trash,
     /// プラグインが帯に足したボタンの面。
     Plugin {
@@ -108,6 +107,7 @@ pub(crate) struct Shell {
     _online: Subscription,
     _cloud: Option<Subscription>,
     notices: Entity<Notices>,
+    _notices: Subscription,
     _log_in: [Subscription; 2],
     _focus_lost: Subscription,
 }
@@ -156,7 +156,8 @@ impl Shell {
                 cx.notify();
             }),
         ];
-        let notices = cx.new(|_| Notices::new(plugins.clone()));
+        let notices = cx.new(|cx| Notices::new(plugins.clone(), cx));
+        let noticed = cx.subscribe(&notices, |_, _, _: &notices::Changed, cx| cx.notify());
         let log_in = [
             cx.subscribe(&notices, |_, _, _: &LogInAgain, cx| cx.emit(LogInAgain)),
             cx.subscribe(&settings, |_, _, _: &LogInAgain, cx| cx.emit(LogInAgain)),
@@ -182,6 +183,7 @@ impl Shell {
             focus,
             _cloud: cloud::get(cx).map(|cloud| cx.observe(&cloud, |_, _, cx| cx.notify())),
             notices,
+            _notices: noticed,
             _log_in: log_in,
             _online: cx.observe_global::<Online>(|_, cx| cx.notify()),
             // 焦点のある欄が、サイドバーごと閉じるなどして消えても、キーを受けられるようにする。
@@ -466,7 +468,8 @@ impl Shell {
 
     fn toggle_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.panel = (self.panel != Some(panel)).then_some(panel);
-        self.settings_open = false;
+        // お知らせは、設定を開いたまま見られる。
+        self.settings_open &= panel == Panel::Notices;
         cx.notify();
     }
 
@@ -660,6 +663,7 @@ impl Shell {
                     })
             })
         });
+        let notices = shell.clone();
         let library = shell.clone();
         let sidebar = shell.clone();
         let trash = shell.clone();
@@ -700,6 +704,19 @@ impl Shell {
                 .flex_1(),
             )
             // 上は作品の中の切り替え、下は作品の外のもの。
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        rail_button("notices", IconName::Bell, "お知らせ")
+                            .selected(self.panel == Some(Panel::Notices))
+                            .on_click(move |_, _, cx| {
+                                notices
+                                    .update(cx, |shell, cx| shell.toggle_panel(Panel::Notices, cx))
+                            }),
+                    )
+                    .children(notices::dot(&self.notices, cx)),
+            )
             .child(
                 rail_button("library", IconName::Library, "本棚")
                     .selected(!writing && self.panel.is_none() && !self.settings_open)
@@ -824,6 +841,7 @@ impl Render for Shell {
         let theme = cx.theme().clone();
         let compact = is_compact(window);
         let side = match self.panel {
+            Some(Panel::Notices) => Some(notices::panel(&self.notices, cx).into_any_element()),
             Some(Panel::Trash) => Some(self.trash(cx).into_any_element()),
             Some(Panel::Plugin { plugin, item }) => self.plugin_panel(plugin, item, cx),
             None => self.sidebar_open(compact).then(|| match self.writing() {
@@ -848,10 +866,14 @@ impl Render for Shell {
             cx.set_global(frame);
         }
         let writing = self.writing_shown();
-        let outline = self.writing().map(|writing| writing.outline.clone());
-        let outline = outline.filter(|_| writing);
+        let work = self.writing().filter(|_| writing);
+        let work = work.map(|writing| {
+            let name = self.library.read(cx).name(writing.work);
+            (writing.work, name, writing.outline.clone())
+        });
+        let listed = self.panel == Some(Panel::Notices);
         self.notices
-            .update(cx, |notices, cx| notices.show(outline, cx));
+            .update(cx, |notices, cx| notices.show(work, listed, cx));
         let left = div()
             .h_full()
             .flex()
@@ -886,8 +908,7 @@ impl Render for Shell {
                             )
                             .child(side)
                     })),
-            )
-            .when(covered, |left| left.child(self.notices.clone()));
+            );
         let overlays: Vec<_> = self
             .contributed(cx)
             .filter(|_| writing)
@@ -899,7 +920,7 @@ impl Render for Shell {
             _ if self.settings_open => {
                 self.settings.update(cx, |settings, _| {
                     settings.width = width;
-                    settings.side_open = open;
+                    settings.side_open = open && !listed;
                 });
                 self.settings.clone().into_any_element()
             }
@@ -909,22 +930,15 @@ impl Render for Shell {
                 self.library.clone().into_any_element()
             }
         };
-        let faces = div()
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .when(!right_covers, |faces| faces.child(page))
-            .when(right_shown, |faces| {
-                faces.child(self.right(compact, widths.right, cx))
-            });
         let work = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .flex()
-            .flex_col()
-            .child(faces)
-            .child(self.notices.clone());
+            .when(!right_covers, |work| work.child(page))
+            .when(right_shown, |work| {
+                work.child(self.right(compact, widths.right, cx))
+            });
         let root = div()
             .capture_key_down(cx.listener(Self::press))
             .on_action(cx.listener(|shell, _: &ShowDesk, window, cx| shell.reveal_desk(window, cx)))
@@ -960,7 +974,8 @@ impl Render for Shell {
                 )
             })
             // 狭い窓で目次が執筆面を隠している間は、出さない。
-            .when(!covered, |root| root.children(overlays));
+            .when(!covered, |root| root.children(overlays))
+            .child(self.notices.clone());
         egpui::focus::root(root, &self.focus, cx)
     }
 }

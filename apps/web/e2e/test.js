@@ -247,11 +247,12 @@ const cloudTests = {
     await shot('cloud-shelf', other)
     // 24語で加わったことが、1台目に出る。自分の端末だと答える。
     await shot('cloud-joined')
-    await page.mouse.click(832, 561)
+    await page.mouse.click(130, 632)
     await until('端末を覚える', () => page.evaluate(() => {
       const known = Object.keys(localStorage).find((name) => name.startsWith('fuminel.devices-'))
       return localStorage.getItem(known).split(' ').length === 2
     }))
+    await until('済んだお知らせも残る', () => kept(page, 'このアカウントに加わりました'))
     await type(page, 700, 300, '')
     await page.keyboard.press('End')
 

@@ -3,6 +3,10 @@
 use egpui::Theme;
 use gpui::{Div, Stateful, StyleRefinement, Window, div, prelude::*, px};
 
+/// 左の帯の幅。
+pub(crate) const RAIL_WIDTH: f32 = 40.;
+/// 窓の一番下の、細い帯の高さ。狭い窓では出さない。
+pub(crate) const STATUS_HEIGHT: f32 = 24.;
 /// 左上の段と、執筆面のタブの段の高さ。
 pub(crate) const TOP_HEIGHT: f32 = 36.;
 /// これより狭い窓では、サイドバーを執筆面の代わりに出す。

@@ -37,20 +37,20 @@ flowchart TD
   app -.->|切り替えに失敗| broken[切り替えられなかったわけ]
 ```
 
-「止まりました」は「読み直す」で、「切り替えられなかったわけ」は「開き直す」で、初めから開き直す。どちらも、ログインの画面からも出ることがある。
+「止まりました」は「再読み込み」で、「切り替えられなかったわけ」は「開き直す」で、初めから開き直す。どちらも、ログインの画面からも出ることがある。
 
 「設定」を閉じると、開く前の画面（本棚か執筆面）に戻る。アカウントを切り替えている間は、何も無い画面が一瞬出る（`root.rs` `Page::Blank`）。アカウントの削除を頼んでから済んだと分かるまでは、ふだんの画面の代わりに、下の「アカウントを削除しています」が出る。
 
 ## 入口
 
-wasm が動く前と、動かなくなった後の画面。HTML で描く。
+wasm が動く前と、動かなくなった後の画面。HTML で描く。形はどれも同じで、ログインの札にそろえてある（`apps/web/www/index.html` `#card`）。
 
 | 写真 | 画面と、そこからの行き先 |
 |---|---|
-| <img src="screens/entry-loading.png" width="420" alt="開いています"> | **開いています**（`entry-loading`）<br>コード：`apps/web/www/index.html` `#status.loading`<br><br>0.8秒たっても開いていなければ、印が出る。開けたら、本棚かログインへ。 |
-| <img src="screens/entry-failed.png" width="420" alt="開けませんでした"> | **開けませんでした**（`entry-failed`）<br>コード：`apps/web/www/main.js` `fail`<br><br>読み込みに失敗した、ブラウザが古い、残したものを読めない、描けない。わけに合わせて、できることを出す。利用者が再読み込みする。 |
-| <img src="screens/entry-unread.png" width="420" alt="本体を読めませんでした"> | **本体を読めませんでした**（`entry-unread`）<br>コード：`apps/web/www/index.html` `#unread`、`apps/web/www/theme.js`<br><br>`main.js` か、そこから読むファイルを読めない。「再読み込み」で入口から開き直す。 |
-| <img src="screens/entry-stopped.png" width="420" alt="止まりました"> | **止まりました**（`entry-stopped`）<br>コード：`apps/web/www/main.js` `stop`<br><br>開いたあとに panic したか、描けなくなった。「読み直す」で開き直す。**ふつうの操作で出たら不具合。** |
+| <img src="screens/entry-loading.png" width="420" alt="開いています"> | **開いています**（`entry-loading`）<br>コード：`apps/web/www/index.html` `:root[data-loading]`<br><br>0.8秒たっても開いていなければ、印が出て、縦の行を書く動きを繰り返す。開けたら、本棚かログインへ。 |
+| <img src="screens/entry-failed.png" width="420" alt="開けませんでした"> | **開けませんでした**（`entry-failed`）<br>コード：`apps/web/www/main.js` `fail`<br><br>読み込みに失敗した、ブラウザが古い、残したものを読めない、描けない。わけに合わせて、できることを出す。「再読み込み」で開き直す。 |
+| <img src="screens/entry-unread.png" width="420" alt="本体を読めませんでした"> | **本体を読めませんでした**（`entry-unread`）<br>コード：`apps/web/www/index.html` `#card`、`apps/web/www/theme.js`<br><br>`main.js` か、そこから読むファイルを読めない。「再読み込み」で入口から開き直す。 |
+| <img src="screens/entry-stopped.png" width="420" alt="止まりました"> | **止まりました**（`entry-stopped`）<br>コード：`apps/web/www/main.js` `stop`<br><br>開いたあとに panic したか、描けなくなった。「再読み込み」で開き直す。**ふつうの操作で出たら不具合。** |
 
 ## ログイン
 
@@ -125,7 +125,7 @@ flowchart TD
 
 ## 本棚・執筆面・設定
 
-枠は `crates/app/src/shell.rs`。左の帯は、上が作品の中（執筆、プラグイン）、下が作品の外（本棚、ゴミ箱、設定）。
+枠は `crates/app/src/shell.rs`。左の帯は、上が作品の中（執筆、プラグイン）、下が作品の外（お知らせ、本棚、ゴミ箱、設定）。
 
 ```mermaid
 flowchart LR
@@ -230,7 +230,9 @@ flowchart LR
 
 ## お知らせと、そこから開く窓
 
-本棚・執筆面・設定のどこでも、面の下に出る（`crates/app/src/notices.rs`）。
+本棚・執筆面・設定のどこでも、左下の、帯のベルの隣に浮かぶ（`crates/app/src/notices.rs`）。面の配置は動かさない。急ぐものから3つまで並べる。
+
+出たお知らせは、閉じたものも済んだものも、帯のベルから開く一覧（`notice-list`）で見られる。まだわけが続いている間は、ベルに丸が付く（保存や同期ができないときは赤、ほかは青）。一覧は、端末とアカウントごとに新しい50件まで残る。
 
 ```mermaid
 sequenceDiagram
@@ -262,9 +264,10 @@ sequenceDiagram
 | <img src="screens/notice-approve-qr.png" width="420" alt="QR を読んだ端末の窓"> | **QR を読んだ端末の窓**（`notice-approve-qr`）<br>コード：`Stage::Confirm`<br><br>「承認する」で `notice-approved`。 |
 | <img src="screens/notice-approved.png" width="420" alt="承認しました"> | **承認しました**（`notice-approved`）<br>コード：`Stage::Approved`<br><br>新しい端末は本棚へ進む。 |
 | <img src="screens/notice-approve-failed.png" width="420" alt="承認できませんでした"> | **承認できませんでした**（`notice-approve-failed`）<br>コード：`Stage::Failed`<br><br>新しい端末がやめた、切れた、番号を間違えすぎた。 |
-| <img src="screens/notice-joined.png" width="420" alt="知らない端末が加わった"> | **知らない端末が加わった**（`notice-joined`）<br>コード：`notices.rs` `cloud_alerts`<br><br>「自分の端末です」で消える。 |
+| <img src="screens/notice-joined.png" width="420" alt="知らない端末が加わった"> | **知らない端末が加わった**（`notice-joined`）<br>コード：`notices.rs` `cloud_alerts`<br><br>「自分の端末です」で済み、一覧に残る。 |
 | <img src="screens/notice-conflict.png" width="420" alt="段落がぶつかった"> | **段落がぶつかった**（`notice-conflict`）<br>コード：`notices.rs` `work_alerts`<br><br>「くらべて選ぶ」で次の窓へ。 |
 | <img src="screens/notice-choose.png" width="420" alt="くらべて選ぶ"> | **くらべて選ぶ**（`notice-choose`）<br>コード：`conflict.rs`<br><br>選ばなかったほうはゴミ箱へ。全部選ぶと閉じる。 |
+| <img src="screens/notice-list.png" width="420" alt="お知らせの一覧"> | **お知らせの一覧**（`notice-list`）<br>コード：`notices.rs` `panel`<br><br>帯のベルで開け閉めする。上が、まだわけが続いているもの。ボタンは札と同じ。下が、済んだもの。一覧で見たお知らせは、札では出し直さない。 |
 | <img src="screens/notice-offline.png" width="420" alt="つながっていない"> | **つながっていない**（`notice-offline`）<br>コード：`status.rs`<br><br>左下の状態が「オフライン」になる。書いたものは端末に残り、つながると送る。 |
 
 左下の状態は、保存中、同期中、保存済み、オフライン、同期できません、保存できません。
@@ -298,7 +301,7 @@ sequenceDiagram
 | クラウドの容量がいっぱい | 上限に達した | お知らせ。端末には残る | `notices.rs` `full` |
 | 同期できない作品がある | 封が開かない、新しい版で書かれている、クラウドから完全に消されている、一度に送る文が大きすぎる | お知らせに、わけ | `notices.rs` `trouble` |
 | 読んだ QR はもう使えない | QR を読むのが遅かった | お知らせ | `notices.rs` `late` |
-| 復元コードが作り直された | ほかの端末で作り直した | お知らせの「自分でした」で消える | `notices.rs` `replaced` |
+| 復元コードが作り直された | ほかの端末で作り直した | お知らせの「自分でした」で済む | `notices.rs` `replaced` |
 | ロックされた | ほかの端末で、開いている話をロックした | お知らせ | `notices.rs` `locked` |
 | この端末に保存できない | 端末の空きが無い、書きかけを控えられない、新しい Fuminel が残したものを読めないなど | お知らせと、左下の「保存できません」。閉じる前に確かめる | `notices.rs` `failed` |
 | 前の登録が残っている | 承認する端末に、同じ端末の登録がある | 承認の窓が「承認できませんでした」になる | `notices.rs` `Stage::Taken` |

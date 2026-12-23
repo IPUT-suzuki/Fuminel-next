@@ -151,7 +151,7 @@ impl Sort {
 }
 
 /// 「今日 9:05」「昨日 23:40」「12/18」「2025/12/31」。
-pub(super) fn date_label(at: &Zoned, now: &Zoned) -> SharedString {
+pub(crate) fn date_label(at: &Zoned, now: &Zoned) -> SharedString {
     let time = format!("{}:{:02}", at.hour(), at.minute());
     let (day, today) = (at.date(), now.date());
     let label = if day == today {

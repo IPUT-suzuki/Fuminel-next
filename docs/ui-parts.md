@@ -19,7 +19,10 @@
 | 右のサイドバーの空のときの文 | `shell.rs` `right` | 対応済み | `PanelNote` |
 | サイドバーの幅を変える境目 | `shell.rs` `handles` | 対応済み | `ResizeHandle` |
 | 保存状態の札と、鼓動する丸 | `status.rs` `badge` | 対応済み | `Badge`・`StatusDot` |
-| お知らせ（承認の頼み、ぶつかった段落、ロック、ログイン切れ、容量、知らない端末など） | `notices.rs` `alert` | 対応済み | `Alert`・`Button` |
+| 左下に浮かべるお知らせの札（承認の頼み、ぶつかった段落、ロック、ログイン切れ、容量、知らない端末など） | `notices.rs` `floating` | 対応済み | `Alert`・`Button` |
+| 帯のベルに重ねる丸 | `notices.rs` `dot` | 対応済み | `StatusDot` |
+| お知らせの一覧の見出し、ボタン、空のときの文 | `notices.rs` `panel` | 対応済み | `PanelHeading`・`Button`・`PanelNote` |
+| お知らせの一覧の、1件ずつの並べ方 | `notices.rs` `panel` | 対象外 | このアプリだけの配置。`NotificationStack` と `NotificationBell` は、件ごとのボタンを置けない |
 | 新しい端末を承認する窓 | `notices.rs` `approval`・`dialog` | 対応済み | `Dialog`・`OTPInput`・`Loader`・`Button` |
 | 本棚の題の横の、Fuminel の印 | `shell.rs` `top_left`、`logo.rs` `mark` | 対象外 | このアプリだけの絵 |
 | ゴミ箱の見出し | `shell.rs` `trash` | 対応済み | `PanelHeading` |

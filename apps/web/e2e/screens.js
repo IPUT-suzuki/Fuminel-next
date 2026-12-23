@@ -70,7 +70,16 @@ async function escape(page) {
   await pause(600)
 }
 
-const RAIL = { desk: [19, 58], sticky: [19, 97], shelf: [19, 577], trash: [19, 618], settings: [19, 657] }
+const RAIL = {
+  desk: [19, 58],
+  sticky: [19, 97],
+  notices: [19, 537],
+  shelf: [19, 577],
+  trash: [19, 618],
+  settings: [19, 657],
+}
+/** いちばん下に浮かんだお知らせの、ボタン。 */
+const NOTICE = [130, 632]
 const SETTINGS = { account: [120, 124], plugins: [120, 158], display: [110, 224], shortcuts: [110, 258] }
 /** 端末が2台あるときに、設定の「アカウント」を下まで送った所の、行のボタン。 */
 const ACCOUNT = {
@@ -95,8 +104,8 @@ const scenes = {
     const waiting = await device()
     await waiting.route(wasm, () => {})
     await waiting.goto(url, { waitUntil: 'commit' })
-    // 待たせている印は、少し遅れて出る。
-    await pause(1500)
+    // 待たせている印は、少し遅れて出て、行を書いていく。書き終えた所を撮る。
+    await pause(2300)
     await shoot(waiting, 'entry-loading')
 
     const failed = await device()
@@ -108,7 +117,7 @@ const scenes = {
     const unread = await device()
     await unread.route('**/main.js', (route) => route.abort())
     await unread.goto(url)
-    await unread.waitForSelector('#unread a')
+    await unread.waitForSelector('#again')
     await shoot(unread, 'entry-unread')
 
     const stopped = await open(url)
@@ -318,7 +327,7 @@ const cloudScenes = {
     await press(two, [550, 357])
     await shoot(two, 'login-asking')
     await shoot(one, 'notice-ask')
-    await press(one, [850, 621])
+    await press(one, NOTICE)
     await pause(1000)
     await shoot(one, 'notice-approve-code')
     await shoot(two, 'login-number')
@@ -332,7 +341,7 @@ const cloudScenes = {
     await shoot(two, 'login-qr')
     await shoot(one, 'notice-approve-failed')
     await press(one, [698, 399])
-    await press(one, [850, 621])
+    await press(one, NOTICE)
     await pause(1000)
     await shoot(one, 'notice-approve-scan')
     const link = await readQr(two)
@@ -350,7 +359,7 @@ const cloudScenes = {
   async account(url) {
     const { one, two, record } = await pair(url, 'mio@example.com')
     await shoot(one, 'notice-joined')
-    await press(one, [832, 561])
+    await press(one, NOTICE)
     await press(one, RAIL.settings)
     await press(one, SETTINGS.account)
     await shoot(one, 'account-top', [700, 690])
@@ -378,7 +387,7 @@ const cloudScenes = {
   /** 2台で同じ段落に書く。そのあとログアウトし、別のアカウントで入る。 */
   async notice(url) {
     const { one, two } = await pair(url, 'ren@example.com')
-    await press(one, [832, 561])
+    await press(one, NOTICE)
     await press(two, [420, 140])
     await pause(700)
     for (const page of [one, two]) {
@@ -398,9 +407,12 @@ const cloudScenes = {
     await until('ぶつかった段落が届く', () => kept(one, '波の音'))
     await pause(1500)
     await shoot(one, 'notice-conflict')
-    await press(one, [838, 621])
+    await press(one, NOTICE)
     await shoot(one, 'notice-choose')
     await escape(one)
+    await press(one, RAIL.notices)
+    await shoot(one, 'notice-list')
+    await press(one, RAIL.notices)
 
     // ログインしている端末で、Google のログインをやめて戻る。
     await two.goto(`${url}/?error=access_denied`)

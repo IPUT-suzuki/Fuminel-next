@@ -35,7 +35,8 @@ use crate::{
     scroll::stop_at_ends,
     status::Status,
 };
-use work::{Filter, Sort, Summary, UNTITLED, Work, date_label};
+pub(crate) use work::date_label;
+use work::{Filter, Sort, Summary, UNTITLED, Work};
 
 /// フォルダの間。
 const GAP: f32 = 20.;
@@ -910,7 +911,7 @@ impl Library {
 }
 
 /// いまの時刻（1970年からのミリ秒）。
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     Timestamp::now().as_millisecond().max(0) as u64
 }
 

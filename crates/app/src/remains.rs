@@ -12,10 +12,11 @@ use crate::{
     cloud::{self, SYNCED},
     host::{self, NOBODY, OTHERS},
     login::{self, Kept},
+    notices::PAST,
 };
 
-/// アカウントごとに残すもの。文書と、文書と一緒に残すもの。
-const PREFIXES: [&str; 4] = ["library/", "work-", "summary/", SYNCED];
+/// アカウントごとに残すもの。文書と、文書と一緒に残すものと、前のお知らせ。
+const PREFIXES: [&str; 5] = ["library/", "work-", "summary/", SYNCED, PAST];
 /// 消したあとに、ほかの画面が残し終えて開き直すのを待つ長さ。
 const REOPENED: Duration = Duration::from_secs(1);
 /// ほかの画面が書き戻していたら、消し直す回数。
