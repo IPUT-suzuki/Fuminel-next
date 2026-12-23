@@ -79,6 +79,18 @@ addEventListener(
   true,
 )
 
+// 変換している間のキーは、変換のもの。ショートカットを動かさない。
+addEventListener(
+  'keydown',
+  (event) => {
+    const held = event.ctrlKey || event.metaKey || event.altKey || /^F\d+$/.test(event.key)
+    if (!event.isComposing || !held || /^(Control|Meta|Alt|Shift)$/.test(event.key)) return
+    event.preventDefault()
+    event.stopPropagation()
+  },
+  true,
+)
+
 try {
   // 本体と日本語の書体は大きいので、並べて取る。書体を待たずに画面を開く。
   const wasm = fetch(new URL('./fuminel_web_bg.wasm', import.meta.url))

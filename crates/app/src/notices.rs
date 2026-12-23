@@ -46,6 +46,11 @@ impl Notices {
         }
     }
 
+    /// 承認の窓か、ぶつかった段落を選ぶ窓を開いている。
+    pub fn is_asking(&self, cx: &App) -> bool {
+        self.choosing || cloud::get(cx).is_some_and(|cloud| cloud.read(cx).approving.is_some())
+    }
+
     fn alert(
         &mut self,
         id: &'static str,

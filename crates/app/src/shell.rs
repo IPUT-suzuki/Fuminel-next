@@ -274,7 +274,8 @@ impl Shell {
     /// キーの入力を待っていればそのキーを割り当て、そうでなければ、割り当てた操作をする。
     fn press(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keys = Keys::pressed(&event.keystroke, cx);
-        if self.settings_open && self.settings.read(cx).is_recording() {
+        let asking = self.is_asking(cx);
+        if !asking && self.settings_open && self.settings.read(cx).is_recording() {
             cx.stop_propagation();
             return self
                 .settings
@@ -282,10 +283,16 @@ impl Shell {
         }
         if let Some(command) = Shortcuts::get(cx).find(&keys) {
             cx.stop_propagation();
-            if !event.is_held {
+            if !event.is_held && !asking {
                 self.run(command, window, cx);
             }
         }
+    }
+
+    /// 確かめる窓が開いている。
+    fn is_asking(&self, cx: &App) -> bool {
+        let settings = self.settings_open && self.settings.read(cx).is_asking();
+        settings || self.notices.read(cx).is_asking(cx)
     }
 
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {

@@ -193,6 +193,11 @@ impl Settings {
         cx.notify();
     }
 
+    /// 「アカウント」で窓を開いている。
+    pub fn is_asking(&self) -> bool {
+        self.section == Section::Account && self.ask.is_some()
+    }
+
     pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
         window.focus(&self.search.focus_handle(cx), cx);
     }
