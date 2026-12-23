@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use fuminel_app::{FontRequest, Host, Line, ReadRequest, Request, WriteRequest};
+use fuminel_app::{FontRequest, Host, Line, ReadRequest, Request, WriteRequest, Written};
 use gpui::{App, Application, AsyncApp};
 use gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
 use js_sys::Promise;
@@ -31,7 +31,13 @@ extern "C" {
     fn read(this: &Disk, prefix: &str) -> Promise;
 
     #[wasm_bindgen(method)]
-    fn write(this: &Disk, parts: js_sys::Array) -> Promise;
+    fn write(this: &Disk, parts: js_sys::Array, name: &str, before: JsValue) -> Promise;
+
+    #[wasm_bindgen(method)]
+    fn erase(this: &Disk, prefixes: Vec<String>) -> Promise;
+
+    #[wasm_bindgen(method, js_name = reopenOthers)]
+    fn reopen_others(this: &Disk);
 
     /// `www/keys.js` の、鍵とログインの印を残す場所。
     #[wasm_bindgen(js_name = Keys)]
@@ -106,6 +112,27 @@ pub fn flush() -> Promise {
 #[wasm_bindgen]
 pub fn set_visible(visible: bool) -> Promise {
     wait(move |cx| fuminel_app::set_visible(visible, cx))
+}
+
+/// ほかのタブが端末に残したものを伝える。
+#[wasm_bindgen]
+pub fn written(parts: js_sys::Array, before: JsValue) {
+    let part = |part: JsValue| {
+        let part = js_sys::Array::from(&part);
+        Some((part.get(0).as_string()?, bytes(part.get(1))))
+    };
+    let parts = parts.into_iter().filter_map(part).collect();
+    if let Some(app) = APP.with_borrow(Clone::clone) {
+        app.update(|cx| fuminel_app::written(parts, bytes(before), cx));
+    }
+}
+
+/// ほかのタブが `localStorage` に残した設定の名前を伝える。
+#[wasm_bindgen]
+pub fn setting_changed(key: &str) {
+    if let (Some(app), Some(key)) = (APP.with_borrow(Clone::clone), key.strip_prefix(PREFIX)) {
+        app.update(|cx| fuminel_app::setting_changed(key, cx));
+    }
 }
 
 fn wait(start: impl FnOnce(&mut App) -> Vec<WriteRequest>) -> Promise {
@@ -198,8 +225,11 @@ fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?
 }
 
+/// `localStorage` の名前の頭。
+const PREFIX: &str = "fuminel.";
+
 fn storage_key(key: &str) -> String {
-    format!("fuminel.{key}")
+    format!("{PREFIX}{key}")
 }
 
 impl Host for Browser {
@@ -207,13 +237,21 @@ impl Host for Browser {
         parts(self.disk.read(prefix))
     }
 
-    fn write(&self, parts: Vec<(String, Option<Vec<u8>>)>) -> WriteRequest {
-        let parts = parts.into_iter().map(|(name, bytes)| {
-            let bytes = bytes.map(|bytes| js_sys::Uint8Array::from(&bytes[..]).into());
-            js_sys::Array::of2(&name.into(), &bytes.unwrap_or(JsValue::UNDEFINED))
-        });
-        let writing = JsFuture::from(self.disk.write(parts.collect()));
-        Box::pin(async move { writing.await.map(|_| ()).map_err(message) })
+    fn write(&self, parts: Vec<Written>, after: Written) -> Request<bool> {
+        let parts = parts.into_iter();
+        let parts = parts.map(|(name, bytes)| js_sys::Array::of2(&name.into(), &value(bytes)));
+        let writing = self.disk.write(parts.collect(), &after.0, value(after.1));
+        let writing = JsFuture::from(writing);
+        Box::pin(async move { writing.await.map(|done| done.is_truthy()).map_err(message) })
+    }
+
+    fn erase(&self, prefixes: Vec<String>) -> WriteRequest {
+        let erasing = JsFuture::from(self.disk.erase(prefixes));
+        Box::pin(async move { erasing.await.map(|_| ()).map_err(message) })
+    }
+
+    fn reopen_others(&self) {
+        self.disk.reopen_others();
     }
 
     fn load(&self, key: &str) -> Option<String> {
@@ -241,9 +279,7 @@ impl Host for Browser {
     }
 
     fn keep(&self, name: &str, secret: Option<Vec<u8>>) -> WriteRequest {
-        let secret = secret.map(|bytes| js_sys::Uint8Array::from(&bytes[..]).into());
-        let keeping = self.keys.keep(name, secret.unwrap_or(JsValue::UNDEFINED));
-        let keeping = JsFuture::from(keeping);
+        let keeping = JsFuture::from(self.keys.keep(name, value(secret)));
         Box::pin(async move { keeping.await.map(|_| ()).map_err(message) })
     }
 
@@ -314,6 +350,17 @@ impl Host for Browser {
     }
 }
 
+/// 残すものの、JavaScript での形。無ければ `undefined`。
+fn value(bytes: Option<Vec<u8>>) -> JsValue {
+    let bytes = bytes.map(|bytes| js_sys::Uint8Array::from(&bytes[..]).into());
+    bytes.unwrap_or(JsValue::UNDEFINED)
+}
+
+fn bytes(value: JsValue) -> Option<Vec<u8>> {
+    let bytes: js_sys::Uint8Array = value.dyn_into().ok()?;
+    Some(bytes.to_vec())
+}
+
 /// `[名前, 中身]` の並びを読む。
 fn parts(reading: Promise) -> ReadRequest {
     let reading = JsFuture::from(reading);
@@ -321,8 +368,7 @@ fn parts(reading: Promise) -> ReadRequest {
         let parts = reading.await.map_err(message)?;
         let part = |part: JsValue| {
             let part: js_sys::Array = part.dyn_into().ok()?;
-            let bytes: js_sys::Uint8Array = part.get(1).dyn_into().ok()?;
-            Some((part.get(0).as_string()?, bytes.to_vec()))
+            Some((part.get(0).as_string()?, bytes(part.get(1))?))
         };
         let parts = js_sys::Array::from(&parts).into_iter().map(part);
         parts

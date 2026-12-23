@@ -3,12 +3,24 @@
 use std::{collections::BTreeSet, rc::Rc};
 
 use fuminel_plugin::{Access, Contributions, Manifest, Plan, Plugin, access};
-use gpui::{App, Context, Entity, Window};
+use gpui::{App, Context, Entity, Global, Subscription, Window};
 
 use crate::{document::Document, host, items::WorkItems};
 
 /// オンにしているプラグインの id を残す名前。
-const ENABLED: &str = "enabled-plugins";
+pub(crate) const ENABLED: &str = "enabled-plugins";
+
+/// 同じ端末のほかの画面が、オンかオフを変えた。
+pub(crate) struct Switched;
+
+impl Global for Switched {}
+
+fn enabled(cx: &App) -> BTreeSet<String> {
+    // id をコンマで並べて残す。
+    let enabled = host::get(cx).load(ENABLED).unwrap_or_default();
+    let enabled = enabled.split(',').filter(|id| !id.is_empty());
+    enabled.map(str::to_owned).collect()
+}
 
 #[derive(Clone)]
 pub(crate) struct Entry {
@@ -46,22 +58,25 @@ pub(crate) struct Plugins {
     /// 知らない id も残す。新しい版で足したプラグインの設定を、古い版で消さないため。
     enabled: BTreeSet<String>,
     pub plan: Plan,
+    _switched: Subscription,
 }
 
 impl Plugins {
-    pub fn new(plugins: Vec<Rc<dyn Plugin>>, cx: &App) -> Self {
-        // id をコンマで並べて残す。
-        let enabled = host::get(cx).load(ENABLED).unwrap_or_default();
-        let enabled = enabled.split(',').filter(|id| !id.is_empty());
+    pub fn new(plugins: Vec<Rc<dyn Plugin>>, cx: &mut Context<Self>) -> Self {
         let entry = |plugin| Entry {
             plugin,
             access: Access::Off,
         };
         let mut plugins = Self {
             entries: plugins.into_iter().map(entry).collect(),
-            enabled: enabled.map(str::to_owned).collect(),
+            enabled: enabled(cx),
             // 契約の確認は、アカウントを作るときにサーバーとつなぐ。
             plan: Plan::Free,
+            _switched: cx.observe_global::<Switched>(|plugins, cx| {
+                plugins.enabled = enabled(cx);
+                plugins.refresh();
+                cx.notify();
+            }),
         };
         plugins.refresh();
         plugins

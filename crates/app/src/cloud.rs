@@ -26,7 +26,7 @@ use gpui::{
 use web_time::Instant;
 
 use crate::{
-    document::{Document, Edited},
+    document::{Document, Edited, Followed},
     host,
     login::{self, Backoff, Sender, Wire},
     status::Status,
@@ -38,12 +38,16 @@ const SHARED: Duration = Duration::from_secs(1);
 const ALONE: Duration = Duration::from_secs(5);
 /// 書いた字数など、急がないもの。
 const CALM: Duration = Duration::from_secs(30);
+/// 同じ端末のほかの画面が送るはずの変更が、これだけたっても残っていたら、この画面が送る。
+const ELSEWHERE: Duration = Duration::from_secs(10);
 /// 何も届かなければ、切れているとみなすまでの長さ。サーバーは45秒ごとに何かを送る。
 const SILENCE: Duration = Duration::from_secs(100);
 /// 画面が隠れてから、接続を切るまでの長さ。
 const HIDDEN: Duration = Duration::from_secs(300);
 /// これより長く隠れていたら、切れたのに気づいていないことがあるので、つなぎ直す。
 const DOZED: Duration = Duration::from_secs(60);
+/// 前に見た復元コードの照合値を残す名前。
+pub(crate) const SEEN: &str = "recovery-";
 /// 文書ごとに、どこまで同期したかを残す名前。
 const SYNCED: &str = "synced/";
 
@@ -89,12 +93,27 @@ pub(crate) fn note(name: &str, replica: &Replica, cx: &mut App) -> (String, Opti
 /// 記録を読む。
 async fn read_synced(cx: &AsyncApp) -> Result<Synced, String> {
     let parts = cx.update(|cx| host::read(SYNCED, cx)).await?;
-    let parts = parts.into_iter().filter_map(|(name, bytes)| {
-        let (seq, pending) = bytes.split_first_chunk()?;
-        let at = (u64::from_be_bytes(*seq), pending == [1]);
-        Some((doc_of(name.strip_prefix(SYNCED)?)?, at))
-    });
+    let parts = parts.iter();
+    let parts = parts.filter_map(|(name, bytes)| read_note(name, bytes));
     Ok(Synced(parts.collect()))
+}
+
+fn read_note(name: &str, bytes: &[u8]) -> Option<(Doc, (u64, bool))> {
+    let (seq, pending) = bytes.split_first_chunk()?;
+    let at = (u64::from_be_bytes(*seq), pending == [1]);
+    Some((doc_of(name.strip_prefix(SYNCED)?)?, at))
+}
+
+/// 同じ端末のほかの画面が残した記録を写す。記録でなければ `false`。
+pub(crate) fn noted(name: &str, bytes: &[u8], cx: &mut App) -> bool {
+    let Some((doc, at)) = read_note(name, bytes) else {
+        return false;
+    };
+    cx.default_global::<Synced>().0.insert(doc, at);
+    if let Some(cloud) = get(cx) {
+        cloud.update(cx, |cloud, cx| cloud.look_after(cx));
+    }
+    true
 }
 
 /// 画面の側に頼むこと。
@@ -130,11 +149,13 @@ struct Watched {
     document: WeakEntity<Document>,
     /// 次に送る時刻。
     push: Option<Push>,
+    /// 送るまとまりを、端末に残している。
+    staging: bool,
     /// 前に送ったものの返事が届いたら、すぐ次を送る。
     waiting: bool,
     /// つないでから、1度は続きを受け取り終えた。
     settled: bool,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
 }
 
 struct Push {
@@ -185,6 +206,8 @@ pub(crate) struct Cloud {
     /// これから追いつかせる作品と、いま追いつかせているもの。
     behind: VecDeque<Id>,
     fetching: Option<Id>,
+    /// ほかの画面が送らずに閉じた変更が無いかを、しばらくして確かめる。
+    looking: Option<Task<()>>,
     pub usage: Option<Usage>,
     pub devices: Vec<Device>,
     recovery: Option<[u8; 32]>,
@@ -237,6 +260,7 @@ impl Cloud {
                     heads: HashMap::new(),
                     behind: VecDeque::new(),
                     fetching: None,
+                    looking: None,
                     usage: None,
                     devices: Vec::new(),
                     recovery: None,
@@ -288,6 +312,7 @@ impl Cloud {
         let busy = self.watched.iter().any(|(doc, watched)| {
             !watched.settled
                 || watched.push.as_ref().is_some_and(|push| push.urgent)
+                || watched.staging
                 || self.docs.is_pushing(*doc)
         });
         match busy || self.fetching.is_some() {
@@ -347,6 +372,7 @@ impl Cloud {
         self.behind.clear();
         for watched in self.watched.values_mut() {
             watched.push = None;
+            watched.staging = false;
             watched.waiting = false;
             watched.settled = false;
         }
@@ -490,7 +516,7 @@ impl Cloud {
                 self.usage = Some(usage);
                 if usage.used < usage.limit && self.is_full() {
                     self.docs.make_room();
-                    self.push_all(cx);
+                    self.push_all(cx).detach();
                 }
             }
             ToClient::Devices(devices) => self.devices = devices,
@@ -527,6 +553,15 @@ impl Cloud {
             cx.subscribe(document, move |cloud, _, edited: &Edited, cx| {
                 cloud.push_later(doc, edited.urgent, cx);
             }),
+            cx.subscribe(document, move |cloud, document, followed: &Followed, cx| {
+                if followed.back {
+                    cloud.open(doc, cx);
+                } else if document.read(cx).replica().is_pending() {
+                    cloud.push_in(ELSEWHERE, doc, false, cx);
+                }
+                cloud.settle(doc, cx);
+                cx.notify();
+            }),
             cx.observe_release(document, move |cloud, _, cx| {
                 cloud.watched.remove(&doc);
                 if let Some(close) = cloud.docs.close(doc) {
@@ -538,6 +573,7 @@ impl Cloud {
         let watched = Watched {
             document: document.downgrade(),
             push: None,
+            staging: false,
             waiting: false,
             settled: false,
             _events: events,
@@ -572,6 +608,10 @@ impl Cloud {
             ToClient::Kept { .. } => self.watched.get(&doc).is_some_and(|w| w.waiting),
             _ => false,
         };
+        if matches!(message, ToClient::Opened { .. }) {
+            // 前に送り終えなかったものがあれば、この画面が送る。
+            document.update(cx, |document, _| document.take_charge());
+        }
         let (docs, master) = (&mut self.docs, &self.identity.master);
         let answer = document.update(cx, |document, cx| {
             document.sync(cx, |replica| docs.receive(doc, message, master, replica))
@@ -580,7 +620,7 @@ impl Cloud {
             self.send(&answer);
         }
         if now {
-            self.push(doc, cx);
+            self.push(doc, cx).detach();
         }
         self.settle(doc, cx);
         cx.notify();
@@ -623,6 +663,29 @@ impl Cloud {
         self.fetch_next(cx);
     }
 
+    /// 開いていない作品に、ほかの画面が送らずに閉じた変更が残っていたら、この画面が送る。
+    fn look_after(&mut self, cx: &mut Context<Self>) {
+        let timer = cx.background_executor().timer(ELSEWHERE);
+        self.looking = Some(cx.spawn(async move |cloud, cx| {
+            timer.await;
+            let _ = cloud.update(cx, |cloud, cx| {
+                if cloud.hidden.is_some() {
+                    return;
+                }
+                let synced = &cx.global::<Synced>().0;
+                let left = synced.iter().filter(|(_, (_, pending))| *pending);
+                let left = left
+                    .map(|(doc, _)| *doc)
+                    .filter(|doc| !cloud.watched.contains_key(doc) && !cloud.behind.contains(doc));
+                let left: Vec<_> = left.collect();
+                cloud.behind.extend(left);
+                if cloud.fetching.is_none() {
+                    cloud.fetch_next(cx);
+                }
+            });
+        }));
+    }
+
     /// 文書の同期が、つないでから1度は終わった。
     pub fn has_settled(&self, doc: Doc) -> bool {
         // 切れたら、次につないだときに続ける。
@@ -641,15 +704,19 @@ impl Cloud {
 
     /// 書いたので、しばらくためてから送る。
     fn push_later(&mut self, doc: Doc, urgent: bool, cx: &mut Context<Self>) {
-        // つながっていなければ、つないだときに送る。
-        if self.sender.is_none() {
-            return;
-        }
         let wait = match (urgent, self.docs.has_others(doc)) {
             (false, _) => CALM,
             (true, true) => SHARED,
             (true, false) => ALONE,
         };
+        self.push_in(wait, doc, urgent, cx);
+    }
+
+    fn push_in(&mut self, wait: Duration, doc: Doc, urgent: bool, cx: &mut Context<Self>) {
+        // つながっていなければ、つないだときに送る。
+        if self.sender.is_none() {
+            return;
+        }
         let Some(watched) = self.watched.get_mut(&doc) else {
             return;
         };
@@ -660,7 +727,7 @@ impl Cloud {
         let timer = cx.background_executor().timer(wait);
         let pushing = cx.spawn(async move |cloud, cx| {
             timer.await;
-            let _ = cloud.update(cx, |cloud, cx| cloud.push(doc, cx));
+            let _ = cloud.update(cx, |cloud, cx| cloud.push(doc, cx).detach());
         });
         watched.push = Some(Push {
             at,
@@ -670,20 +737,62 @@ impl Cloud {
         cx.notify();
     }
 
-    /// ためた変更を送る。
-    fn push(&mut self, doc: Doc, cx: &mut Context<Self>) {
+    /// ためた変更を、端末に残し終えてから送る。返したものは、送ると終わる。
+    fn push(&mut self, doc: Doc, cx: &mut Context<Self>) -> Task<()> {
+        let done = Task::ready(());
+        let (Some(document), Some(watched)) = (self.document(doc), self.watched.get_mut(&doc))
+        else {
+            return done;
+        };
+        watched.push = None;
+        watched.waiting = watched.staging || self.docs.is_pushing(doc);
+        if watched.staging {
+            return done;
+        }
+        if !self.docs.can_push(doc) || !document.read(cx).replica().is_pending() {
+            self.send_staged(doc, cx);
+            return done;
+        }
+        if document.read(cx).is_theirs() {
+            // 次も残っていたら、送っていた画面はもう無い。
+            document.update(cx, |document, _| document.take_charge());
+            self.push_in(ELSEWHERE, doc, false, cx);
+            return done;
+        }
+        watched.staging = true;
+        let staging = document.update(cx, |document, cx| document.stage(cx));
+        cx.spawn(async move |cloud, cx| {
+            // 空きが無くて残せなくても、クラウドには送る。
+            let _ = staging.await;
+            let _ = cloud.update(cx, |cloud, cx| {
+                if let Some(watched) = cloud.watched.get_mut(&doc) {
+                    watched.staging = false;
+                }
+                let Some(document) = cloud.document(doc) else {
+                    return;
+                };
+                let replica = document.read(cx).replica();
+                if replica.sent().is_some() {
+                    cloud.send_staged(doc, cx);
+                } else if replica.is_pending() {
+                    // 残している間に、ほかの画面が送り終えた。残りはあとで送る。
+                    cloud.push_later(doc, true, cx);
+                }
+            });
+        })
+    }
+
+    /// 送ると決めたまとまりを送る。変更がたまっていたら、クラウドの部分も替える。
+    fn send_staged(&mut self, doc: Doc, cx: &mut Context<Self>) {
         let Some(document) = self.document(doc) else {
             return;
         };
-        if let Some(watched) = self.watched.get_mut(&doc) {
-            watched.push = None;
-            watched.waiting = self.docs.is_pushing(doc);
-        }
         let me = self.identity.device;
         let docs = &mut self.docs;
         let (push, compact) = document.update(cx, |document, cx| {
             document.sync(cx, |replica| {
-                let push = docs.push(doc, me, replica);
+                let staged = replica.sent().is_some();
+                let push = staged.then(|| docs.push(doc, me, replica)).flatten();
                 (push, docs.compact(doc, replica))
             })
         });
@@ -696,10 +805,15 @@ impl Cloud {
         cx.notify();
     }
 
-    /// ためているものを、すべてすぐに送る。画面が隠れるときなどに呼ぶ。
-    pub fn push_all(&mut self, cx: &mut Context<Self>) {
+    /// ためているものを、すべてすぐに送る。画面が隠れるときなどに呼ぶ。返したものは、送ると終わる。
+    pub fn push_all(&mut self, cx: &mut Context<Self>) -> Task<()> {
         let docs: Vec<_> = self.watched.keys().copied().collect();
-        docs.into_iter().for_each(|doc| self.push(doc, cx));
+        let pushes: Vec<_> = docs.into_iter().map(|doc| self.push(doc, cx)).collect();
+        cx.spawn(async move |_, _| {
+            for push in pushes {
+                push.await;
+            }
+        })
     }
 
     // --- 端末とアカウント ---
@@ -729,6 +843,14 @@ impl Cloud {
     /// 盗んだ端末で替えておけば、その端末を外されても戻れてしまう。
     fn hear_recovery(&mut self, recovery: [u8; 32], cx: &mut Context<Self>) {
         self.recovery = Some(recovery);
+        self.compare_recovery(cx);
+    }
+
+    /// 前に見た復元コードと比べる。同じ端末のほかの画面が、見たものとして覚えたときにも呼ぶ。
+    pub fn compare_recovery(&mut self, cx: &mut Context<Self>) {
+        let Some(recovery) = self.recovery else {
+            return;
+        };
         let seen = host::get(cx).load(&self.seen_recovery());
         self.replaced = seen.is_some_and(|seen| seen != hex(&recovery));
         if !self.replaced || self.renewing == Some(recovery) {
@@ -744,22 +866,30 @@ impl Cloud {
     pub fn accept_recovery(&mut self, cx: &mut Context<Self>) {
         self.replaced = false;
         if let Some(recovery) = &self.recovery {
-            host::get(cx).save(&self.seen_recovery(), &hex(recovery));
+            let (name, new) = (self.seen_recovery(), hex(recovery));
+            let host = host::get(cx);
+            if host.load(&name).as_ref() != Some(&new) {
+                host.save(&name, &new);
+            }
         }
         cx.notify();
     }
 
     fn seen_recovery(&self) -> String {
-        format!("recovery-{}", login::account_name(&self.identity.account))
+        format!("{SEEN}{}", login::account_name(&self.identity.account))
     }
 
     /// ログアウトする。クラウドの一覧から外れたという返事を待って、この端末から鍵を消す。
     ///
     /// 待たずに消すと、一覧に残ったときに、この端末では入り直せなくなる。
     pub fn sign_out(&mut self, cx: &mut Context<Self>) {
-        self.push_all(cx);
         self.leaving = Some(Leaving::SignedOut);
-        self.remove_device(self.identity.device);
+        let pushing = self.push_all(cx);
+        cx.spawn(async move |cloud, cx| {
+            pushing.await;
+            let _ = cloud.update(cx, |cloud, _| cloud.remove_device(cloud.identity.device));
+        })
+        .detach();
     }
 
     /// ログインの印を取り消す頼み。

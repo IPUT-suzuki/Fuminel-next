@@ -4,7 +4,7 @@ use gpui::{App, BorrowAppContext, Global, Pixels, SharedString, WindowAppearance
 
 use crate::{host, typeset};
 
-const KEY: &str = "display";
+pub(crate) const KEY: &str = "display";
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Brightness {
@@ -194,6 +194,18 @@ pub(crate) const MEASURES: [(f32, &str); 3] = [(30., "30字"), (40., "40字"), (
 pub(crate) fn init(cx: &mut App) {
     let saved = host::get(cx).load(KEY).unwrap_or_default();
     cx.set_global(Display::read(&saved));
+    load_fonts(cx);
+}
+
+/// 同じ端末のほかの画面が変えた値にする。
+pub(crate) fn reload(cx: &mut App) {
+    let saved = host::get(cx).load(KEY).unwrap_or_default();
+    let Display { gothic, mincho, .. } = Display::get(cx);
+    cx.set_global(Display {
+        gothic,
+        mincho,
+        ..Display::read(&saved)
+    });
     load_fonts(cx);
 }
 

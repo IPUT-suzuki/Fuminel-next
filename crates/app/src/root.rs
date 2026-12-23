@@ -208,6 +208,7 @@ impl Root {
             Arrival::Pair(bytes) => Scanned::from_bytes(&bytes),
             _ => None,
         };
+        let entered = account.is_some();
         let saving = document::flush(cx);
         cx.spawn_in(window, async move |root, cx| {
             for saving in saving {
@@ -228,6 +229,10 @@ impl Root {
                 .map_err(|e| e.to_string())?;
             if let Some((session, identity)) = account {
                 Cloud::start(config, session, identity, scanned, cx).await?;
+            }
+            if entered {
+                cx.update(|_, cx| host::get(cx).reopen_others())
+                    .map_err(|e| e.to_string())?;
             }
             root.update_in(cx, |root, window, cx| root.show_shell(window, cx))
                 .map_err(|error| error.to_string())
@@ -271,6 +276,9 @@ impl Root {
             let kept = Kept::read(cx).await;
             root.update_in(cx, |root, window, cx| {
                 Cloud::stop(cx);
+                if leaving != Leaving::Removed {
+                    host::get(cx).reopen_others();
+                }
                 let Ok(kept) = kept else { return };
                 root.show_gate(config, &kept, false, window, cx);
                 if let Page::Gate(gate, ..) = &root.page {

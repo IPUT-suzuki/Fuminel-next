@@ -2,13 +2,13 @@
 
 use std::{collections::BTreeMap, rc::Rc, time::Duration};
 
-use fuminel_core::{Field, Id, Mirror, Parent, Replica, State, Value};
-use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Task, WeakEntity};
+use fuminel_core::{Batch, Field, Id, Mirror, Parent, Replica, State, Value};
+use gpui::{App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, Task, WeakEntity};
 use web_time::Instant;
 
 use crate::{
     cloud,
-    host::{self, WriteRequest},
+    host::{self, WriteRequest, Written},
     status::Status,
 };
 
@@ -23,6 +23,9 @@ const DEVICE: &str = "device";
 /// 最後に開いていた話を残す名前。
 const HERE: &str = "here";
 
+/// 残すたびに替わる印を残す名前。同じ端末のほかの画面が先に残したことが、これで分かる。
+const STAMP: &str = "stamp";
+
 /// これから送る変更がこれより多くたまったら区切り、書くたびに残す量を小さく保つ。
 const LONG: usize = 500;
 
@@ -32,8 +35,22 @@ pub(crate) struct Edited {
     pub urgent: bool,
 }
 
+/// 同じ端末のほかの画面が残したものに合わせた。
+pub(crate) struct Followed {
+    /// クラウドから受け取った変更のうち、残していなかったものが戻った。続きをもう一度受け取る。
+    pub back: bool,
+}
+
+/// 同じ端末のほかの画面が、文書と一緒に残したもの。
+pub(crate) struct Beside {
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+impl Global for Beside {}
+
 /// 文書と一緒に残すものを作る。名前と中身を返す。
-type Beside = Rc<dyn Fn(&Document) -> (String, Vec<u8>)>;
+type MakeBeside = Rc<dyn Fn(&Document) -> (String, Vec<u8>)>;
 
 pub(crate) struct Document {
     /// 端末に残すときの名前。
@@ -43,7 +60,13 @@ pub(crate) struct Document {
     here: Option<Id>,
     /// `here` を残していない。
     moved: bool,
-    beside: Option<Beside>,
+    beside: Option<MakeBeside>,
+    /// 端末に残っているはずの印。残している途中のものは、残せたものとして扱う。
+    stamp: Option<Vec<u8>>,
+    /// ほかの画面が先に残したので、読み直して合わせる。
+    late: bool,
+    /// 送ると決めたまとまりを、この画面が送る。
+    in_charge: bool,
     /// 残していない変更のうち、初めと終わりのものの時刻。
     unsaved: Option<(Instant, Instant)>,
     saving: Option<Task<()>>,
@@ -53,6 +76,31 @@ pub(crate) struct Document {
 }
 
 impl EventEmitter<Edited> for Document {}
+impl EventEmitter<Followed> for Document {}
+
+/// 残してある文書の部分。
+struct Kept {
+    parts: BTreeMap<String, Vec<u8>>,
+    here: Option<Id>,
+    stamp: Option<Vec<u8>>,
+}
+
+impl Kept {
+    async fn read(name: &str, cx: &AsyncApp) -> Result<Self, String> {
+        let prefix = format!("{name}/");
+        let parts = cx.update(|cx| host::read(&prefix, cx)).await?;
+        let parts = parts.into_iter();
+        let mut parts: BTreeMap<_, _> = parts
+            .filter_map(|(name, bytes)| Some((name.strip_prefix(&prefix)?.to_owned(), bytes)))
+            .collect();
+        let here = parts.remove(HERE);
+        Ok(Self {
+            here: here.and_then(|id| Some(Id::from_be_bytes(id.try_into().ok()?))),
+            stamp: parts.remove(STAMP),
+            parts,
+        })
+    }
+}
 
 /// 画面を閉じるときに残す、開いている文書。
 #[derive(Default)]
@@ -85,6 +133,45 @@ pub(crate) fn work_name(id: Id) -> String {
     format!("work-{id:016x}")
 }
 
+/// 開いている文書を探す。
+fn find(name: &str, cx: &mut App) -> Option<Entity<Document>> {
+    let mut opened = opened(cx).into_iter();
+    opened.find(|document| document.read(cx).name == name)
+}
+
+/// 同じ端末のほかの画面が、印が `before` だったときに、`parts` を残した。
+pub(crate) fn written(parts: Vec<Written>, before: Option<Vec<u8>>, cx: &mut App) {
+    let parts = host::own(parts, cx);
+    let stamped = |(name, _): &Written| Some(name.strip_suffix(STAMP)?.to_owned());
+    let Some(prefix) = parts.iter().find_map(stamped) else {
+        return;
+    };
+    let (mut told, mut stamp) = (Vec::new(), None);
+    for (name, bytes) in parts {
+        match (name.strip_prefix(&prefix), bytes) {
+            (Some(STAMP), bytes) => stamp = bytes,
+            (Some(HERE), _) => {}
+            (Some(part), bytes) => told.push((part.to_owned(), bytes)),
+            (None, Some(bytes)) if !cloud::noted(&name, &bytes, cx) => {
+                cx.set_global(Beside { name, bytes });
+            }
+            (None, _) => {}
+        }
+    }
+    if let Some(document) = find(prefix.trim_end_matches('/'), cx) {
+        document.update(cx, |document, cx| {
+            document.follow(&told, &before, stamp, cx);
+        });
+    }
+}
+
+/// 止まっていた画面が動き出した。ほかの画面が残したものを聞き逃していないか、確かめる。
+pub(crate) fn check(cx: &mut App) {
+    for document in opened(cx) {
+        document.update(cx, |document, cx| document.check(cx));
+    }
+}
+
 /// 残していない変更を、すべてすぐに残す。
 pub(crate) fn flush(cx: &mut App) -> Vec<WriteRequest> {
     opened(cx)
@@ -103,24 +190,12 @@ impl Document {
     ///
     /// もう開いていれば、それを返す。同じ文書を2つ開くと、片方の中身が消える。
     pub fn load(name: String, cx: &mut App) -> Task<Result<Entity<Self>, String>> {
-        let find = |name: &str, cx: &mut App| {
-            let mut opened = opened(cx).into_iter();
-            opened.find(|document| document.read(cx).name == name)
-        };
         if let Some(document) = find(&name, cx) {
             return Task::ready(Ok(document));
         }
-        let parts = host::read(&format!("{name}/"), cx);
         let device = device(cx);
         cx.spawn(async move |cx| {
-            let mut parts: BTreeMap<_, _> = parts
-                .await?
-                .into_iter()
-                .filter_map(|(key, bytes)| Some((key.split_once('/')?.1.to_owned(), bytes)))
-                .collect();
-            let here = parts
-                .remove(HERE)
-                .and_then(|id| Some(Id::from_be_bytes(id.try_into().ok()?)));
+            let Kept { parts, here, stamp } = Kept::read(&name, cx).await?;
             let mut replica = Replica::load(device, parts).map_err(|error| error.to_string())?;
             Ok(cx.update(|cx| {
                 if let Some(document) = find(&name, cx) {
@@ -130,7 +205,13 @@ impl Document {
                 if replica.seq() > 0 && cloud::is_unknown(&name, cx) {
                     replica.restart();
                 }
-                Self::with(name, replica, here, cx)
+                let document = Self::with(name, replica, here, cx);
+                document.update(cx, |document, cx| {
+                    document.stamp = stamp;
+                    // 読んでから開くまでに、ほかの画面が残しているかもしれない。
+                    document.check(cx);
+                });
+                document
             }))
         })
     }
@@ -142,6 +223,9 @@ impl Document {
             here,
             moved: false,
             beside: None,
+            stamp: None,
+            late: false,
+            in_charge: false,
             unsaved: None,
             saving: None,
             writing: 0,
@@ -251,6 +335,128 @@ impl Document {
         }
     }
 
+    // --- 送る ---
+
+    /// 送るまとまりを決めて、残し始める。残し終えてから送る。
+    ///
+    /// 残す前に送ると、ほかの画面が、同じ変更をもう一度送ることになる。
+    pub fn stage(&mut self, cx: &mut Context<Self>) -> WriteRequest {
+        self.in_charge |= self.replica.sent().is_none();
+        self.sync(cx, |replica| replica.outgoing().is_some());
+        let now = Instant::now();
+        self.unsaved.get_or_insert((now, now));
+        let writing = self.write_out(cx);
+        writing.unwrap_or_else(|| Box::pin(async { Ok(()) }))
+    }
+
+    /// 送ると決めたまとまりを、ほかの画面が送っている途中か。
+    pub fn is_theirs(&self) -> bool {
+        self.replica.sent().is_some() && !self.in_charge
+    }
+
+    /// 送ると決めたまとまりが残っていれば、この画面が送ることにする。
+    pub fn take_charge(&mut self) {
+        self.in_charge = true;
+    }
+
+    // --- ほかの画面 ---
+
+    /// ほかの画面が `parts` を残した。
+    fn follow(
+        &mut self,
+        parts: &[Written],
+        before: &Option<Vec<u8>>,
+        stamp: Option<Vec<u8>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.stamp == stamp {
+            return;
+        }
+        if self.writing > 0 {
+            self.late = true;
+            return;
+        }
+        let (seq, sent) = (self.replica.seq(), self.replica.sent().cloned());
+        if self.stamp == *before && self.replica.follow(parts) {
+            self.stamp = stamp;
+            self.followed(seq, sent, cx);
+        } else {
+            self.catch_up_later(cx);
+        }
+    }
+
+    /// 端末に残っている印が違えば、読み直す。
+    fn check(&mut self, cx: &mut Context<Self>) {
+        let reading = host::read(&format!("{}/{STAMP}", self.name), cx);
+        cx.spawn(async move |document, cx| {
+            let Ok(mut kept) = reading.await else { return };
+            let stamp = kept.pop().map(|(_, bytes)| bytes);
+            let _ = document.update(cx, |document, cx| {
+                if document.writing == 0 && document.stamp != stamp {
+                    document.catch_up_later(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn catch_up_later(&self, cx: &mut Context<Self>) {
+        let document = cx.entity();
+        cx.spawn(async move |_, cx| {
+            // 読めなければ、残せていないことを下のバーに出す。
+            let _ = Self::catch_up(&document, cx).await;
+        })
+        .detach();
+    }
+
+    /// 残してあるものを読み直し、まだ残していない利用者の変更だけを重ねる。
+    async fn catch_up(document: &Entity<Self>, cx: &mut AsyncApp) -> Result<(), String> {
+        let look = |document: &Self, _: &App| (document.name.clone(), document.stamp.clone());
+        let (name, mut before) = document.read_with(cx, look);
+        let kept = loop {
+            let kept = Kept::read(&name, cx).await;
+            let (_, now) = document.read_with(cx, look);
+            if now == before {
+                break kept;
+            }
+            // 読んでいる間に、この画面が残した。それより前のものに戻さない。
+            before = now;
+        };
+        document.update(cx, |document, cx| {
+            // 読んでいる間に残し始めたら、それが済んでから読み直す。
+            if document.writing > 0 {
+                document.late = true;
+                return Ok(());
+            }
+            let (seq, sent) = (document.replica.seq(), document.replica.sent().cloned());
+            let read = kept.and_then(|kept| {
+                let reloaded = document.replica.reload(kept.parts);
+                reloaded.map_err(|error| error.to_string())?;
+                document.stamp = kept.stamp;
+                Ok(())
+            });
+            document.late = false;
+            document.failed = read.is_err();
+            document.followed(seq, sent, cx);
+            read
+        })
+    }
+
+    /// 合わせたあとの片付け。`seq` と `sent` は、合わせる前のもの。
+    fn followed(&mut self, seq: u64, sent: Option<Batch>, cx: &mut Context<Self>) {
+        if self.replica.sent() != sent.as_ref() {
+            self.in_charge = false;
+        }
+        if self.replica.is_dirty() {
+            self.save_later(cx);
+        } else if !self.moved {
+            self.unsaved = None;
+        }
+        let back = self.replica.seq() < seq;
+        cx.emit(Followed { back });
+        cx.notify();
+    }
+
     // --- 残す ---
 
     fn save_later(&mut self, cx: &mut Context<Self>) {
@@ -292,10 +498,11 @@ impl Document {
                 let next = self.replica.seq() + 1;
                 self.replica.acknowledge(next).expect("続きの番号にした");
             }
-        } else if self.replica.open_len() > LONG {
+        } else if self.replica.open_len() > LONG && self.replica.sent().is_none() {
             self.replica.outgoing();
+            self.in_charge = true;
         }
-        let parts = self.replica.take_dirty();
+        let (parts, count) = self.replica.take_dirty();
         let names: Vec<String> = parts.iter().map(|(name, _)| name.clone()).collect();
         let moved = std::mem::take(&mut self.moved);
         let here = self.here.filter(|_| moved);
@@ -312,25 +519,49 @@ impl Document {
         if cloud {
             keyed.push(cloud::note(&self.name, &self.replica, cx));
         }
-        let writing = host::write(keyed, cx);
+        let stamp = Some(fuminel_core::new_id().to_be_bytes().to_vec());
+        let place = format!("{}/{STAMP}", self.name);
+        keyed.push((place.clone(), stamp.clone()));
+        let before = std::mem::replace(&mut self.stamp, stamp.clone());
+        let writing = host::write(keyed, (place, before.clone()), cx);
         self.writing += 1;
         cx.notify();
-        let document = cx.weak_entity();
-        let cx = cx.to_async();
-        Some(Box::pin(async move {
-            let result = writing.await;
-            let _ = document.update(&mut cx.clone(), |document, cx| {
+        // 残し終えるまで手放さない。先に残した画面があれば、合わせてからもう一度残す。
+        let document = cx.entity();
+        let (done, waiting) = async_channel::bounded(1);
+        cx.spawn(async move |_, cx| {
+            let written = writing.await;
+            let late = document.update(cx, |document, cx| {
                 document.writing -= 1;
-                document.failed = result.is_err();
-                if result.is_err() {
-                    let now = Instant::now();
+                document.failed = written.is_err();
+                if written == Ok(true) {
+                    document.replica.saved(count);
+                } else {
                     document.replica.mark_dirty(names);
                     document.moved |= moved;
-                    document.unsaved.get_or_insert((now, now));
+                    document.save_later(cx);
+                    if document.stamp == stamp && written.is_err() {
+                        document.stamp = before;
+                    } else {
+                        document.late = true;
+                    }
                 }
                 cx.notify();
+                document.late && document.writing == 0
             });
-            result
-        }))
+            let mut result = written.map(|_| ());
+            if late {
+                result = Self::catch_up(&document, cx).await;
+                let again = document.update(cx, |document, cx| document.write_out(cx));
+                if let (Ok(()), Some(again)) = (&result, again) {
+                    result = again.await;
+                }
+            }
+            let _ = done.try_send(result);
+        })
+        .detach();
+        Some(Box::pin(
+            async move { waiting.recv().await.unwrap_or(Ok(())) },
+        ))
     }
 }

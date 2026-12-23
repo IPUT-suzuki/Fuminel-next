@@ -121,9 +121,25 @@ pub(crate) async fn fresh(
     session: &Session,
     cx: &AsyncApp,
 ) -> Result<Session, LoginError> {
-    match session.expires > now() + 60 {
-        true => Ok(session.clone()),
-        false => enter(config.refresh(session), cx).await,
+    let lasts = |session: &Session| session.expires > now() + 60;
+    if lasts(session) {
+        return Ok(session.clone());
+    }
+    // 取り直すための印は、1度使うと替わる。同じ端末のほかの画面が先に取り直していれば、それを使う。
+    let kept = async || {
+        let kept = Kept::read(cx).await.ok()?.session;
+        kept.filter(|kept| kept.account == session.account)
+    };
+    let newest = kept().await.unwrap_or_else(|| session.clone());
+    if newest.access != session.access && lasts(&newest) {
+        return Ok(newest);
+    }
+    match enter(config.refresh(&newest), cx).await {
+        Err(LoginError::Ended) => {
+            let again = kept().await.filter(|kept| kept.refresh != newest.refresh);
+            again.ok_or(LoginError::Ended)
+        }
+        result => result,
     }
 }
 

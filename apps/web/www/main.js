@@ -1,14 +1,17 @@
 import { Disk } from './disk.js'
 import { Keys } from './keys.js'
 import * as net from './net.js'
-import { giveWay, open } from './tab.js'
 
 const status = document.querySelector('#status')
 
 function fail(error) {
   console.error(error)
-  status.textContent =
-    'Fuminel を開けませんでした。接続を確認して、再読み込みしてください。'
+  const title = document.createElement('h1')
+  title.textContent = 'Fuminel を開けませんでした'
+  const text = document.createElement('p')
+  text.textContent = '接続を確認して、再読み込みしてください。'
+  status.className = 'failed'
+  status.replaceChildren(title, text)
 }
 
 // 開く途中の Rust の panic は、promise の外で起きることがある。
@@ -44,18 +47,20 @@ try {
     return app
   })
   loading.catch(() => {})
-  await open(status)
   const disk = new Disk()
-  const { start, flush, set_visible } = await loading
+  const { start, flush, set_visible, setting_changed, written } = await loading
+  disk.listen(written, () => flush().finally(() => location.reload()))
+  addEventListener('storage', ({ key }) => key && setting_changed(key))
   start(fonts, gothic, disk, new Keys(), net, (error) => {
     if (error) return fail(error)
     status.remove()
-    giveWay(status, flush, disk)
     // 画面を閉じる前に、必ず呼ばれるのはここだけ。
     addEventListener('visibilitychange', () => {
       set_visible(document.visibilityState !== 'hidden').catch(console.error)
     })
     addEventListener('pagehide', () => flush().catch(console.error))
+    // 並べた窓に移ってすぐ書いても、続きから書けるようにする。
+    addEventListener('blur', () => flush().catch(console.error))
     // 空きが少なくなったときに、ブラウザが作品を消さないように頼む。
     navigator.storage?.persist?.()
     // オフラインでも開けるようにする。開くのを遅らせないように、開いてから残す。

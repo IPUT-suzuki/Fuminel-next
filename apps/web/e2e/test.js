@@ -79,6 +79,22 @@ async function type(page, x, y, text) {
   await page.keyboard.insertText(text)
 }
 
+/** 本棚の「続きから」の作品を開く。 */
+async function resume(page) {
+  await page.mouse.click(420, 140)
+  await page.waitForTimeout(1500)
+}
+
+/** 執筆面に見えている本文。 */
+async function shown(page) {
+  await type(page, 700, 500, '')
+  await page.evaluate(() => (globalThis.copied = ''))
+  await shortcut(page, 'a')
+  await shortcut(page, 'c')
+  await page.waitForTimeout(200)
+  return page.evaluate(() => globalThis.copied)
+}
+
 /** Mac では Ctrl の代わりに ⌘ を押す。Playwright の WebKit は、どの OS の上でも Mac と名乗る。 */
 async function shortcut(page, key) {
   const mac = await page.evaluate(() => navigator.userAgent.includes('Mac'))
@@ -143,16 +159,36 @@ const tests = {
     await shot('offline')
   },
 
-  async '2つ目のタブに引き継げる'({ page, context, url, shot }) {
+  async '2つのタブで一緒に書ける'({ page, context, url, shot }) {
     await begin(page)
     await page.keyboard.insertText('とんと見当がつかぬ。')
+    await until('書いた文が残る', () => kept(page, 'とんと見当がつかぬ。'))
     const second = await context.newPage()
     await second.goto(url)
-    await second.click('button')
     await ready(second)
-    assert(await kept(second, 'とんと見当がつかぬ。'))
-    assert.match(await page.textContent('#status'), /ほかのタブで開きました/)
-    await shot('taken', second)
+    await resume(second)
+    await page.keyboard.insertText('薄暗いじめじめした所で')
+    await until('ほかのタブに出る', async () => (await shown(second)).includes('薄暗いじめじめした所で'))
+    await type(second, 700, 500, 'ニャーニャー')
+    await until('元のタブに出る', async () => (await shown(page)).includes('ニャーニャー'))
+    await shot('tabs', second)
+
+    // 同じ段落に、同時に書く。
+    await type(page, 700, 500, '')
+    await type(second, 700, 500, '')
+    await Promise.all([page.keyboard.insertText('泣いていた'), second.keyboard.insertText('記憶している')])
+    await until('どちらも残る', async () => {
+      return (await kept(page, '泣いていた')) && (await kept(page, '記憶している'))
+    })
+
+    // 片方を閉じても、もう片方で続けられる。
+    await second.keyboard.insertText('吾輩はここで')
+    await until('閉じるタブで書いた文が残る', () => kept(page, '吾輩はここで'))
+    await shot('tabs-conflict', second)
+    await second.close()
+    await type(page, 700, 500, '始めて人間')
+    await until('続けて書いた文が残る', () => kept(page, '始めて人間'))
+    assert(await kept(page, '吾輩はここで'))
   },
 }
 
@@ -196,8 +232,7 @@ const cloudTests = {
     await until('書いた文が、2台目に届く', () => kept(other, '吾輩は猫である。'))
     await shot('cloud-shelf', other)
 
-    await other.mouse.click(420, 140)
-    await other.waitForTimeout(1500)
+    await resume(other)
     await page.keyboard.insertText('名前はまだ無い。')
     await until('続きが、2台目に届く', () => kept(other, '名前はまだ無い。'))
 
@@ -220,6 +255,28 @@ const cloudTests = {
     await ready(page)
     await shot('cloud-again')
     assert.equal(await page.evaluate(() => localStorage.getItem('fuminel.owner') !== null), true)
+
+    // 2つ目のタブもログインし直さずに開け、どちらで書いても、もう1台に届く。
+    const second = await context.newPage()
+    await second.goto(url)
+    await ready(second)
+    await resume(second)
+    await type(second, 700, 500, '薄暗い')
+    await until('2つ目のタブで書いた文が、2台目に届く', () => kept(other, '薄暗い'))
+    await resume(page)
+    await type(page, 700, 500, 'じめじめした')
+    await until('1つ目のタブで書いた文が、2台目に届く', () => kept(other, 'じめじめした'))
+    await until('2つ目のタブにも出る', async () => (await shown(second)).includes('じめじめした'))
+    // ぶつかった段落は端末ごとに違うものが見えるので、新しい段落に書く。
+    await type(other, 700, 500, '')
+    await other.keyboard.press('Enter')
+    await other.keyboard.insertText('人間というもの')
+    for (const one of [page, second]) {
+      await until('2台目で書いた文が、どちらのタブにも届く', async () => {
+        return (await shown(one)).includes('人間というもの')
+      })
+    }
+    await shot('cloud-tabs', second)
   },
 }
 

@@ -12,7 +12,7 @@ mkdir -p "$site/app" "$site/fonts"
 wasm-bindgen --target web --no-typescript --remove-name-section --out-dir "$site/app" \
   "$target/wasm32-unknown-unknown/$profile/fuminel_web.wasm"
 cp apps/web/www/* "$site/"
-mv "$site"/{main,disk,keys,net,tab}.js "$site/app/"
+mv "$site"/{main,disk,keys,net,theme}.js "$site/app/"
 cp crates/app/assets/fonts/* "$site/fonts/"
 
 # egpui・gpui と、Wasm に入るフォントやアイコンのライセンス

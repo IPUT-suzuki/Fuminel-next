@@ -71,10 +71,22 @@ pub struct Replica {
     view: State,
     /// 端末にまだ残していない部分の名前。
     dirty: BTreeSet<String>,
+    /// 端末にまだ残し終えていない、利用者の変更。
+    unsaved: Vec<Unsaved>,
+    /// `unsaved` の初めから、いま残している途中のものの数。
+    saving: usize,
     /// 中身が変わるたびに増える。
     revision: u64,
     /// 話や付箋ごとの、文が変わったときの `revision`。
     texts: BTreeMap<Id, u64>,
+}
+
+/// 端末に残し終えていない変更。同じ端末のほかの画面が先に残したら、その上に重ね直す。
+#[derive(Clone)]
+struct Unsaved {
+    op: Op,
+    /// 書いたときに見えていた、同じ段落の版の番号と文。番号は重ね直すと変わるので、文で見分ける。
+    seen: Vec<(u64, Option<Arc<str>>)>,
 }
 
 impl Replica {
@@ -89,6 +101,8 @@ impl Replica {
             cloud: Cloud::default(),
             view: State::default(),
             dirty: BTreeSet::new(),
+            unsaved: Vec::new(),
+            saving: 0,
             revision: 0,
             texts: BTreeMap::new(),
         }
@@ -254,6 +268,47 @@ impl Replica {
     }
 
     fn write(&mut self, op: Op) {
+        self.keep_unsaved(&op);
+        self.stack(op);
+    }
+
+    /// 残し終えるまで、変更を覚えておく。打ち続けているときは、1つにまとめる。
+    fn keep_unsaved(&mut self, op: &Op) {
+        let seen: Vec<_> = match op {
+            Op::Write { id, .. } | Op::Choose { id, .. } => {
+                let versions = self.view.paragraph(*id).map(|p| &p.versions);
+                let versions = versions.into_iter().flatten();
+                versions.map(|v| (v.seq, v.text.clone())).collect()
+            }
+            Op::Set(..) => Vec::new(),
+        };
+        let last = self.unsaved[self.saving..].last_mut();
+        match (last.map(|last| &mut last.op), op) {
+            (Some(Op::Set(id, field, value)), Op::Set(new_id, new_field, new))
+                if (*id, *field) == (*new_id, *new_field) =>
+            {
+                value.clone_from(new);
+            }
+            (
+                Some(Op::Write { id, text, .. }),
+                Op::Write {
+                    id: new_id,
+                    base,
+                    text: new,
+                    ..
+                },
+            ) if id == new_id && text.is_some() && seen.contains(&(*base, text.clone())) => {
+                text.clone_from(new);
+            }
+            _ => self.unsaved.push(Unsaved {
+                op: op.clone(),
+                seen,
+            }),
+        }
+    }
+
+    /// 送る前の変更に加える。
+    fn stack(&mut self, op: Op) {
         self.view.apply_op(&op, self.me, Batch::SELF);
         self.touch(&op);
         let key = key(&op);
@@ -301,6 +356,11 @@ impl Replica {
         }
         let count = self.next_count(self.me);
         self.sent.as_ref().map(|sent| (count, sent))
+    }
+
+    /// 送ったか、これから送ると決めたまとまりがある。
+    pub fn sent(&self) -> Option<&Batch> {
+        self.sent.as_ref()
     }
 
     /// まだ番号の決まっていない、自分の変更がある。
@@ -479,6 +539,8 @@ impl Replica {
                 .retain(|(_, field), _| matches!(field, Field::Wrote(_))),
             _ if name == "scraps" => state.scraps.clear(),
             _ if name == "lasts" => self.lasts.clear(),
+            _ if name == "sent" => self.sent = None,
+            _ if name == "open" => self.open = Batch::default(),
             Some(("w", _)) => state.fields.retain(
                 |(_, field), _| !matches!(field, Field::Wrote(hour) if wrote_part(*hour) == name),
             ),
@@ -542,20 +604,104 @@ impl Replica {
         !self.dirty.is_empty()
     }
 
-    /// 前に呼んでから変わった部分の、名前と中身。`None` は消す。残せなかったら [`Self::mark_dirty`] で戻す。
-    pub fn take_dirty(&mut self) -> Vec<Part> {
+    /// 前に呼んでから変わった部分の名前と中身と、そこに入れた利用者の変更の数。中身が `None` なら消す。
+    ///
+    /// 残せたら [`Self::saved`] に数を渡し、残せなかったら [`Self::mark_dirty`] で戻す。
+    pub fn take_dirty(&mut self) -> (Vec<Part>, usize) {
         let names = std::mem::take(&mut self.dirty);
-        names
-            .into_iter()
-            .map(|name| {
-                let bytes = self.part(&name);
-                (name, bytes)
-            })
-            .collect()
+        let parts = names.into_iter().map(|name| {
+            let bytes = self.part(&name);
+            (name, bytes)
+        });
+        let parts = parts.collect();
+        let count = self.unsaved.len() - self.saving;
+        self.saving = self.unsaved.len();
+        (parts, count)
+    }
+
+    pub fn saved(&mut self, count: usize) {
+        self.unsaved.drain(..count);
+        self.saving -= count;
     }
 
     pub fn mark_dirty(&mut self, names: impl IntoIterator<Item = String>) {
         self.dirty.extend(names);
+        self.saving = 0;
+    }
+
+    /// 同じ端末のほかの画面が、部分 `parts` を残した。それに合わせ、まだ残していない利用者の変更を重ね直す。
+    ///
+    /// 手元で進めた部分がほかにもあると、これだけでは合わせられない。`false` を返すので、残してあるものを
+    /// すべて読んで [`Self::reload`] に渡す。
+    pub fn follow(&mut self, parts: &[Part]) -> bool {
+        let is_told = |name: &String| parts.iter().any(|(told, _)| told == name);
+        if !self.dirty.iter().all(is_told) {
+            return false;
+        }
+        let before: Vec<Id> = self.view.lines.keys().copied().collect();
+        for (name, bytes) in parts {
+            self.clear(name);
+            if let Some(bytes) = bytes
+                && self.read(name, bytes).is_none()
+            {
+                return false;
+            }
+        }
+        self.confirmed.index();
+        self.stack_again(before);
+        true
+    }
+
+    /// 端末に残してある部分のすべてに合わせ、まだ残していない利用者の変更を重ね直す。
+    ///
+    /// クラウドとのやり取りで進めた分は、残していなければ戻る。続きをもう一度受け取ればよい。
+    pub fn reload(
+        &mut self,
+        parts: impl IntoIterator<Item = (String, Vec<u8>)>,
+    ) -> Result<(), Unreadable> {
+        let before = self.view.lines.keys().copied().collect();
+        let new = Self::load(self.me, parts)?;
+        let old = std::mem::replace(self, new);
+        self.unsaved = old.unsaved;
+        self.revision = old.revision;
+        self.texts = old.texts;
+        self.stack_again(before);
+        Ok(())
+    }
+
+    /// 残っていたものの上に、残していない利用者の変更を重ねる。`before` は、前に文のあった話や付箋。
+    fn stack_again(&mut self, before: Vec<Id>) {
+        self.dirty.clear();
+        self.saving = 0;
+        self.show_all();
+        self.revision += 1;
+        let of = before.iter().chain(self.view.lines.keys());
+        let texts: BTreeSet<Id> = of.chain(self.texts.keys()).copied().collect();
+        self.texts = texts.into_iter().map(|of| (of, self.revision)).collect();
+        for Unsaved { mut op, seen } in self.unsaved.clone() {
+            // 書いたときに見えていた版の、いまの番号。ほかの画面が書き替えていれば、もう無い。
+            let versions = match &op {
+                Op::Write { id, .. } | Op::Choose { id, .. } => self.view.paragraph(*id),
+                Op::Set(..) => None,
+            };
+            let versions = versions.map(|paragraph| &paragraph.versions);
+            let now = |seq: u64| {
+                let (_, text) = seen.iter().find(|(at, _)| *at == seq)?;
+                let mut versions = versions?.iter().rev();
+                Some(versions.find(|version| version.text == *text)?.seq)
+            };
+            match &mut op {
+                Op::Set(..) => {}
+                Op::Write { base, .. } => *base = now(*base).unwrap_or(0),
+                Op::Choose { keep, seen, .. } => {
+                    // 残すと決めた版が書き替えられていたら、もう一度選んでもらう。
+                    let Some(kept) = now(*keep) else { continue };
+                    *keep = kept;
+                    *seen = seen.iter().filter_map(|seq| now(*seq)).collect();
+                }
+            }
+            self.stack(op);
+        }
     }
 
     fn part(&self, name: &str) -> Option<Vec<u8>> {

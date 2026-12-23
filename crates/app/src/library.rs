@@ -26,7 +26,7 @@ use crate::{
     assets::PENCIL,
     cloud::{self, CloudEvent},
     contents::Contents,
-    document::{Document, Edited, work_name},
+    document::{Beside, Document, Edited, work_name},
     frame::{is_compact, page_frame, side_panel},
     host,
     openings::Openings,
@@ -89,6 +89,7 @@ pub(crate) struct Library {
     pub width: f32,
     _search: Subscription,
     _document: Option<Subscription>,
+    _beside: Subscription,
 }
 
 impl EventEmitter<OpenWork> for Library {}
@@ -147,6 +148,11 @@ impl Library {
             width: 0.,
             _search: events,
             _document: None,
+            _beside: cx.observe_global::<Beside>(|library, cx| {
+                let Beside { name, bytes } = cx.global();
+                library.read_summary(name, bytes);
+                cx.notify();
+            }),
         }
     }
 
@@ -188,13 +194,7 @@ impl Library {
                 self.document = Some(document);
                 self.follow(cx);
                 for (name, bytes) in summaries {
-                    let id = name.strip_prefix(SUMMARY);
-                    let id = id.and_then(|id| Id::from_str_radix(id, 16).ok());
-                    if let (Some(work), Some(summary)) =
-                        (id.and_then(|id| self.work_mut(id)), Summary::read(&bytes))
-                    {
-                        work.summary = summary;
-                    }
+                    self.read_summary(&name, &bytes);
                 }
             }
             Err(error) => {
@@ -202,6 +202,16 @@ impl Library {
             }
         }
         cx.notify();
+    }
+
+    fn read_summary(&mut self, name: &str, bytes: &[u8]) {
+        let id = name.strip_prefix(SUMMARY);
+        let id = id.and_then(|id| Id::from_str_radix(id, 16).ok());
+        if let (Some(work), Some(summary)) =
+            (id.and_then(|id| self.work_mut(id)), Summary::read(bytes))
+        {
+            work.summary = summary;
+        }
     }
 
     /// 文書に合わせて、作品の並びを作り直す。

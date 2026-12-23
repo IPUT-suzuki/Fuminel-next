@@ -11,37 +11,98 @@
     <link rel="modulepreload" href="./{{app}}/disk.js" />
     <link rel="modulepreload" href="./{{app}}/keys.js" />
     <link rel="modulepreload" href="./{{app}}/net.js" />
-    <link rel="modulepreload" href="./{{app}}/tab.js" />
     <link rel="modulepreload" href="./{{app}}/fuminel_web.js" />
     <link rel="license" href="./licenses.txt" />
+    <script src="./{{app}}/theme.js"></script>
     <style>
+      /* 色は crates/app/src/look.rs、書体は本体と同じものにする。 */
+      @font-face {
+        font-family: Fuminel;
+        src: url('./{{fonts}}/NotoSansCJKjp-Regular-Subset.otf');
+      }
+      :root {
+        color-scheme: light dark;
+        --ground: light-dark(#f8f9fa, #151618);
+        --line: light-dark(#e7eaed, #2b2d31);
+        --text: light-dark(#0a0a0a, #f2f2f3);
+        --quiet: light-dark(#52525b, #a1a1a6);
+      }
+      :root[data-theme='light'] {
+        color-scheme: light;
+      }
+      :root[data-theme='dark'] {
+        color-scheme: dark;
+      }
       html,
       body {
         height: 100%;
         margin: 0;
         overflow: hidden;
-        color-scheme: light dark;
+        background: var(--ground);
       }
       #status {
         position: fixed;
         inset: 0;
         z-index: 1;
-        display: grid;
-        place-items: center;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
         padding: 24px;
         text-align: center;
-        font: 14px/1.7 system-ui;
-        background: Canvas;
+        font: 14px/1.7 Fuminel, system-ui;
+        color: var(--text);
       }
-      #status button {
-        margin-top: 16px;
-        padding: 6px 16px;
-        font: inherit;
+      /* すぐに開けたときは、何も出さない。 */
+      #status.loading {
+        font-size: 0;
+        opacity: 0;
+        animation: appear 0.3s 0.8s forwards;
+      }
+      #status.loading::before {
+        content: '';
+        width: 24px;
+        height: 24px;
+        border: 2.5px solid var(--line);
+        border-top-color: var(--text);
+        border-radius: 50%;
+        animation: turn 0.9s linear infinite;
+      }
+      #status.failed {
+        background: var(--ground);
+      }
+      #status h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 400;
+      }
+      #status p {
+        margin: 0;
+        color: var(--quiet);
+      }
+      @keyframes appear {
+        from {
+          opacity: 0;
+        }
+        to {
+          opacity: 1;
+        }
+      }
+      @keyframes turn {
+        to {
+          rotate: 1turn;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #status.loading::before {
+          animation-duration: 4s;
+        }
       }
     </style>
   </head>
   <body>
-    <div id="status" role="status">Fuminel を開いています…</div>
+    <div id="status" class="loading" role="status">Fuminel を開いています…</div>
     <script type="module" src="./{{app}}/main.js"></script>
   </body>
 </html>

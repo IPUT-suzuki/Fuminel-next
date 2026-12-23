@@ -40,10 +40,11 @@ use fuminel_plugin::Plugin;
 use gpui::{App, AppContext, Task, WindowOptions};
 
 use root::{Root, Start};
+use shortcuts::Shortcuts;
 use status::Online;
 
 pub use assets::Assets;
-pub use host::{FontRequest, Host, Line, ReadRequest, Request, WriteRequest};
+pub use host::{FontRequest, Host, Line, ReadRequest, Request, WriteRequest, Written};
 
 /// 同梱するプラグイン。足すときはここに並べる。
 fn plugins() -> Vec<Rc<dyn Plugin>> {
@@ -67,13 +68,16 @@ pub fn set_visible(visible: bool, cx: &mut App) -> Vec<WriteRequest> {
     if let Some(cloud) = cloud::get(cx) {
         cloud.update(cx, |cloud, cx| {
             if !visible {
-                cloud.push_all(cx);
+                cloud.push_all(cx).detach();
             }
             cloud.set_visible(visible, cx);
         });
     }
     match visible {
-        true => Vec::new(),
+        true => {
+            document::check(cx);
+            Vec::new()
+        }
         false => document::flush(cx),
     }
 }
@@ -81,6 +85,31 @@ pub fn set_visible(visible: bool, cx: &mut App) -> Vec<WriteRequest> {
 /// まだ残していない変更を、すべてすぐに残し始める。画面を閉じる前や隠れたときに呼び、返したものを待つ。
 pub fn flush(cx: &mut App) -> Vec<WriteRequest> {
     document::flush(cx)
+}
+
+/// 同じ端末のほかの画面が [`Host::write`] で残したものを伝える。`before` は、残す前に `after` の所にあった中身。
+pub fn written(parts: Vec<Written>, before: Option<Vec<u8>>, cx: &mut App) {
+    document::written(parts, before, cx);
+}
+
+/// 同じ端末のほかの画面が、[`Host::save`] で設定を残したことを伝える。
+pub fn setting_changed(key: &str, cx: &mut App) {
+    // 起動の途中には、まだ設定を読んでいない。
+    if !cx.has_global::<Shortcuts>() {
+        return;
+    }
+    match key {
+        display::KEY => display::reload(cx),
+        shortcuts::KEY => shortcuts::init(cx),
+        plugins::ENABLED => cx.set_global(plugins::Switched),
+        _ if key.starts_with(cloud::SEEN) => {
+            if let Some(cloud) = cloud::get(cx) {
+                cloud.update(cx, |cloud, cx| cloud.compare_recovery(cx));
+            }
+        }
+        _ => return,
+    }
+    cx.refresh_windows();
 }
 
 /// 窓を開く。

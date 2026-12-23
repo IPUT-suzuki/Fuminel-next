@@ -14,15 +14,24 @@ pub type FontRequest = Request<Vec<u8>>;
 /// 残してある中身の、名前と中身。
 pub type ReadRequest = Request<Vec<(String, Vec<u8>)>>;
 pub type WriteRequest = Request<()>;
+/// 残すものの、名前と中身。`None` は消す。
+pub type Written = (String, Option<Vec<u8>>);
 
 /// 端末ごとに違う、覚えておく場所とフォントの置き場所と、通信。
 pub trait Host {
     /// 作品などの中身のうち、名前が `prefix` で始まるものを、すべて読む。
     fn read(&self, prefix: &str) -> ReadRequest;
-    /// 作品などの中身を残す。`None` は消す。全部を残すか、1つも残さないかのどちらかにする。
+    /// 作品などの中身を残す。全部を残すか、1つも残さないかのどちらかにする。
+    ///
+    /// `after` の名前の所に、その中身が残っているときだけ残す。違えば、同じ端末のほかの画面が先に残しているので、
+    /// 1つも残さずに `false` を返す。残したら、ほかの画面で [`crate::written`] を呼ぶ。
     ///
     /// 画面を閉じる直前にも呼ぶので、返したものを待たなくても始める。先に呼んだものを先に残す。
-    fn write(&self, parts: Vec<(String, Option<Vec<u8>>)>) -> WriteRequest;
+    fn write(&self, parts: Vec<Written>, after: (String, Option<Vec<u8>>)) -> Request<bool>;
+    /// 作品などの中身のうち、名前が `prefixes` のどれかで始まるものを、まとめて消す。
+    fn erase(&self, prefixes: Vec<String>) -> WriteRequest;
+    /// ログインのしかたが変わったので、同じ端末のほかの画面を開き直す。
+    fn reopen_others(&self);
     /// [`Host::save`] で残した設定。
     fn load(&self, key: &str) -> Option<String>;
     /// この端末に設定を残す。
@@ -116,28 +125,29 @@ pub(crate) fn read(prefix: &str, cx: &App) -> ReadRequest {
 }
 
 /// いまのアカウントの中身を残す。
-pub(crate) fn write(parts: Vec<(String, Option<Vec<u8>>)>, cx: &App) -> WriteRequest {
+pub(crate) fn write(parts: Vec<Written>, after: Written, cx: &App) -> Request<bool> {
     let shelf = &cx.global::<Shelf>().0;
-    let parts = parts.into_iter();
-    let parts = parts.map(|(name, bytes)| (format!("{shelf}{name}"), bytes));
-    get(cx).write(parts.collect())
+    let place = |(name, bytes)| (format!("{shelf}{name}"), bytes);
+    get(cx).write(parts.into_iter().map(place).collect(), place(after))
+}
+
+/// ほかの画面が残したもののうち、いまのアカウントのもの。
+pub(crate) fn own(parts: Vec<Written>, cx: &App) -> Vec<Written> {
+    let Some(Shelf(shelf)) = cx.try_global() else {
+        return Vec::new();
+    };
+    let own = |(name, bytes): Written| Some((name.strip_prefix(shelf)?.to_owned(), bytes));
+    parts.into_iter().filter_map(own).collect()
 }
 
 /// いまのアカウントの中身を、端末からすべて消す。
 pub(crate) fn erase(prefixes: &[&str], cx: &App) -> WriteRequest {
     let host = get(cx);
     let shelf = cx.global::<Shelf>().0.clone();
-    let reading: Vec<_> = prefixes
-        .iter()
-        .map(|prefix| host.read(&format!("{shelf}{prefix}")))
-        .collect();
+    let prefixes = prefixes.iter().map(|prefix| format!("{shelf}{prefix}"));
+    let erasing = host.erase(prefixes.collect());
     Box::pin(async move {
-        let mut parts = Vec::new();
-        for reading in reading {
-            let names = reading.await?.into_iter().map(|(name, _)| (name, None));
-            parts.extend(names);
-        }
-        host.write(parts).await?;
+        erasing.await?;
         // ほかのアカウントが、消した所を自分のものとして使い始めないようにする。
         if shelf.is_empty() {
             host.save(OWNER, "-");

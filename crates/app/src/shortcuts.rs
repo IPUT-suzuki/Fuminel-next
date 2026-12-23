@@ -4,7 +4,7 @@ use gpui::{App, Global, Keystroke};
 
 use crate::host;
 
-const KEY: &str = "shortcuts";
+pub(crate) const KEY: &str = "shortcuts";
 
 /// キーで呼べる操作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

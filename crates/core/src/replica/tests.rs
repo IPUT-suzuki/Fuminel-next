@@ -345,7 +345,9 @@ fn any_order_of_syncing_ends_in_the_same_state() {
                     if random(4) == 0 {
                         old_disks[who] = disks[who].clone();
                     }
-                    for (name, bytes) in replica.take_dirty() {
+                    let (parts, count) = replica.take_dirty();
+                    replica.saved(count);
+                    for (name, bytes) in parts {
                         match bytes {
                             Some(bytes) => disks[who].insert(name, bytes),
                             None => disks[who].remove(&name),
@@ -403,7 +405,7 @@ fn what_was_written_before_the_cloud_is_sent() {
     let mut disk: BTreeMap<_, _> = BTreeMap::new();
     let batch = std::mem::take(&mut old.open);
     old.confirm(&batch, 1, 1);
-    for (name, bytes) in old.take_dirty() {
+    for (name, bytes) in old.take_dirty().0 {
         if let Some(bytes) = bytes.filter(|_| !matches!(&*name, "lasts" | "cloud")) {
             disk.insert(name, bytes);
         }
@@ -466,5 +468,193 @@ fn a_cloud_that_went_back_is_filled_again() {
     let kept = versions(&a).concat();
     for text in ["青い海", "空", "山"] {
         assert!(kept.contains(&text));
+    }
+}
+
+// --- 同じ端末の、いくつもの画面 ---
+
+/// 端末に残したものと、最後に残した回数。画面は、続きのときだけ残せる。
+#[derive(Default)]
+struct Disk {
+    parts: BTreeMap<String, Vec<u8>>,
+    stamp: u64,
+}
+
+struct Tab {
+    replica: Replica,
+    stamp: u64,
+}
+
+impl Disk {
+    fn open(&self) -> Tab {
+        Tab {
+            replica: Replica::load(1, self.parts.clone()).unwrap(),
+            stamp: self.stamp,
+        }
+    }
+
+    /// 残す。ほかの画面が先に残していたら、合わせてからもう一度残す。残した部分を返す。
+    fn save(&mut self, tab: &mut Tab) -> Vec<Part> {
+        let (mut parts, mut count) = tab.replica.take_dirty();
+        if tab.stamp != self.stamp {
+            self.reload(tab);
+            (parts, count) = tab.replica.take_dirty();
+        }
+        tab.replica.saved(count);
+        for (name, bytes) in parts.clone() {
+            match bytes {
+                Some(bytes) => self.parts.insert(name, bytes),
+                None => self.parts.remove(&name),
+            };
+        }
+        self.stamp += 1;
+        tab.stamp = self.stamp;
+        parts
+    }
+
+    fn reload(&self, tab: &mut Tab) {
+        tab.replica.reload(self.parts.clone()).unwrap();
+        tab.stamp = self.stamp;
+    }
+
+    /// `from` が残したものを、`to` に知らせる。
+    fn tell(&mut self, from: &mut Tab, to: &mut Tab) {
+        let before = self.stamp;
+        let parts = self.save(from);
+        if to.stamp == before && to.replica.follow(&parts) {
+            to.stamp = self.stamp;
+        } else {
+            self.reload(to);
+        }
+    }
+}
+
+/// 同じ文から始める、2つの画面。
+fn tabs(text: &str) -> (Disk, Tab, Tab) {
+    let mut disk = Disk::default();
+    let mut a = disk.open();
+    a.replica.add(EPISODE, Parent::Root);
+    type_text(&mut a.replica, text);
+    disk.save(&mut a);
+    let b = disk.open();
+    (disk, a, b)
+}
+
+#[test]
+fn tabs_write_together() {
+    let (mut disk, mut a, mut b) = tabs("海\n空");
+    let seen = b.replica.text_revision(EPISODE);
+    type_text(&mut a.replica, "青い海\n空");
+    type_text(&mut b.replica, "海\n空\n山");
+    disk.tell(&mut a, &mut b);
+    assert_eq!(b.replica.text(EPISODE), "青い海\n空\n山");
+    assert_ne!(b.replica.text_revision(EPISODE), seen);
+    disk.tell(&mut b, &mut a);
+    assert_eq!(a.replica.text(EPISODE), "青い海\n空\n山");
+    assert_eq!(a.replica.split().count(), 0);
+}
+
+#[test]
+fn the_same_paragraph_in_two_tabs_is_not_lost() {
+    let (mut disk, mut a, mut b) = tabs("海");
+    let mut server = Server::default();
+    server.take(&mut a.replica);
+    disk.tell(&mut a, &mut b);
+    type_text(&mut a.replica, "青い海");
+    // 打ち続けた変更は1つにまとまり、見ていた版は初めのもののまま。
+    type_text(&mut b.replica, "赤い");
+    type_text(&mut b.replica, "赤い海");
+    a.replica.outgoing();
+    disk.tell(&mut a, &mut b);
+    assert_eq!(versions(&b.replica), [["青い海", "赤い海"]]);
+    // 消すのと書くのがぶつかったら、書いたほうを残す。
+    let (mut disk, mut a, mut b) = tabs("海\n空");
+    type_text(&mut a.replica, "海");
+    type_text(&mut b.replica, "海\n青空");
+    disk.tell(&mut a, &mut b);
+    assert_eq!(b.replica.text(EPISODE), "海\n青空");
+}
+
+#[test]
+fn tabs_and_devices_come_to_the_same_text() {
+    for seed in 1..=300u64 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut random = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) as usize % below
+        };
+        let (mut disk, a, b) = tabs("海\n空\n山");
+        let mut tabs = [a, b];
+        let (mut server, mut other) = (Server::default(), Replica::new(2));
+        // もう書き替えない段落。1つも無くならない。
+        let mut kept = Vec::new();
+        for step in 0..120 {
+            let who = random(3);
+            let replica = match who {
+                2 => &mut other,
+                who => &mut tabs[who].replica,
+            };
+            match random(8) {
+                0..=2 => {
+                    let text = replica.text(EPISODE);
+                    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+                    let at = random(lines.len());
+                    let free = !lines[at].starts_with('残');
+                    match random(3) {
+                        0 => {
+                            kept.push(format!("残{who}-{step}"));
+                            lines.insert(at, kept[kept.len() - 1].clone());
+                        }
+                        1 if free && lines.len() > 1 => drop(lines.remove(at)),
+                        _ if free => lines[at] = format!("{who}-{step}"),
+                        _ => {}
+                    }
+                    type_text(replica, &lines.join("\n"));
+                }
+                3 => drop(server.give_one(replica)),
+                4 if who < 2 => {
+                    // 送るまとまりを残し終えてから送る。返事が届く前に、画面が閉じることもある。
+                    replica.outgoing();
+                    disk.save(&mut tabs[who]);
+                    if tabs[who].replica.sent().is_some() {
+                        server.push(&mut tabs[who].replica);
+                    }
+                }
+                4 => server.take(replica),
+                5 | 6 if who < 2 => {
+                    let [a, b] = &mut tabs;
+                    match who {
+                        0 => disk.tell(a, b),
+                        _ => disk.tell(b, a),
+                    }
+                }
+                _ if who < 2 && random(3) == 0 => {
+                    disk.save(&mut tabs[who]);
+                    tabs[who] = disk.open();
+                }
+                _ => {}
+            }
+        }
+        let [a, b] = &mut tabs;
+        disk.tell(a, b);
+        disk.tell(b, a);
+        for _ in 0..4 {
+            server.give(&mut a.replica);
+            a.replica.outgoing();
+            disk.tell(a, b);
+            server.take(&mut a.replica);
+            server.take(&mut other);
+        }
+        server.give(&mut a.replica);
+        disk.tell(a, b);
+        assert!(!a.replica.is_pending(), "種 {seed}");
+        assert_eq!(a.replica.state(), b.replica.state(), "種 {seed}");
+        assert_eq!(a.replica.state(), other.state(), "種 {seed}");
+        let text = other.text(EPISODE);
+        for line in kept {
+            assert!(text.contains(&line), "種 {seed}：{line} が無い");
+        }
     }
 }

@@ -76,6 +76,9 @@ impl Manifest {
 /// 1つの文書の、クラウドとのつながり。
 struct Link {
     key: DocKey,
+    /// 続きを頼んだときの番号と、返事の届いていない頼みの数。
+    asked: u64,
+    asking: usize,
     /// 続きを受け取り終えて、送れる。
     live: bool,
     others: bool,
@@ -96,8 +99,11 @@ pub struct Docs(HashMap<Doc, Link>);
 impl Docs {
     /// 文書を開く。つなぎ直したときと、続きがそろわなかったときにも呼ぶ。
     pub fn open(&mut self, doc: Doc, master: &Master, replica: &Replica) -> ToServer {
+        let seq = replica.seq();
         let link = Link {
             key: master.doc(doc),
+            asked: seq,
+            asking: self.0.get(&doc).map_or(0, |link| link.asking) + 1,
             live: false,
             others: false,
             pushing: None,
@@ -108,7 +114,6 @@ impl Docs {
             trouble: None,
         };
         self.0.insert(doc, link);
-        let seq = replica.seq();
         ToServer::Open { doc, seq }
     }
 
@@ -134,6 +139,12 @@ impl Docs {
         link.is_some_and(|link| link.pushing.is_some())
     }
 
+    /// いま送れる。
+    pub fn can_push(&self, doc: Doc) -> bool {
+        let link = self.0.get(&doc);
+        link.is_some_and(|link| link.live && link.pushing.is_none() && !link.full)
+    }
+
     /// 同じ文書を、ほかの端末も開いている。
     pub fn has_others(&self, doc: Doc) -> bool {
         self.0.get(&doc).is_some_and(|link| link.others)
@@ -154,10 +165,10 @@ impl Docs {
 
     /// 書いた変更をまとめて送る。前に送ったものの返事を待っている間は、送らずにためる。
     pub fn push(&mut self, doc: Doc, me: u64, replica: &mut Replica) -> Option<ToServer> {
-        let link = self.0.get_mut(&doc)?;
-        if !link.live || link.pushing.is_some() || link.full {
+        if !self.can_push(doc) {
             return None;
         }
+        let link = self.0.get_mut(&doc)?;
         let (count, batch) = replica.outgoing()?;
         let bytes = link.key.seal_batch(me, count, &batch.to_bytes());
         link.pushing = Some(bytes.len() as u64);
@@ -202,13 +213,24 @@ impl Docs {
             return None;
         }
         let result = match message {
-            ToClient::Opened { opened, .. } => link.opened(opened, replica),
+            ToClient::Opened { opened, .. } => {
+                link.asking = link.asking.saturating_sub(1);
+                if link.asking > 0 {
+                    // 前の頼みへの返事。いまの番号からの続きではない。
+                    return None;
+                }
+                link.opened(opened, replica)
+            }
             // 続きを受け取る前に届いたものは、続きの中にも入っている。
             ToClient::Batch { .. } if !link.live => return None,
             ToClient::Batch { sealed, .. } => link.batch(&sealed, replica),
             ToClient::Kept { seq, .. } => {
                 link.log_size += link.pushing.take().unwrap_or(0);
-                replica.acknowledge(seq).map_err(|_| Problem::Gap)
+                match seq <= replica.seq() {
+                    // 同じ端末のほかの画面が、先に受け取っていた。
+                    true => Ok(()),
+                    false => replica.acknowledge(seq).map_err(|_| Problem::Gap),
+                }
             }
             ToClient::Stale { .. } => Err(Problem::Gap),
             ToClient::Full { .. } => {
@@ -258,13 +280,13 @@ impl From<Trouble> for Problem {
 impl Link {
     fn opened(&mut self, opened: Opened, replica: &mut Replica) -> Result<(), Problem> {
         // クラウドが前の状態に戻っていたら、端末にあるものをすべて送り直す。
-        if opened.head < replica.seq() {
+        if opened.head < self.asked {
             replica.restart();
             return Err(Problem::Gap);
         }
         self.manifest = Manifest::open(&self.key, opened.base, &opened.manifest)?;
         if opened.base > replica.seq() {
-            if !self.manifest.matches(replica.seq(), &opened.parts) {
+            if !self.manifest.matches(self.asked, &opened.parts) {
                 return Err(Trouble::Sealed.into());
             }
             let parts = self.parts(opened.parts, replica)?;
@@ -302,8 +324,12 @@ impl Link {
         } = sealed;
         let opened = self.key.open_batch(*device, *count, bytes);
         let batch = Batch::from_bytes(&opened.ok_or(Trouble::Sealed)?).ok_or(Trouble::Newer)?;
-        let received = replica.receive(&batch, *device, *count, *seq);
         self.log_size += bytes.len() as u64;
+        if *seq <= replica.seq() {
+            // 同じ端末のほかの画面が、先に受け取っていた。
+            return Ok(());
+        }
+        let received = replica.receive(&batch, *device, *count, *seq);
         received.map_err(|_| Problem::Gap)
     }
 
