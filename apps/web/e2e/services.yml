@@ -15,7 +15,7 @@ services:
       interval: 1s
       retries: 60
   mail:
-    image: public.ecr.aws/supabase/mailpit:v1.31.3
+    image: axllent/mailpit:v1.31.3
     ports: ["127.0.0.1:55441:8025"]
   # 番号を入れたメールの文面。もとの文面には、リンクしか無い。
   text:
@@ -26,7 +26,7 @@ services:
       - source: code
         target: /www/code.html
   auth:
-    image: public.ecr.aws/supabase/gotrue:v2.198.0
+    image: supabase/gotrue:v2.198.0
     depends_on:
       database: { condition: service_healthy }
       mail: { condition: service_started }

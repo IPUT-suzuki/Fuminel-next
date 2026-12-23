@@ -60,7 +60,7 @@ jobs:
       # 同期の試験に使うデータベース。Docker の要る試験は、Linux だけで行う。
       - if: runner.os == 'Linux'
         run: |
-          ./apps/web/e2e/services.sh
+          ./apps/web/e2e/services.sh database
           echo 'FUMINEL_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55439/postgres' >>"$GITHUB_ENV"
       - run: cargo test --workspace --locked
       - if: runner.os == 'Linux'
