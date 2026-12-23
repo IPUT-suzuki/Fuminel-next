@@ -1,6 +1,6 @@
 //! 作品の章と話。文書の中身から、画面に出す形を作る。
 
-use std::collections::HashMap;
+use std::{cell::OnceCell, collections::HashMap};
 
 use fuminel_core::{Field, Id, Parent, Replica, State};
 use gpui::SharedString;
@@ -58,6 +58,15 @@ pub(crate) struct Episode {
     pub text: SharedString,
     /// 本文が変わったかを見分ける番号。
     revision: u64,
+    /// 字数。使うときに数え、本文が変わるまで使い回す。
+    count: OnceCell<usize>,
+}
+
+impl Episode {
+    fn count(&self) -> usize {
+        let count = || self.text.chars().filter(|c| !c.is_whitespace()).count();
+        *self.count.get_or_init(count)
+    }
 }
 
 /// 名前を付けていなければ、並び順の番号で呼ぶ。
@@ -96,12 +105,13 @@ impl Contents {
     pub fn update(&mut self, replica: &Replica) -> bool {
         let state = replica.state();
         let before = std::mem::take(&mut self.chapters);
-        let mut texts: HashMap<Id, (SharedString, u64)> = HashMap::new();
+        let mut texts: HashMap<Id, (SharedString, u64, OnceCell<usize>)> = HashMap::new();
         let mut entries = Vec::new();
         for chapter in before {
             entries.push(chapter.entry);
             for episode in chapter.episodes {
-                texts.insert(episode.entry.id, (episode.text, episode.revision));
+                let kept = (episode.text, episode.revision, episode.count);
+                texts.insert(episode.entry.id, kept);
                 entries.push(episode.entry);
             }
         }
@@ -109,12 +119,14 @@ impl Contents {
         let of = |parent| children.get(&parent).into_iter().flatten().copied();
         let mut episode = |id| {
             let revision = replica.text_revision(id);
-            let kept = texts.remove(&id).filter(|(_, at)| *at == revision);
-            let (text, revision) = kept.unwrap_or_else(|| (replica.text(id).into(), revision));
+            let kept = texts.remove(&id).filter(|(_, at, _)| *at == revision);
+            let new = || (replica.text(id).into(), revision, OnceCell::new());
+            let (text, revision, count) = kept.unwrap_or_else(new);
             Episode {
                 entry: Entry::new(id, state),
                 text,
                 revision,
+                count,
             }
         };
         self.chapters = of(Parent::Root)
@@ -146,6 +158,12 @@ impl Contents {
             let name = episode_name(index, episode);
             (episode.entry.id, name, &episode.text)
         })
+    }
+
+    /// ゴミ箱に入れていない話の字数の合計。空白は数えない。
+    pub fn count(&self) -> usize {
+        let episodes = self.listed().flat_map(Chapter::listed);
+        episodes.map(Episode::count).sum()
     }
 
     pub fn entry(&self, id: Id) -> Option<&Entry> {

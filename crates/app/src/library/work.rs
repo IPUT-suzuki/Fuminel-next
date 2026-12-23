@@ -23,7 +23,7 @@ pub(super) struct Work {
     pub opened: u64,
     pub edited: u64,
     pub summary: Summary,
-    /// 開いたことのある作品だけ持つ。
+    /// 開いている作品と、閉じてからまだ手放していない作品だけ持つ。
     pub outline: Option<Entity<Outline>>,
     pub _events: Vec<Subscription>,
 }
@@ -40,11 +40,6 @@ pub(super) struct Summary {
 
 impl Summary {
     pub fn new(contents: &Contents, here: Option<Id>) -> Self {
-        let count = contents
-            .episodes()
-            .flat_map(|(_, _, text)| text.chars())
-            .filter(|c| !c.is_whitespace())
-            .count();
         let opening = contents
             .episodes()
             .find(|(_, _, text)| !text.trim().is_empty())
@@ -57,7 +52,7 @@ impl Summary {
             .map(|(_, name, text)| (name, last_sentence(text).to_owned().into()))
             .unwrap_or_default();
         Self {
-            count,
+            count: contents.count(),
             opening: opening.into(),
             last,
         }

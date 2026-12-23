@@ -4,7 +4,7 @@
 
 mod work;
 
-use std::cmp::Reverse;
+use std::{cell::RefCell, cmp::Reverse};
 
 use egpui::{
     ActiveTheme, AddTile, Button, ButtonSize, ButtonVariant, Icon, IconButton, IconName,
@@ -350,16 +350,16 @@ impl Library {
     }
 
     fn summarize_beside(id: WorkId, document: &Entity<Document>, cx: &mut App) {
+        // 残すたびに、変わった話だけを数え直す。
+        let contents = RefCell::new(Contents::default());
         document.update(cx, |document, _| {
             document.set_beside(move |document| {
-                let summary = Self::summary(document);
+                let mut contents = contents.borrow_mut();
+                contents.update(document.replica());
+                let summary = Summary::new(&contents, document.here());
                 (format!("{SUMMARY}{id:016x}"), summary.write())
             });
         });
-    }
-
-    fn summary(document: &Document) -> Summary {
-        Summary::new(&Contents::new(document.replica()), document.here())
     }
 
     /// 開いていない作品を、クラウドに追いつかせる。
@@ -407,7 +407,8 @@ impl Library {
             self._fetching = Some(saved);
             return;
         }
-        let summary = Self::summary(document.read(cx));
+        let document = document.read(cx);
+        let summary = Summary::new(&Contents::new(document.replica()), document.here());
         if let Some(work) = self.work_mut(id) {
             work.summary = summary;
         }
