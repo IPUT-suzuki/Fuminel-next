@@ -31,6 +31,9 @@ extern "C" {
     fn read(this: &Disk, prefix: &str) -> Promise;
 
     #[wasm_bindgen(method)]
+    fn names(this: &Disk) -> Promise;
+
+    #[wasm_bindgen(method)]
     fn write(this: &Disk, parts: js_sys::Array, name: &str, before: JsValue) -> Promise;
 
     #[wasm_bindgen(method)]
@@ -253,6 +256,14 @@ fn storage_key(key: &str) -> String {
 impl Host for Browser {
     fn read(&self, prefix: &str) -> ReadRequest {
         parts(self.disk.read(prefix))
+    }
+
+    fn names(&self) -> Request<Vec<String>> {
+        let reading = JsFuture::from(self.disk.names());
+        Box::pin(async move {
+            let names = js_sys::Array::from(&reading.await.map_err(message)?);
+            Ok(names.iter().filter_map(|name| name.as_string()).collect())
+        })
     }
 
     fn write(&self, parts: Vec<Written>, after: Written) -> Request<bool> {

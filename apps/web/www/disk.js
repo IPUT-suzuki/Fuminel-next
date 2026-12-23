@@ -106,6 +106,11 @@ export class Disk {
     return names.map((name, at) => [name, values[at]])
   }
 
+  /** 残してあるものの、すべての名前。 */
+  async names() {
+    return done((await this.#base.begin('readonly')).objectStore(STORE).getAllKeys())
+  }
+
   /**
    * `[名前, 中身]` をまとめて残す。中身が `undefined` なら消す。途中で失敗したら、1つも残らない。
    *

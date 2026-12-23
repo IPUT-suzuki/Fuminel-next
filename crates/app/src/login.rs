@@ -17,6 +17,8 @@ use crate::host;
 /// サーバーの設定を覚えておく名前。つながっていなくても開けるようにする。
 const CONFIG: &str = "config";
 const SESSION: &str = "session";
+/// 承認された端末の鍵を残す名前の頭。
+const IDENTITY: &str = "identity-";
 /// 加わる手続きの途中の、端末の鍵。途中でやり直しても、同じ端末として扱われるようにする。
 const SIGNER: &str = "signer";
 /// Google のログインの間だけ残す値。
@@ -35,7 +37,7 @@ pub(crate) fn account_name(account: &Account) -> String {
 }
 
 fn identity_name(account: &Account) -> String {
-    format!("identity-{}", account_name(account))
+    format!("{IDENTITY}{}", account_name(account))
 }
 
 /// 起動するときに読む、ログインの様子。
@@ -57,6 +59,18 @@ impl Kept {
             verifier: take(VERIFIER).and_then(|bytes| String::from_utf8(bytes).ok()),
             identities: kept,
         })
+    }
+
+    /// この端末に鍵のあるアカウントの名前。
+    pub fn accounts(&self) -> impl Iterator<Item = &str> {
+        let names = self.identities.iter();
+        names.filter_map(|(name, _)| name.strip_prefix(IDENTITY))
+    }
+
+    /// 印を残してあるアカウントが、この端末で開ける。
+    pub fn can_open(&self) -> bool {
+        let session = self.session.as_ref();
+        session.is_some_and(|session| self.identity(&session.account).is_some())
     }
 
     /// このアカウントで承認されている、この端末の鍵。
@@ -105,10 +119,19 @@ async fn send(request: Request, cx: &AsyncApp) -> Result<(u16, String), LoginErr
 }
 
 /// ログインを頼み、もらった印を残す。
+///
+/// 別のアカウントを開ける印が残っていれば、替えない。加わり終えるまでは、前のアカウントで開けるようにする。
 pub(crate) async fn enter(request: Request, cx: &AsyncApp) -> Result<Session, LoginError> {
     let (status, body) = send(request, cx).await?;
     let session = login::read(status, &body, now())?;
-    keep_session(Some(&session), cx).await;
+    let kept = Kept::read(cx).await;
+    let other = |kept: &Kept| {
+        let before = kept.session.as_ref();
+        before.is_some_and(|before| before.account != session.account) && kept.can_open()
+    };
+    if kept.is_ok_and(|kept| !other(&kept)) {
+        keep_session(Some(&session), cx).await;
+    }
     Ok(session)
 }
 
@@ -169,6 +192,18 @@ pub(crate) async fn keep_session(session: Option<&Session>, cx: &AsyncApp) {
     let _ = keep(SESSION, session.map(Session::to_bytes), cx).await;
 }
 
+/// 加わらずにやめたログインの印を、端末から消す。この端末で開けるアカウントの印は残す。
+pub(crate) async fn drop_session(session: &Session, cx: &AsyncApp) {
+    let Ok(kept) = Kept::read(cx).await else {
+        return;
+    };
+    let same = kept.session.as_ref();
+    let same = same.is_some_and(|kept| kept.account == session.account);
+    if same && !kept.can_open() {
+        keep_session(None, cx).await;
+    }
+}
+
 pub(crate) async fn keep_verifier(verifier: Option<&str>, cx: &AsyncApp) -> Result<(), String> {
     keep(VERIFIER, verifier.map(|text| text.as_bytes().to_vec()), cx).await
 }
@@ -200,6 +235,14 @@ pub(crate) fn forget(account: &Account, cx: &App) -> Vec<host::WriteRequest> {
         .iter()
         .map(|name| host.keep(name, None))
         .collect()
+}
+
+/// ほかのアカウントの鍵を消す。
+pub(crate) async fn forget_others(accounts: &[String], cx: &AsyncApp) -> Result<(), String> {
+    for account in accounts {
+        keep(&format!("{IDENTITY}{account}"), None, cx).await?;
+    }
+    Ok(())
 }
 
 // --- つなぐ ---

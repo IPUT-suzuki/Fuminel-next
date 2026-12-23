@@ -24,6 +24,7 @@ mod outline;
 mod plugins;
 mod qr;
 mod recovery;
+mod remains;
 mod rename;
 mod root;
 mod scroll;

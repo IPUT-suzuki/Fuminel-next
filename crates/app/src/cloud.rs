@@ -57,7 +57,7 @@ pub(crate) const SYNCED: &str = "synced/";
 
 /// 文書ごとの、この端末にある番号と、まだ送っていない変更があるか。
 #[derive(Default)]
-struct Synced(HashMap<Doc, (u64, bool)>);
+pub(crate) struct Synced(HashMap<Doc, (u64, bool)>);
 
 impl Global for Synced {}
 
@@ -114,7 +114,8 @@ async fn read_synced(cx: &AsyncApp) -> Result<Synced, String> {
     Ok(Synced(parts.collect()))
 }
 
-fn read_note(name: &str, bytes: &[u8]) -> Option<(Doc, (u64, bool))> {
+/// 文書の番号と、記録の中身。
+pub(crate) fn read_note(name: &str, bytes: &[u8]) -> Option<(Doc, (u64, bool))> {
     let (seq, pending) = bytes.split_first_chunk()?;
     let at = (u64::from_be_bytes(*seq), pending == [1]);
     Some((doc_of(name.strip_prefix(SYNCED)?)?, at))
@@ -145,7 +146,8 @@ pub(crate) enum CloudEvent {
 /// 開けなくなった理由。
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Leaving {
-    SignedOut,
+    /// `true` なら、この端末の作品も消す。
+    SignedOut(bool),
     /// ほかの端末から外された。
     Removed,
     /// この端末から、アカウントを削除した。
@@ -232,6 +234,8 @@ pub(crate) struct Cloud {
     /// これから追いつかせる作品と、いま追いつかせているもの。
     behind: VecDeque<Id>,
     fetching: Option<Id>,
+    /// 追いつかせようとして、うまくいかなかった作品。
+    stuck: HashSet<Doc>,
     /// 完全に消したことを本棚に残せたら、クラウドからも消す作品。
     erasing: BTreeSet<Doc>,
     /// ほかの画面が送らずに閉じた変更が無いかを、しばらくして確かめる。
@@ -296,6 +300,7 @@ impl Cloud {
                     heads: HashMap::new(),
                     behind: VecDeque::new(),
                     fetching: None,
+                    stuck: HashSet::new(),
                     erasing: BTreeSet::new(),
                     looking: None,
                     usage: None,
@@ -374,6 +379,32 @@ impl Cloud {
         self.sending.values().sum()
     }
 
+    /// 端末の作品をすべてクラウドに送り終えたと、確かめられないわけ。確かめられれば `None`。
+    pub fn unsent(&self, cx: &App) -> Option<&'static str> {
+        if self.sender.is_none() {
+            return Some("つながっていないので、すべての作品を送り終えたかを確かめられません。");
+        }
+        if self.is_full() {
+            return Some("クラウドの容量がいっぱいで、送っていない文があります。");
+        }
+        if self.trouble().is_some() || !self.stuck.is_empty() {
+            return Some("同期できない作品があります。");
+        }
+        let library = self.watched.get(&LIBRARY);
+        // つないでから、開いていない作品もすべて追いつかせ終えた。
+        let caught_up = library.is_some_and(|library| library.settled)
+            && self.behind.is_empty()
+            && self.fetching.is_none();
+        let kept = cx.global::<Synced>().0.values();
+        let sent = self.watched.keys().all(|doc| {
+            self.document(*doc)
+                .is_none_or(|document| self.docs.is_settled(*doc, document.read(cx).replica()))
+        });
+        let drafted = !document::drafted(cx).is_empty() || !host::jotted("library/", cx).is_empty();
+        let done = caught_up && sent && !drafted && kept.into_iter().all(|(_, pending)| !pending);
+        (!done).then_some("まだクラウドに送っていない文があります。送り終えると、選べます。")
+    }
+
     /// 端末の名前。もう無い端末なら `None`。
     pub fn device_name(&self, id: u64) -> Option<&str> {
         let device = self.devices.iter().find(|device| device.id == id);
@@ -414,6 +445,7 @@ impl Cloud {
         self.docs.disconnect();
         self.fetching = None;
         self.behind.clear();
+        self.stuck.clear();
         self.sending.clear();
         for watched in self.watched.values_mut() {
             watched.push = None;
@@ -615,7 +647,7 @@ impl Cloud {
                 // 削除を頼んだのと行き違いに外されたときは、作品を消さない。
                 let leaving = self
                     .leaving
-                    .filter(|leaving| *leaving == Leaving::SignedOut);
+                    .filter(|leaving| matches!(leaving, Leaving::SignedOut(_)));
                 cx.emit(CloudEvent::Left(leaving.unwrap_or(Leaving::Removed)));
             }
             ToClient::Refused(Refusal::Deleted) => {
@@ -863,6 +895,18 @@ impl Cloud {
             let state = library.read(cx).state();
             self.behind.retain(|doc| !state.erased(*doc));
         }
+        if let Some(doc) = self.fetching.take() {
+            let settled = self.watched.get(&doc).is_some_and(|each| each.settled);
+            let trouble = self.docs.trouble(doc).is_some() || self.docs.is_full(doc);
+            match settled && !trouble {
+                true => self.stuck.remove(&doc),
+                false => self.stuck.insert(doc),
+            };
+        }
+        if let Some(library) = self.document(LIBRARY) {
+            let state = library.read(cx).state();
+            self.stuck.retain(|doc| !state.erased(*doc));
+        }
         self.fetching = self.behind.pop_front().filter(|_| self.sender.is_some());
         if let Some(doc) = self.fetching {
             cx.emit(CloudEvent::Behind(doc));
@@ -1102,8 +1146,10 @@ impl Cloud {
     /// ログアウトする。クラウドの一覧から外れたという返事を待って、この端末から鍵を消す。
     ///
     /// 待たずに消すと、一覧に残ったときに、この端末では入り直せなくなる。
-    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
-        self.leaving = Some(Leaving::SignedOut);
+    ///
+    /// `erase` なら、この端末の作品も消す。
+    pub fn sign_out(&mut self, erase: bool, cx: &mut Context<Self>) {
+        self.leaving = Some(Leaving::SignedOut(erase));
         let pushing = self.push_all(cx);
         cx.spawn(async move |cloud, cx| {
             pushing.await;
@@ -1114,7 +1160,7 @@ impl Cloud {
 
     /// クラウドに登録の無い端末から、鍵を消す。
     pub fn give_up(&mut self, cx: &mut Context<Self>) {
-        cx.emit(CloudEvent::Left(Leaving::SignedOut));
+        cx.emit(CloudEvent::Left(Leaving::SignedOut(false)));
     }
 
     /// ログインの印を取り消すのに要るもの。

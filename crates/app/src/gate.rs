@@ -12,7 +12,7 @@ use egpui::{
     IconName, Loader, OTPCard, OTPCardStatus, TextInput, TextInputEvent, form::Input,
 };
 use fuminel_crypto::{
-    Master, Signer,
+    Account, Master, Signer,
     pairing::{Claim, DIGITS, Newcomer, Route},
 };
 use fuminel_protocol::{PAIRING_SECONDS, Refusal, ToClient, ToServer};
@@ -33,6 +33,7 @@ use crate::{
     login::{self, Kept, Sender, Wire},
     qr::qr,
     recovery::{NewWords, OldWords, Typed, Written, actions, message, note},
+    remains::Remains,
 };
 
 /// 承認を待つ長さ。サーバーも、これだけたつと切る。
@@ -43,19 +44,18 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const RESEND: Duration = Duration::from_secs(60);
 /// 開いたときのアドレスで、QR から来たことを示す印。
 const PAIR: &str = "#pair=";
+/// 残っている写しに、送っていない文があるときに伝えること。
+const UNSENT: &str = "まだクラウドに送っていない文もあります。";
+const LOST: &str = "まだクラウドに送っていない文があります。消すと、その文は元に戻せません。";
 
 /// ログインと手続きが終わった。
 ///
 /// `None` なら、ログインしないで端末の作品を開く。
-pub(crate) struct Entered(RefCell<Option<(Session, Identity)>>);
+pub(crate) struct Entered(RefCell<Option<(Session, Identity, Option<Remains>)>>);
 
 impl Entered {
-    fn with(session: Session, identity: Identity) -> Self {
-        Self(RefCell::new(Some((session, identity))))
-    }
-
-    /// 1度だけ受け取れる。鍵は写しを作らない。
-    pub fn take(&self) -> Option<(Session, Identity)> {
+    /// 1度だけ受け取れる。鍵は写しを作らない。3つ目は、前のアカウントのもので、消すと決めたもの。
+    pub fn take(&self) -> Option<(Session, Identity, Option<Remains>)> {
         self.0.take()
     }
 }
@@ -79,6 +79,10 @@ enum Step {
     /// 番号を出して、承認を待っている。`true` なら、もう承認された。
     Number(SharedString, bool),
     Words(Entity<OldWords>, #[expect(dead_code)] Subscription),
+    /// 加わり終えた。別のアカウントのものが残っているので、消すかを聞く。
+    Switch(Box<(Session, Identity)>, Remains),
+    /// 開けなくなった作品の写しを、消すかを聞く。
+    Erase,
 }
 
 pub(crate) struct Gate {
@@ -87,7 +91,11 @@ pub(crate) struct Gate {
     step: Step,
     error: Option<SharedString>,
     /// この画面に戻ったわけ。
-    reason: Option<&'static str>,
+    reason: Option<SharedString>,
+    /// 鍵が無く、もうこの端末では開けない作品の写し。
+    remains: Option<Remains>,
+    /// この端末で、いま開けるアカウント。
+    current: Option<Account>,
     email: Entity<TextInput>,
     code: Entity<OTPCard>,
     /// 次に描くときに、番号の欄へ焦点を移す。
@@ -216,6 +224,12 @@ impl Gate {
             step: Step::Email,
             error: None,
             reason: None,
+            remains: None,
+            current: kept
+                .session
+                .as_ref()
+                .filter(|_| kept.can_open())
+                .map(|session| session.account),
             email,
             code,
             focus_code: false,
@@ -226,6 +240,7 @@ impl Gate {
             scroll: ScrollHandle::new(),
             _email: events,
         };
+        gate.find_remains(cx);
         match (arrival, &kept.verifier) {
             (Arrival::Google(Ok(code)), Some(verifier)) => {
                 let request = gate.config.enter_google(code, verifier);
@@ -247,9 +262,41 @@ impl Gate {
     }
 
     /// 端末から外されたなどで、この画面に戻ったときに出す文。
-    pub fn say(&mut self, text: &'static str, cx: &mut Context<Self>) {
-        self.reason = Some(text);
+    pub fn say(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.reason = Some(text.into());
         cx.notify();
+    }
+
+    /// もう開けない作品の写しが残っているかを調べる。
+    fn find_remains(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |gate, cx| {
+            let found = Remains::find(|_, has_key| !has_key, cx).await;
+            let _ = gate.update(cx, |gate, cx| {
+                gate.remains = found.ok().flatten();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// もう開けない作品の写しを消す。
+    fn erase_remains(&mut self, cx: &mut Context<Self>) {
+        let Some(remains) = self.remains.take() else {
+            return;
+        };
+        let work = async move |gate: WeakEntity<Self>, cx: &mut AsyncApp| {
+            remains.erase(cx).await?;
+            let _ = gate.update(cx, |gate, cx| {
+                gate.step = Step::Email;
+                gate.say("この端末から、作品の写しを消しました", cx);
+            });
+            Ok(())
+        };
+        let back = |gate: &mut Self, cx: &mut Context<Self>| {
+            gate.step = Step::Email;
+            gate.find_remains(cx);
+        };
+        self.run("消しています", back, work, cx);
     }
 
     /// 頼みを始める。うまくいかなければ、`back` に戻して理由を出す。
@@ -292,7 +339,7 @@ impl Gate {
         if let Some(session) = self.session.take() {
             let config = self.config.clone();
             cx.spawn(async move |_, cx| {
-                login::keep_session(None, cx).await;
+                login::drop_session(&session, cx).await;
                 let _ = login::ask(config.sign_out(&session), cx).await;
             })
             .detach();
@@ -445,9 +492,7 @@ impl Gate {
             let session = Self::session(&gate, cx).await?;
             let kept = Kept::read(cx).await?;
             if let Some(identity) = kept.identity(&session.account) {
-                let _ = gate.update(cx, |_, cx| {
-                    cx.emit(Entered::with(session, identity));
-                });
+                Self::enter(&gate, session, identity, cx).await;
                 return Ok(());
             }
             let (.., exists) = Self::dial(&gate, cx).await?;
@@ -526,8 +571,61 @@ impl Gate {
             master,
         };
         login::keep_identity(&identity, cx).await?;
-        let _ = gate.update(cx, |_, cx| cx.emit(Entered::with(session, identity)));
+        Self::enter(gate, session, identity, cx).await;
         Ok(())
+    }
+
+    /// 加わり終えた。ほかのアカウントから替わるなら、残っているものを消すかを先に聞く。
+    async fn enter(
+        gate: &WeakEntity<Self>,
+        session: Session,
+        identity: Identity,
+        cx: &mut AsyncApp,
+    ) {
+        let me = login::account_name(&session.account);
+        let current = gate.read_with(cx, |gate, _| gate.current);
+        let remains = match current.is_ok_and(|current| current == Some(session.account)) {
+            true => None,
+            false => Remains::find(|account, _| account != me, cx)
+                .await
+                .ok()
+                .flatten(),
+        };
+        let Some(remains) = remains else {
+            return Self::open(gate, session, identity, None, cx).await;
+        };
+        let _ = gate.update(cx, |gate, cx| {
+            gate.step = Step::Switch(Box::new((session, identity)), remains);
+            cx.notify();
+        });
+    }
+
+    /// ログインの印をこのアカウントのものに替えて、使い始める。
+    async fn open(
+        gate: &WeakEntity<Self>,
+        session: Session,
+        identity: Identity,
+        erase: Option<Remains>,
+        cx: &mut AsyncApp,
+    ) {
+        login::keep_session(Some(&session), cx).await;
+        let _ = gate.update(cx, |_, cx| {
+            cx.emit(Entered(RefCell::new(Some((session, identity, erase)))));
+        });
+    }
+
+    /// 前のアカウントのものを、消すか残すかを選んだ。
+    fn switch(&mut self, erase: bool, cx: &mut Context<Self>) {
+        let step = mem::replace(&mut self.step, Step::Busy("開いています"));
+        let Step::Switch(entered, remains) = step else {
+            self.step = step;
+            return;
+        };
+        self.asking = Some(cx.spawn(async move |gate, cx| {
+            let (session, identity) = *entered;
+            Self::open(&gate, session, identity, erase.then_some(remains), cx).await;
+        }));
+        cx.notify();
     }
 
     fn start_words(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -688,6 +786,8 @@ impl Gate {
             Step::Scan(_) => "QR を読んで承認",
             Step::Asking | Step::Number(..) => "番号で承認",
             Step::Words(..) => "復元コードで入る",
+            Step::Switch(..) => "前のアカウントのものが残っています",
+            Step::Erase => "この端末から作品の写しを消す",
         }
     }
 
@@ -721,6 +821,30 @@ impl Gate {
                         .on_click(cx.listener(|gate, _, window, cx| gate.send_code(window, cx))),
                 )
                 .child(note("初めての方は、そのままアカウントを作れます。", cx))
+                .children(self.remains.as_ref().map(|remains| {
+                    let text = match remains.unsent {
+                        true => format!("この端末に、作品の写しが残っています。{UNSENT}"),
+                        false => "この端末に、作品の写しが残っています。".into(),
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(note(text, cx).min_w_0())
+                        .child(
+                            div().flex_none().child(
+                                button("erase-remains", "消す", ButtonVariant::Outline).on_click(
+                                    cx.listener(|gate, _, _, cx| {
+                                        gate.reason = None;
+                                        gate.error = None;
+                                        gate.step = Step::Erase;
+                                        cx.notify();
+                                    }),
+                                ),
+                            ),
+                        )
+                }))
                 .into_any_element(),
             Step::Retry => column
                 .child(
@@ -814,6 +938,50 @@ impl Gate {
                 )
                 .child(actions().child(other))
                 .into_any_element(),
+            Step::Switch(_, remains) => column
+                .child(note(
+                    "前に使っていたアカウントの鍵や作品が、この端末に残っています。ほかの人も使う端末なら、\
+                     消してください。消すと、前のアカウントをもう一度使うには、ログインと承認か、復元コードが要ります。",
+                    cx,
+                ))
+                .children(remains.unsent.then(|| message("unsent", LOST)))
+                .child(
+                    wide(button("keep-others", "残して続ける", ButtonVariant::Primary))
+                        .on_click(cx.listener(|gate, _, _, cx| gate.switch(false, cx))),
+                )
+                .child(
+                    wide(button("erase-others", "消して続ける", ButtonVariant::Destructive))
+                        .on_click(cx.listener(|gate, _, _, cx| gate.switch(true, cx))),
+                )
+                .into_any_element(),
+            Step::Erase => column
+                .child(note(
+                    "前に使っていたアカウントの作品です。クラウドにある作品は消えません。\
+                     アカウントを削除していれば、ここにある写しが最後のものです。",
+                    cx,
+                ))
+                .children(
+                    self.remains
+                        .as_ref()
+                        .is_some_and(|remains| remains.unsent)
+                        .then(|| message("unsent", LOST)),
+                )
+                .child(
+                    actions()
+                        .child(
+                            button("keep-remains", "やめる", ButtonVariant::Outline).on_click(
+                                cx.listener(|gate, _, _, cx| {
+                                    gate.step = Step::Email;
+                                    cx.notify();
+                                }),
+                            ),
+                        )
+                        .child(
+                            button("erase-now", "この端末から消す", ButtonVariant::Destructive)
+                                .on_click(cx.listener(|gate, _, _, cx| gate.erase_remains(cx))),
+                        ),
+                )
+                .into_any_element(),
             Step::Words(words, _) => column
                 .child(note(
                     "アカウントを作ったときに控えた24語です。24語も、ログイン済みの端末も無ければ、\
@@ -862,7 +1030,7 @@ impl Gate {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title()),
             )
-            .children(self.reason.map(|reason| {
+            .children(self.reason.clone().map(|reason| {
                 Alert::new("gate-reason")
                     .tone(AlertTone::Info)
                     .child(AlertDescription::new().child(reason))

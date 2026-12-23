@@ -19,7 +19,7 @@ use gpui::{
 
 use crate::{
     assets::{KEYBOARD, PUZZLE},
-    cloud::{self, LogInAgain},
+    cloud::{self, LogInAgain, Synced},
     display::Display,
     frame::{is_compact, page_frame, side_panel},
     plugins::Plugins,
@@ -43,7 +43,7 @@ const ACCOUNT_ITEMS: [&str; 8] = [
     "同期 クラウドの容量",
     "ログイン中の端末 外す",
     "復元コード 24語 控えを確かめる 作り直す",
-    "ログアウト",
+    "ログアウト 作品を消す",
     "アカウントを削除",
 ];
 
@@ -118,7 +118,10 @@ pub(crate) struct Settings {
     fields: Fields,
     /// 「アカウント」で開いている窓。
     ask: Option<Ask>,
+    /// ログアウトするときに、この端末の作品も消す。
+    erase: bool,
     _cloud: Option<Subscription>,
+    _synced: Subscription,
     /// プラグインの一覧の絞り込み。`None` なら全部、`Some` ならオンかオフのもの。
     plugin_filter: Option<bool>,
     plugin_search: Entity<TextInput>,
@@ -166,7 +169,14 @@ impl Settings {
             recording: None,
             fields: Fields::new(window, cx),
             ask: None,
+            erase: false,
             _cloud: cloud::get(cx).map(|cloud| cx.observe(&cloud, |_, _, cx| cx.notify())),
+            // 送り終えたことを端末に残したら、作品も消すことを選べるようにする。
+            _synced: cx.observe_global::<Synced>(|settings, cx| {
+                if let Some(Ask::SignOut | Ask::SignOutWords(..)) = settings.ask {
+                    cx.notify();
+                }
+            }),
             plugin_filter: None,
             plugin_search,
             search,

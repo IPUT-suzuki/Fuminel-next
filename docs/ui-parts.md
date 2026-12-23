@@ -29,6 +29,7 @@
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
 | ログインの欄とボタン、待っている間の印 | `gate.rs` `body` | 対応済み | `form::Input`・`Button`・`Loader` |
+| 端末に残っている作品の写しを消すボタンと、消すかを聞く画面 | `gate.rs` `body` | 対応済み | `Button`・`Alert` |
 | メールの番号のカード | `gate.rs` `body` | 対応済み | `OTPCard` |
 | うまくいかなかった理由と、この画面に戻ったわけ | `recovery.rs` `message`、`gate.rs` `card` | 対応済み | `Alert`。`form::FormMessage` は長い文を折り返せない |
 | ログインを切り替えられなかったわけと、開き直すボタン | `root.rs` `render` | 対応済み | `Alert`・`Button` |
@@ -47,7 +48,7 @@
 | プラグインの一覧とスイッチ | `plugins.rs` `plugins_page`・`plugin_card` | 対応済み | `PluginCard`・`StretchSwitch`・`Badge` |
 | プラグインの絞り込みと検索欄、当たりが無いときの文 | `plugins.rs` `plugins_page` | 対応済み | `chart::SegmentedControl`・`SearchField`・`PanelNote` |
 | アカウントの項目とボタン | `account.rs` `account_page` | 対応済み | `SettingGroup`・`SettingRow`・`Button` |
-| 端末を外す・復元コード・ログアウト・削除の窓 | `account.rs` `account_dialog` | 対応済み | `Dialog`・`Button` |
+| 端末を外す・復元コード・ログアウト・削除の窓 | `account.rs` `account_dialog` | 対応済み | `Dialog`・`Button`・`form::Checkbox` |
 | 明るさ・書体・はじめの向きの項目 | `display.rs` `page`・`choice` | 対応済み | `SettingGroup`・`SettingRow`・`chart::SegmentedControl`。書体は `form::Select` |
 | 文字の大きさ・行間・最大字数の項目と、「詳細」で開くスライダーと数字の欄 | `display.rs` `Fields` | 対応済み | `SettingRow`・`chart::SegmentedControl`・`Button`・`WaveSlider`・`NumberField` |
 | 本文の見え方の見本 | `display.rs` `page` | 対象外 | 本文と同じ字の大きさ・書体・行間で文を出すだけの枠 |

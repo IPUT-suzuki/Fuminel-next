@@ -325,6 +325,15 @@ const cloudTests = {
     await other.keyboard.press('Enter')
     await until('書いた文が、2台目に届く', () => kept(other, '吾輩は猫である。'))
     await shot('cloud-shelf', other)
+    // 24語で加わったことが、1台目に出る。自分の端末だと答える。
+    await shot('cloud-joined')
+    await page.mouse.click(832, 561)
+    await until('端末を覚える', () => page.evaluate(() => {
+      const known = Object.keys(localStorage).find((name) => name.startsWith('fuminel.devices-'))
+      return localStorage.getItem(known).split(' ').length === 2
+    }))
+    await type(page, 700, 300, '')
+    await page.keyboard.press('End')
 
     await resume(other)
     await page.keyboard.insertText('名前はまだ無い。')
@@ -372,6 +381,69 @@ const cloudTests = {
     }
     await shot('cloud-tabs', second)
   },
+
+  async 'ログアウトするときに、送り終えた作品だけを端末から消せる'({ open, shot }) {
+    for (const sent of [true, false]) {
+      const page = await open()
+      await logIn(page, `${crypto.randomUUID()}@example.com`, 1)
+      await page.mouse.click(460, 464)
+      await page.waitForFunction(() => globalThis.copied)
+      const record = await page.evaluate(() => globalThis.copied)
+      await page.waitForTimeout(500)
+      await page.mouse.click(683, 562)
+      await page.waitForTimeout(500)
+      const words = record.trim().split('\n').at(-1).split(' ')
+      for (const at of [0, 1, 2]) {
+        await page.keyboard.insertText(words[at])
+        await page.waitForTimeout(100)
+        await page.keyboard.press(at === 2 ? 'Enter' : 'Tab')
+        await page.waitForTimeout(100)
+      }
+      await page.waitForTimeout(2000)
+      await begin(page)
+      await page.keyboard.insertText('吾輩は猫である。')
+      await until('書いた文が残る', () => kept(page, '吾輩は猫である。'))
+
+      await shortcut(page, ',')
+      await page.waitForTimeout(500)
+      await page.mouse.move(700, 400)
+      await page.mouse.wheel(0, 3000)
+      await page.waitForTimeout(500)
+      await page.mouse.click(998, 555)
+      // 窓を開くと、すぐに送り始める。送り終えるまでは選べない。
+      await page.waitForTimeout(5000)
+      await page.mouse.click(349, 253)
+      await type(page, 550, 360, record)
+      if (!sent) await page.evaluate(unsend)
+      await shot(`cloud-sign-out-${sent}`, page)
+      await page.mouse.click(716, 483)
+      await until('鍵が消える', () => page.evaluate(signedOut))
+      await page.waitForTimeout(3000)
+      await shot(`cloud-signed-out-${sent}`, page)
+      assert.equal(await kept(page, '吾輩は猫である。'), !sent)
+    }
+  },
+}
+
+/** 送っていない文があると、端末の記録に書く。画面には伝えない。 */
+async function unsend() {
+  const done = (request) => new Promise((resolve) => (request.onsuccess = () => resolve(request.result)))
+  const base = await done(indexedDB.open('fuminel'))
+  const store = base.transaction('parts', 'readwrite').objectStore('parts')
+  const name = (await done(store.getAllKeys())).find((name) => name.startsWith('synced/work-'))
+  const note = await done(store.get(name))
+  note[8] = 1
+  await done(store.put(note, name))
+  base.close()
+}
+
+/** 端末に、アカウントの鍵が無い。 */
+async function signedOut() {
+  const done = (request) => new Promise((resolve) => (request.onsuccess = () => resolve(request.result)))
+  const base = await done(indexedDB.open('fuminel-keys'))
+  const names = await done(base.transaction('keys').objectStore('keys').getAllKeys())
+  base.close()
+  return !names.some((name) => name.startsWith('identity-'))
 }
 
 const names = process.argv.slice(2)

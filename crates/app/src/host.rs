@@ -21,6 +21,8 @@ pub type Written = (String, Option<Vec<u8>>);
 pub trait Host {
     /// 作品などの中身のうち、名前が `prefix` で始まるものを、すべて読む。
     fn read(&self, prefix: &str) -> ReadRequest;
+    /// 残してある作品などの中身の、すべての名前。
+    fn names(&self) -> Request<Vec<String>>;
     /// 作品などの中身を残す。全部を残すか、1つも残さないかのどちらかにする。
     ///
     /// `after` の名前の所に、その中身が残っているときだけ残す。違えば、同じ端末のほかの画面が先に残しているので、
@@ -98,7 +100,9 @@ struct Shelf(String);
 impl Global for Shelf {}
 
 /// この端末で初めに使ったアカウントを残す名前。
-const OWNER: &str = "owner";
+pub(crate) const OWNER: &str = "owner";
+/// 2つ目からのアカウントの中身に付ける、名前の頭の初め。
+pub(crate) const OTHERS: &str = "at-";
 
 pub(crate) fn set(host: Rc<dyn Host>, cx: &mut App) {
     cx.set_global(Shared(host));
@@ -135,7 +139,7 @@ pub(crate) fn use_shelf(account: &str, cx: &mut App) {
     let first = owner.is_none_or(|owner| owner == account);
     let shelf = match first {
         true => String::new(),
-        false => format!("at-{account}/"),
+        false => format!("{OTHERS}{account}/"),
     };
     cx.set_global(Shelf(shelf));
 }
@@ -192,19 +196,4 @@ pub(crate) fn erase<S: AsRef<str>>(prefixes: &[S], cx: &App) -> WriteRequest {
     let drafts = prefixes.clone().flat_map(|prefix| jotted(prefix, cx));
     drafts.for_each(|(name, _)| jot(&name, None, cx));
     get(cx).erase(prefixes.map(|prefix| format!("{shelf}{prefix}")).collect())
-}
-
-/// いまのアカウントの中身を、端末からすべて消す。
-pub(crate) fn erase_all(prefixes: &[&str], cx: &App) -> WriteRequest {
-    let host = get(cx);
-    let shelf = cx.global::<Shelf>().0.clone();
-    let erasing = erase(prefixes, cx);
-    Box::pin(async move {
-        erasing.await?;
-        // ほかのアカウントが、消した所を自分のものとして使い始めないようにする。
-        if shelf.is_empty() {
-            host.save(OWNER, "-");
-        }
-        Ok(())
-    })
 }
