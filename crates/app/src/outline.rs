@@ -639,6 +639,7 @@ impl Outline {
         place: Place,
         name: SharedString,
         indent: bool,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().text_muted;
@@ -670,9 +671,9 @@ impl Outline {
         for mark in self.marks(&episode.entry, cx) {
             row = row.trailing(mark);
         }
-        // 指では重ねて出すことができないので、選んでいる話にはいつも出す。
+        // 指では重ねて出すことができないので、選んでいる話と狭い窓では、いつも出す。
         let button = self.menu_button(id, place, cx);
-        let row = if selected || self.menu.is_some_and(|menu| menu.id == id) {
+        let row = if compact || selected || self.menu.is_some_and(|menu| menu.id == id) {
             row.trailing(button)
         } else {
             row.trailing_on_hover(button)
@@ -683,7 +684,12 @@ impl Outline {
     /// 検索に当たる行だけを並べる。章の名前が当たれば、その章の話をすべて出す。
     ///
     /// `reveal` の行が出ていれば、その番号も返す。
-    fn rows(&self, query: &str, cx: &mut Context<Self>) -> (Vec<AnyElement>, Option<usize>) {
+    fn rows(
+        &self,
+        query: &str,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, Option<usize>) {
         let hit = |name: &str| fold(name).contains(query);
         let mut rows = Vec::new();
         let mut new = None;
@@ -713,7 +719,7 @@ impl Outline {
                     if self.reveal == Some(episode.entry.id) {
                         new = Some(rows.len());
                     }
-                    rows.push(self.episode_row(episode, Place::Contents, name, true, cx));
+                    rows.push(self.episode_row(episode, Place::Contents, name, true, compact, cx));
                 }
             }
         }
@@ -721,7 +727,7 @@ impl Outline {
     }
 
     /// 「ピン留め済み」に並べる行。元の場所にも、そのまま残す。
-    fn pinned_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn pinned_rows(&self, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let place = Place::Pinned;
         let mut rows = Vec::new();
         let mut number = 0;
@@ -735,7 +741,7 @@ impl Outline {
                 // 開いた章の中に出した話は、二重に出さない。
                 if open || episode.entry.pinned {
                     let name = episode_name(number, episode);
-                    rows.push(self.episode_row(episode, place, name, open, cx));
+                    rows.push(self.episode_row(episode, place, name, open, compact, cx));
                 }
                 number += 1;
             }
@@ -840,15 +846,16 @@ fn grab_by_touch(id: Id, outline: Entity<Outline>) -> impl IntoElement {
 
 impl Render for Outline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let compact = is_compact(window);
         let typed = self.search.read(cx).value().to_owned();
-        let (rows, new) = self.rows(&fold(&typed), cx);
+        let (rows, new) = self.rows(&fold(&typed), compact, cx);
         let empty = rows.is_empty().then(|| match typed.trim() {
             "" => "章がありません。上のボタンで追加できます。".to_owned(),
             typed => format!("「{typed}」に当たる章と話はありません。"),
         });
         // 検索している間は、当たった行だけを見せる。
         let pinned = if typed.trim().is_empty() {
-            self.pinned_rows(cx)
+            self.pinned_rows(compact, cx)
         } else {
             Vec::new()
         };
@@ -916,6 +923,6 @@ impl Render for Outline {
                     .children(empty.map(PanelNote::new)),
             )
             .child(stop_at_ends(&self.scroll))
-            .children(self.menu(is_compact(window), cx))
+            .children(self.menu(compact, cx))
     }
 }
