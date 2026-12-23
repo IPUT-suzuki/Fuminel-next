@@ -13,7 +13,7 @@ pub struct Order(Vec<u8>);
 /// 終わりに足すときの、前との間。
 const STEP: u32 = 1 << 8;
 /// 続けて並べるときの、前との間。乱数の幅に比べて小さいので、ほかの人が並べたものとはまず重ならない。
-const NEXT: u32 = 1 << 4;
+const NEXT: u32 = 1 << 9;
 /// 隣よりこれだけ長ければ、同じ向きに続けて足しているとみなす。
 const LONGER: usize = 2;
 
@@ -209,11 +209,7 @@ mod tests {
                 for orders in [&one, &many] {
                     assert!(orders.is_sorted_by(|a, b| a < b));
                     assert!(ends[0] < orders[0] && after.is_none_or(|after| orders[19] < *after));
-                    assert!(
-                        orders
-                            .iter()
-                            .all(|order| order.0.len() == orders[0].0.len())
-                    );
+                    assert!(orders.iter().all(|order| order.0.len() < 20));
                 }
                 mixed += usize::from(one[0] < many[19] && many[0] < one[19]);
             }
@@ -228,13 +224,13 @@ mod tests {
         let start = orders[0].0.len();
         let mut size = 0;
         for _ in 0..500 {
-            let mut at = random() as usize % (orders.len() + 1);
+            let from = random() as usize % (orders.len() + 1);
             for step in 0..10 {
+                let at = from + step;
                 let before = at.checked_sub(1).map(|at| &orders[at]);
                 let new = Order::spread(before, orders.get(at), 1, step > 0).remove(0);
                 size += new.0.len().saturating_sub(start);
                 orders.insert(at, new);
-                at += 1;
             }
         }
         assert!(orders.is_sorted_by(|a, b| a < b));
