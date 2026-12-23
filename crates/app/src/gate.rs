@@ -4,7 +4,7 @@
 //! 2. 初めてなら、復元コードを控えてアカウントを作る
 //! 3. もうアカウントがあれば、ログイン済みの端末で承認してもらう。できなければ、復元コードで入る
 
-use std::{cell::RefCell, mem, time::Duration};
+use std::{cell::RefCell, mem, rc::Rc, time::Duration};
 
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD};
 use egpui::{
@@ -95,7 +95,7 @@ pub(crate) struct Gate {
     /// 端末の作品は開けるので、あとでログインし直してもよい。
     can_skip: bool,
     /// 番号で承認された、包まれた主鍵。
-    approved: Option<(Newcomer, Signer, Vec<u8>)>,
+    approved: Option<Rc<(Newcomer, Signer, Vec<u8>)>>,
     /// いまの頼み。替えると、前のものは取りやめる。
     asking: Option<Task<()>>,
     waiting: Option<Task<()>>,
@@ -612,7 +612,7 @@ impl Gate {
                                 if let Step::Number(_, approved) = &mut gate.step {
                                     *approved = true;
                                 }
-                                gate.approved = Some((newcomer, signer, wrapped));
+                                gate.approved = Some(Rc::new((newcomer, signer, wrapped)));
                                 cx.notify();
                             });
                             return Ok(());
@@ -652,20 +652,22 @@ impl Gate {
 
     /// 相手の画面に「承認しました」と出たのを、利用者が見た。
     fn confirm_number(&mut self, cx: &mut Context<Self>) {
-        let Some((newcomer, signer, wrapped)) = self.approved.take() else {
+        let (Some(approved), Some(session)) = (self.approved.clone(), self.session.clone()) else {
             return;
         };
+        let Step::Number(code, _) = &self.step else {
+            return;
+        };
+        let code = code.clone();
+        // クラウドには、もう加わっている。ここでは通信をせず、鍵を残せなければ同じ画面でもう一度試せるようにする。
         let work = async move |gate: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let master = newcomer.open_confirmed(&wrapped).ok_or_else(broken)?;
-            let session = Self::session(&gate, cx).await?;
+            let (newcomer, signer, wrapped) = &*approved;
+            let master = newcomer.open_confirmed(wrapped).ok_or_else(broken)?;
+            let signer = Signer::from_seed(signer.seed());
             Self::finish(&gate, session, signer, master, cx).await
         };
-        self.run(
-            "鍵を受け取っています",
-            |gate, _| gate.step = Step::Join,
-            work,
-            cx,
-        );
+        let back = |gate: &mut Self, _: &mut Context<Self>| gate.step = Step::Number(code, true);
+        self.run("鍵を受け取っています", back, work, cx);
     }
 
     fn back_to_join(&mut self, cx: &mut Context<Self>) {
