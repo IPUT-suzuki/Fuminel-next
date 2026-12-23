@@ -390,6 +390,11 @@ impl Document {
         }
     }
 
+    /// 端末に残し終え、クラウドとの同期も終えた。手放しても、何も失わない。
+    pub fn is_done(&self, cx: &App) -> bool {
+        self.status() == Status::Saved && cloud::is_done(&self.name, &self.replica, cx)
+    }
+
     // --- 書く ---
 
     /// 利用者の変更を加える。

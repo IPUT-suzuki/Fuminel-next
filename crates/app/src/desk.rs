@@ -149,6 +149,19 @@ enum Menu {
 /// タブのメニューで選んだこと。面とタブの番号を受け取る。
 type TabAction = fn(&mut Desk, (usize, usize), &mut Window, &mut Context<Desk>);
 
+/// 開いているタブの並び。作品を手放している間も覚えておき、また開いたときに戻す。
+pub(crate) struct Tabs {
+    panes: Vec<PaneTabs>,
+    active: usize,
+    ratio: f32,
+}
+
+struct PaneTabs {
+    episodes: Vec<Id>,
+    shown: Option<Id>,
+    vertical: bool,
+}
+
 /// 右のサイドバーを開くボタンを押した。
 pub(crate) struct OpenRight;
 
@@ -218,6 +231,55 @@ impl Desk {
             },
         });
         desk
+    }
+
+    pub fn kept_tabs(&self, cx: &App) -> Tabs {
+        let episode = |page: &Page| {
+            let Page::Episode(editor) = page;
+            editor.read(cx).episode()
+        };
+        let panes = self.panes.iter().map(|pane| PaneTabs {
+            episodes: pane.tabs.iter().map(|tab| episode(&tab.page)).collect(),
+            shown: pane.page().map(episode),
+            vertical: pane.vertical,
+        });
+        Tabs {
+            panes: panes.collect(),
+            active: self.active,
+            ratio: self.ratio,
+        }
+    }
+
+    /// 覚えておいたタブを開く。もう無い話は開かない。
+    pub fn restore(&mut self, tabs: &Tabs, window: &mut Window, cx: &mut Context<Self>) {
+        let mut panes = Vec::new();
+        let mut active = 0;
+        for (at, kept) in tabs.panes.iter().enumerate() {
+            let episodes = kept.episodes.iter().copied();
+            let episodes = episodes.filter(|id| self.outline.read(cx).has(*id));
+            let episodes: Vec<Id> = episodes.collect();
+            if episodes.is_empty() {
+                continue;
+            }
+            if at == tabs.active {
+                active = panes.len();
+            }
+            let shown = episodes.iter().position(|id| Some(*id) == kept.shown);
+            let tabs = episodes.into_iter();
+            panes.push(Pane {
+                tabs: tabs
+                    .map(|id| self.new_tab(id, kept.vertical, window, cx))
+                    .collect(),
+                shown: shown.unwrap_or_default(),
+                vertical: kept.vertical,
+                ..Pane::default()
+            });
+        }
+        if !panes.is_empty() {
+            self.panes = panes;
+            self.ratio = tabs.ratio;
+            self.activate(active, cx);
+        }
     }
 
     pub fn set_right_open(&mut self, open: bool, cx: &mut Context<Self>) {

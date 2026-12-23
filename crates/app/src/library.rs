@@ -462,6 +462,15 @@ impl Library {
         }
     }
 
+    /// 閉じた作品の中身を手放す。本棚に出すものだけを残す。
+    pub fn let_go(&mut self, id: WorkId, cx: &mut Context<Self>) {
+        self.summarize(cx);
+        if let Some(work) = self.work_mut(id) {
+            work.outline = None;
+            work._events.clear();
+        }
+    }
+
     /// 本棚に出す前に、開いている作品の中身から作り直す。
     fn summarize(&mut self, cx: &App) {
         for work in &mut self.works {

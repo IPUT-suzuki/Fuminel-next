@@ -3,7 +3,7 @@
 //! 左の帯とサイドバーは同じ地に置き、本棚と執筆面と設定だけを縁の付いた1枚の面にする。
 //! 窓の一番下には細い帯がある。
 
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use egpui::{
     ActiveTheme, Icon, IconButton, IconButtonSize, IconName, PanelHeading, PanelNote, ResizeHandle,
@@ -12,13 +12,13 @@ use egpui::{
 use fuminel_plugin::{Access, Contributions, Frame, Manifest, Plugin, ShowDesk, WorkId};
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, FocusHandle, FontWeight, KeyDownEvent, Pixels,
-    SharedString, Subscription, Window, canvas, div, prelude::*, px, relative,
+    SharedString, Subscription, Task, Window, canvas, div, prelude::*, px, relative,
 };
 
 use crate::{
     assets::PANEL_RIGHT,
     cloud,
-    desk::{Desk, OpenRight},
+    desk::{Desk, OpenRight, Tabs},
     frame::{TOP_HEIGHT, is_compact, kept, side_panel},
     library::{self, Erased, Library, OpenWork},
     notices::Notices,
@@ -38,6 +38,8 @@ const MIN_SIDE_WIDTH: f32 = 160.;
 /// 執筆面がこれより狭くなるなら、右のサイドバーを執筆面の代わりに出す。
 const DESK_WIDTH: f32 = 320.;
 const STATUS_HEIGHT: f32 = 24.;
+/// 閉じた作品を、手放せるか確かめるまでの間。
+const LINGER: Duration = Duration::from_secs(5);
 
 /// サイドバーの代わりに出す面。
 #[derive(Clone, Copy, PartialEq)]
@@ -64,7 +66,7 @@ struct Widths {
     right: Option<f32>,
 }
 
-/// 一度開いた作品の執筆面。本棚に戻っても、開いていたタブを残す。
+/// 開いた作品の執筆面。ほかの作品を開いたら、残し終えて同期も終えてから手放す。
 struct Writing {
     work: WorkId,
     outline: Entity<Outline>,
@@ -88,8 +90,14 @@ pub(crate) struct Shell {
     library: Entity<Library>,
     _library: [Subscription; 3],
     writings: Vec<Writing>,
+    /// 手放した作品で開いていたタブ。
+    tabs: HashMap<WorkId, Tabs>,
+    /// 閉じた作品を手放すのを待っている。
+    releasing: Option<Task<()>>,
     /// 開いている作品。`None` なら本棚を出す。
     open: Option<WorkId>,
+    /// 最後に開いた作品。本棚に戻っても、すぐ続きを書けるように手放さない。
+    last: Option<WorkId>,
     settings: Entity<Settings>,
     _settings: [Subscription; 2],
     /// 本棚や執筆画面の代わりに、設定を出す。
@@ -122,6 +130,7 @@ impl Shell {
         });
         let erased = cx.subscribe_in(&library, window, |shell, _, work: &Erased, window, cx| {
             shell.writings.retain(|writing| writing.work != work.0);
+            shell.tabs.remove(&work.0);
             // 設定を開いていれば、そのままにする。
             if shell.open.take_if(|open| *open == work.0).is_some() && !shell.settings_open {
                 shell.panel = None;
@@ -153,7 +162,10 @@ impl Shell {
             library,
             _library: [changed, opened, erased],
             writings: Vec::new(),
+            tabs: HashMap::new(),
+            releasing: None,
             open: None,
+            last: None,
             settings,
             _settings: settings_events,
             settings_open: false,
@@ -179,14 +191,20 @@ impl Shell {
         };
         if self.writings.iter().all(|writing| writing.work != id) {
             let writing = self.start_writing(id, outline, window, cx);
+            if let Some(tabs) = self.tabs.remove(&id) {
+                let desk = writing.desk.clone();
+                desk.update(cx, |desk, cx| desk.restore(&tabs, window, cx));
+            }
             self.writings.push(writing);
         }
         self.library
             .update(cx, |library, cx| library.note_opened(id, cx));
         self.open = Some(id);
+        self.last = Some(id);
         self.panel = None;
         self.settings_open = false;
         self.reveal_desk(window, cx);
+        self.release_later(window, cx);
         // 右のサイドバーは、作品が替わっても開いたままにする。
         self.set_right_open(self.right_open, cx);
         // 本棚の欄や行は消えるので、焦点を残さない。
@@ -256,6 +274,37 @@ impl Shell {
             self.sidebar_open = Some(false);
         }
         cx.notify();
+    }
+
+    /// 閉じた作品を、しばらくしてから手放す。まだ手放せなければ、手放せるまで待つ。
+    fn release_later(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // 変換の途中の文や、書きかけの名前は、次に描いて欄から焦点が外れたときに、文書に入る。
+        cx.on_next_frame(window, |shell, _, cx| {
+            shell.releasing = Some(cx.spawn(async move |shell, cx| {
+                loop {
+                    cx.background_executor().timer(LINGER).await;
+                    let left = shell.update(cx, |shell, cx| shell.release(cx));
+                    if !left.unwrap_or(false) {
+                        return;
+                    }
+                }
+            }));
+        });
+    }
+
+    /// 閉じた作品のうち、残し終えて同期も終えたものを手放す。まだのものがあれば `true`。
+    fn release(&mut self, cx: &mut Context<Self>) -> bool {
+        let done = |writing: &mut Writing| {
+            let document = writing.outline.read(cx).document();
+            Some(writing.work) != self.last && document.read(cx).is_done(cx)
+        };
+        for writing in self.writings.extract_if(.., done).collect::<Vec<_>>() {
+            let tabs = writing.desk.read(cx).kept_tabs(cx);
+            self.tabs.insert(writing.work, tabs);
+            self.library
+                .update(cx, |library, cx| library.let_go(writing.work, cx));
+        }
+        self.writings.iter().any(|w| Some(w.work) != self.last)
     }
 
     /// 設定を開く。もう開いていれば閉じて、元の画面に戻る。

@@ -82,6 +82,18 @@ pub(crate) fn is_unknown(name: &str, cx: &App) -> bool {
     get(cx).is_some() && !doc_of(name).is_some_and(known)
 }
 
+/// 文書の同期が終わっている。つながっていなければ、送っていない変更が無い。
+pub(crate) fn is_done(name: &str, replica: &Replica, cx: &App) -> bool {
+    let (Some(cloud), Some(doc)) = (get(cx), doc_of(name)) else {
+        return true;
+    };
+    let cloud = cloud.read(cx);
+    match cloud.sender {
+        Some(_) => cloud.docs.is_settled(doc, replica),
+        None => !replica.is_pending(),
+    }
+}
+
 /// 文書と一緒に残す、どこまで同期したかの記録。
 pub(crate) fn note(name: &str, replica: &Replica, cx: &mut App) -> (String, Option<Vec<u8>>) {
     let at = (replica.seq(), replica.is_pending());
