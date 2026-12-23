@@ -13,6 +13,8 @@ export const ARGS = {
 }
 
 export const servers = []
+// 途中で落ちても、動かしたサーバーを残さない。
+process.on('exit', () => servers.forEach((server) => server.kill()))
 
 /** サーバーを動かし、アドレスを返す。 */
 export async function serve(env = {}) {
