@@ -3,13 +3,14 @@
 use std::{collections::BTreeMap, rc::Rc, time::Duration};
 
 use async_channel::Sender;
-use fuminel_core::{Batch, Field, Id, Mirror, Parent, Replica, State, Value};
+use fuminel_core::{Batch, Field, Id, MARK, Mirror, Parent, Replica, State, Value};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, Task, WeakEntity};
 use web_time::Instant;
 
 use crate::{
     cloud,
-    host::{self, WriteRequest, Written},
+    host::{self, ERASED, WriteRequest, Written},
+    login::now,
     status::Status,
 };
 
@@ -26,8 +27,8 @@ const HERE: &str = "here";
 
 /// 残すたびに替わる印を残す名前。同じ端末のほかの画面が先に残したことが、これで分かる。
 const STAMP: &str = "stamp";
-/// 画面ごとに、利用者の変更を何個目まで残したかを残す名前の頭。控えのうち、もう残っているものが、これで分かる。
-const MARK: &str = "mark-";
+/// 画面の印を残しておく長さ（秒）。早く消すと、まだ開いている画面が、残っている変更をもう一度重ねる。
+const MARKED: u64 = 60 * 60 * 24 * 30;
 /// 控えを残した画面が、そのまま残し終えるのを待つ長さ。これより後まで控えがあれば、その画面は閉じている。
 const CLOSED: Duration = Duration::from_secs(5);
 
@@ -83,16 +84,18 @@ pub(crate) struct Document {
     /// 残している途中のものの数。
     writing: usize,
     failed: bool,
+    /// 残してあるものを読めない。新しい Fuminel が書いた。
+    outdated: bool,
     /// 残している途中のものが済むのを待っている。
     waiting: Vec<Sender<Result<(), String>>>,
     /// 控えと印に付ける、この画面の名前。
     screen: String,
-    /// 残し終えた、利用者の変更の数。
-    kept: u64,
     /// 控えを残してある。
     jotted: bool,
-    /// 閉じた画面の控えのうち、重ねたが、まだ残し終えていないもの。
-    restored: Vec<String>,
+    /// 残し終えていない変更を、控えられなかった。
+    bare: bool,
+    /// ほかの画面の控えのうち、重ねたが、まだ残しても控えてもいないもの。画面の名前と、重ねた控え。
+    restored: BTreeMap<String, Vec<u8>>,
     /// もう要らない印。次に残すときに消す。
     old_marks: Vec<String>,
     /// 作品が完全に消えたので、もう何も残さない。
@@ -108,15 +111,18 @@ struct Kept {
     parts: BTreeMap<String, Vec<u8>>,
     here: Option<Id>,
     stamp: Option<Vec<u8>>,
-    marks: Marks,
 }
 
-/// 画面ごとの、残してある変更の数。
-type Marks = BTreeMap<String, u64>;
+/// 新しい画面の番号。上の半分は作った時刻で、古い印を見分けるのに使う。
+fn new_screen() -> Id {
+    now() << 32 | fuminel_core::new_id() >> 32
+}
 
-fn read_mark((name, bytes): (String, Vec<u8>)) -> Option<(String, u64)> {
-    let count = u64::from_be_bytes(bytes.try_into().ok()?);
-    Some((name.strip_prefix(MARK)?.to_owned(), count))
+/// もう要らない印の名前か。
+fn is_old_mark(name: &str) -> bool {
+    let screen = name.strip_prefix(MARK);
+    let screen = screen.and_then(|screen| Id::from_str_radix(screen, 16).ok());
+    screen.is_some_and(|screen| (screen >> 32).abs_diff(now()) > MARKED)
 }
 
 impl Kept {
@@ -128,14 +134,20 @@ impl Kept {
             .filter_map(|(name, bytes)| Some((name.strip_prefix(&prefix)?.to_owned(), bytes)))
             .collect();
         let here = parts.remove(HERE);
-        let marks = parts.extract_if(.., |name, _| name.starts_with(MARK));
-        let marks = marks.filter_map(read_mark).collect();
         Ok(Self {
-            marks,
             here: here.and_then(|id| Some(Id::from_be_bytes(id.try_into().ok()?))),
             stamp: parts.remove(STAMP),
             parts,
         })
+    }
+
+    /// 端末に残したものが、ブラウザに消されている。利用者が選んで消したときは `false`。
+    async fn is_lost(&self, cx: &AsyncApp) -> Result<bool, String> {
+        if self.stamp.is_some() || !self.parts.is_empty() {
+            return Ok(false);
+        }
+        let erased = cx.update(|cx| host::get(cx).read(ERASED)).await?;
+        Ok(erased.is_empty())
     }
 }
 
@@ -210,7 +222,6 @@ pub(crate) fn written(parts: Vec<Written>, before: Option<Vec<u8>>, cx: &mut App
         match (name.strip_prefix(&prefix), bytes) {
             (Some(STAMP), bytes) => stamp = bytes,
             (Some(HERE), _) => {}
-            (Some(part), _) if part.starts_with(MARK) => {}
             (Some(part), bytes) => told.push((part.to_owned(), bytes)),
             (None, Some(bytes)) if !cloud::noted(&name, &bytes, cx) => {
                 cx.set_global(Beside { name, bytes });
@@ -247,10 +258,16 @@ pub(crate) fn flush(cx: &mut App) -> Vec<WriteRequest> {
     opened.filter_map(flush).collect()
 }
 
-/// 端末に残せない文書がある。
+/// 端末に残せない文書がある。残し終えていない変更を、控えられなかったものも含む。
 pub(crate) fn is_failed(cx: &mut App) -> bool {
     let mut opened = opened(cx).into_iter();
-    opened.any(|document| document.read(cx).failed)
+    opened.any(|document| document.read(cx).status() == Status::Failed)
+}
+
+/// 新しい Fuminel が残した文書がある。読み直すまで、この画面からは残せない。
+pub(crate) fn is_outdated(cx: &mut App) -> bool {
+    let mut opened = opened(cx).into_iter();
+    opened.any(|document| document.read(cx).outdated)
 }
 
 /// 控えのある作品。
@@ -278,11 +295,10 @@ pub(crate) fn pick_up(cx: &mut App) {
                 continue;
             };
             let Ok(marks) = reading.await else { continue };
-            let marks = marks.into_iter().filter_map(|(name, bytes)| {
-                let name = name.strip_prefix(&prefix)?.to_owned();
-                read_mark((name, bytes))
-            });
-            let marks = marks.collect();
+            let marks = marks
+                .into_iter()
+                .filter_map(|(name, bytes)| Some((name.strip_prefix(&prefix)?.to_owned(), bytes)));
+            let marks: Vec<_> = marks.collect();
             document.update(cx, |document, cx| document.restore(&marks, cx));
         }
     })
@@ -304,12 +320,9 @@ impl Document {
         }
         let device = device(cx);
         cx.spawn(async move |cx| {
-            let Kept {
-                parts,
-                here,
-                stamp,
-                marks,
-            } = Kept::read(&name, cx).await?;
+            let Kept { parts, here, stamp } = Kept::read(&name, cx).await?;
+            let marks = parts.iter().filter(|(name, _)| name.starts_with(MARK));
+            let marks: Vec<_> = marks.map(|(n, bytes)| (n.clone(), bytes.clone())).collect();
             let mut replica = Replica::load(device, parts).map_err(|error| error.to_string())?;
             Ok(cx.update(|cx| {
                 if let Some(document) = find(&name, cx) {
@@ -323,7 +336,8 @@ impl Document {
                 document.update(cx, |document, cx| {
                     document.stamp = stamp;
                     document.restore(&marks, cx);
-                    document.old_marks = marks.into_keys().collect();
+                    let old = marks.into_iter().map(|(name, _)| name);
+                    document.old_marks = old.filter(|name| is_old_mark(name)).collect();
                     // 読んでから開くまでに、ほかの画面が残しているかもしれない。
                     document.check(cx);
                 });
@@ -332,7 +346,9 @@ impl Document {
         })
     }
 
-    fn with(name: String, replica: Replica, here: Option<Id>, cx: &mut App) -> Entity<Self> {
+    fn with(name: String, mut replica: Replica, here: Option<Id>, cx: &mut App) -> Entity<Self> {
+        let screen = new_screen();
+        replica.set_screen(screen);
         let document = cx.new(|_| Self {
             name: name.clone(),
             replica,
@@ -347,11 +363,12 @@ impl Document {
             saving: None,
             writing: 0,
             failed: false,
+            outdated: false,
             waiting: Vec::new(),
-            screen: format!("{:016x}", fuminel_core::new_id()),
-            kept: 0,
+            screen: format!("{screen:016x}"),
             jotted: false,
-            restored: Vec::new(),
+            bare: false,
+            restored: BTreeMap::new(),
             old_marks: Vec::new(),
             gone: false,
         });
@@ -381,7 +398,7 @@ impl Document {
 
     /// 端末に残し終えているか。
     pub fn status(&self) -> Status {
-        if self.failed {
+        if self.failed || self.bare {
             Status::Failed
         } else if self.unsaved.is_some() || self.writing > 0 {
             Status::Saving
@@ -523,6 +540,8 @@ impl Document {
         let (seq, sent) = (self.replica.seq(), self.replica.sent().cloned());
         if self.stamp == *before && self.replica.follow(parts) {
             self.stamp = stamp;
+            // ほかの画面が、残せなかった分も残してくれた。
+            self.failed &= self.replica.is_dirty();
             self.followed(seq, sent, cx);
         } else {
             self.catch_up_later(cx);
@@ -557,11 +576,15 @@ impl Document {
     async fn catch_up(document: &Entity<Self>, cx: &mut AsyncApp) -> Result<(), String> {
         let look = |document: &Self, _: &App| (document.name.clone(), document.stamp.clone());
         let (name, mut before) = document.read_with(cx, look);
-        let kept = loop {
+        let (kept, lost) = loop {
             let kept = Kept::read(&name, cx).await;
+            let lost = match &kept {
+                Ok(kept) if before.is_some() => kept.is_lost(cx).await,
+                _ => Ok(false),
+            };
             let (_, now) = document.read_with(cx, look);
             if now == before {
-                break kept;
+                break (kept, lost);
             }
             // 読んでいる間に、この画面が残した。それより前のものに戻さない。
             before = now;
@@ -572,10 +595,18 @@ impl Document {
                 document.late = true;
                 return Ok(());
             }
+            document.outdated = false;
             let (seq, sent) = (document.replica.seq(), document.replica.sent().cloned());
             let read = kept.and_then(|kept| {
-                let reloaded = document.replica.reload(kept.parts);
-                reloaded.map_err(|error| error.to_string())?;
+                if lost? {
+                    // 空のものに合わせると、開いている文まで消える。手元にあるものを、すべて残し直す。
+                    document.replica.mark_all_dirty();
+                    document.moved = document.here.is_some();
+                } else {
+                    let reloaded = document.replica.reload(kept.parts);
+                    document.outdated = reloaded.is_err();
+                    reloaded.map_err(|error| error.to_string())?;
+                }
                 document.stamp = kept.stamp;
                 Ok(())
             });
@@ -596,6 +627,10 @@ impl Document {
         } else if !self.moved {
             self.unsaved = None;
         }
+        if self.jotted || self.bare {
+            // ほかの画面が代わりに残した分を、控えから外す。
+            self.jot(cx);
+        }
         let back = self.replica.seq() < seq;
         cx.emit(Followed { back });
         cx.notify();
@@ -613,30 +648,55 @@ impl Document {
             return;
         }
         let draft = self.replica.draft();
+        self.bare = false;
         if draft.is_some() || self.jotted {
-            self.jotted = draft.is_some();
-            let draft = draft.map(|draft| [&self.kept.to_be_bytes()[..], &draft].concat());
-            host::jot(&self.draft_name(&self.screen), draft.as_deref(), cx);
+            let done = host::jot(&self.draft_name(&self.screen), draft.as_deref(), cx);
+            self.bare = draft.is_some() && !done;
+            if done {
+                self.jotted = draft.is_some();
+            }
+        }
+        if !self.bare {
+            // 引き取った変更は、もうこの画面の控えにも入っている。
+            self.forget_drafts(self.restored.clone(), cx);
         }
     }
 
-    /// 閉じた画面の控えのうち、まだ残っていない変更を重ねる。`marks` は、いま端末にあるもの。
-    fn restore(&mut self, marks: &Marks, cx: &mut Context<Self>) {
+    /// 引き取った控えを消す。引き取ったあとで書き足されていたら、残しておく。
+    fn forget_drafts(&mut self, drafts: BTreeMap<String, Vec<u8>>, cx: &App) {
+        for (screen, draft) in drafts {
+            let name = self.draft_name(&screen);
+            let now = host::jotted(&name, cx);
+            if now.iter().any(|(_, now)| *now == draft) {
+                host::jot(&name, None, cx);
+            }
+            if self.restored.get(&screen) == Some(&draft) {
+                self.restored.remove(&screen);
+            }
+        }
+    }
+
+    /// ほかの画面の控えのうち、まだ残っていない変更を重ねる。`marks` は、いま端末にある印。
+    fn restore(&mut self, marks: &[(String, Vec<u8>)], cx: &mut Context<Self>) {
         let mut found = false;
         for (name, draft) in host::jotted(&format!("{}/", self.name), cx) {
             let screen = &name[self.name.len() + 1..];
-            if screen == self.screen || self.restored.iter().any(|each| each == screen) {
-                continue;
-            }
-            let Some((first, draft)) = draft.split_first_chunk() else {
+            let Ok(id) = Id::from_str_radix(screen, 16) else {
                 continue;
             };
-            let kept = marks.get(screen).copied().unwrap_or_default();
-            let skip = kept.saturating_sub(u64::from_be_bytes(*first));
+            if screen == self.screen || self.restored.get(screen) == Some(&draft) {
+                continue;
+            }
             // 新しい Fuminel が控えたもので読めなければ、残しておく。
-            if self.replica.restore(draft, skip as usize).is_some() {
-                self.restored.push(screen.to_owned());
-                found = true;
+            let restored = self.replica.restore(id, &draft, marks.iter().cloned());
+            let Some((left, new)) = restored else {
+                continue;
+            };
+            found |= new;
+            self.restored.insert(screen.to_owned(), draft.clone());
+            if left == 0 {
+                // どの変更も、もう端末に残っている。
+                self.forget_drafts([(screen.to_owned(), draft)].into(), cx);
             }
         }
         if found {
@@ -709,8 +769,10 @@ impl Document {
         let moved = std::mem::take(&mut self.moved);
         let here = self.here.filter(|_| moved);
         let here = here.map(|here| (HERE.to_owned(), Some(here.to_be_bytes().to_vec())));
-        let mut keyed: Vec<_> = parts
-            .into_iter()
+        let old = std::mem::take(&mut self.old_marks).into_iter();
+        let mut keyed: Vec<_> = old
+            .map(|mark| (mark, None))
+            .chain(parts)
             .chain(here)
             .map(|(part, bytes)| (format!("{}/{part}", self.name), bytes))
             .collect();
@@ -721,16 +783,7 @@ impl Document {
         if cloud {
             keyed.push(cloud::note(&self.name, &self.replica, cx));
         }
-        let mark = |screen: &str, count: Option<u64>| {
-            let count = count.map(|count| count.to_be_bytes().to_vec());
-            (format!("{}/{MARK}{screen}", self.name), count)
-        };
         let restored = self.restored.clone();
-        let old = std::mem::take(&mut self.old_marks);
-        keyed.extend(old.iter().map(|screen| mark(screen, None)));
-        keyed.extend(restored.iter().map(|screen| mark(screen, Some(u64::MAX))));
-        let saving = self.kept + self.replica.saving() as u64;
-        keyed.push(mark(&self.screen, Some(saving)));
         let stamp = Some(fuminel_core::new_id().to_be_bytes().to_vec());
         let place = format!("{}/{STAMP}", self.name);
         keyed.push((place.clone(), stamp.clone()));
@@ -745,17 +798,16 @@ impl Document {
             let written = writing.await;
             let late = document.update(cx, |document, cx| {
                 document.writing -= 1;
-                document.failed = written.is_err();
+                if written != Ok(false) {
+                    document.failed = written.is_err();
+                }
                 if written == Ok(true) {
                     document.replica.saved(count);
-                    document.kept += count as u64;
+                    document.bare = false;
                     if document.jotted {
                         document.jot(cx);
                     }
-                    for screen in restored {
-                        host::jot(&document.draft_name(&screen), None, cx);
-                        document.restored.retain(|each| *each != screen);
-                    }
+                    document.forget_drafts(restored, cx);
                 } else {
                     document.replica.mark_dirty(names);
                     document.moved |= moved;
@@ -772,8 +824,10 @@ impl Document {
             let mut result = written.map(|_| ());
             if late {
                 result = Self::catch_up(&document, cx).await;
-                let again = document.update(cx, |document, cx| document.write_out(cx));
-                if let (Ok(()), Some(again)) = (&result, again) {
+                // 合わせられなければ、しばらくしてから試す。すぐに残しても、また断られる。
+                if result.is_ok()
+                    && let Some(again) = document.update(cx, |document, cx| document.write_out(cx))
+                {
                     result = again.await;
                 }
             }

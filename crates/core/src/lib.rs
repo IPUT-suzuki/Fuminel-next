@@ -16,7 +16,7 @@ mod text;
 
 pub use batch::{Batch, Op};
 pub use order::Order;
-pub use replica::{Gap, Part, Replica, Unreadable};
+pub use replica::{Gap, MARK, Part, Replica, Unreadable};
 pub use state::{Field, Paragraph, Parent, Scrap, State, Value, Version};
 pub use text::{Edit, Line, Mirror, edits};
 

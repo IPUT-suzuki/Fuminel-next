@@ -275,7 +275,7 @@ impl Host for Browser {
     }
 
     // IndexedDB に残し終える前に、ページが無くなることがある。`localStorage` なら、すぐに書き終わる。
-    fn jot(&self, name: &str, draft: Option<&[u8]>) {
+    fn jot(&self, name: &str, draft: Option<&[u8]>) -> bool {
         let (name, storage) = (format!("{DRAFT}{name}"), storage());
         let done = storage.is_some_and(|storage| match draft {
             Some(draft) => storage.set_item(&name, &to_hex(draft)).is_ok(),
@@ -284,6 +284,7 @@ impl Host for Browser {
         if !done {
             web_sys::console::warn_1(&"書いたものを控えられませんでした".into());
         }
+        done
     }
 
     fn jotted(&self, prefix: &str) -> Vec<(String, Vec<u8>)> {

@@ -743,11 +743,11 @@ fn counts_of_two_tabs_are_added_up() {
     // 閉じた画面の控えから戻しても、残っていた分は増えない。
     let draft = b.replica.draft().unwrap();
     let mut c = disk.open();
-    c.replica.restore(&draft, 0).unwrap();
+    c.replica.restore(9, &draft, []).unwrap();
     assert_eq!(count(&c), 21);
     disk.save(&mut b);
     let mut c = disk.open();
-    c.replica.restore(&draft, 1).unwrap();
+    c.replica.restore(9, &draft, []).unwrap();
     assert_eq!(count(&c), 21);
     assert_eq!(c.replica.state().wrote().count(), 1);
 }
@@ -757,16 +757,16 @@ fn counts_of_two_tabs_are_added_up() {
 fn a_draft_brings_back_what_was_not_saved() {
     let (mut disk, mut a, _) = tabs("海");
     type_text(&mut a.replica, "海と空");
-    let (parts, count) = a.replica.take_dirty();
+    let (parts, _) = a.replica.take_dirty();
     type_text(&mut a.replica, "海と空\n山");
     let draft = a.replica.draft().unwrap();
     // 1つも残らなかったとき。
     let mut b = disk.open();
-    b.replica.restore(&draft, 0).unwrap();
+    b.replica.restore(9, &draft, []).unwrap();
     assert_eq!(b.replica.text(EPISODE), "海と空\n山");
     // 2つの画面が同じ控えを戻しても、増えない。
     let mut c = disk.open();
-    c.replica.restore(&draft, 0).unwrap();
+    c.replica.restore(9, &draft, []).unwrap();
     disk.save(&mut b);
     disk.save(&mut c);
     assert_eq!(versions(&disk.open().replica), [["海と空"], ["山"]]);
@@ -777,9 +777,119 @@ fn a_draft_brings_back_what_was_not_saved() {
     }
     disk.reload(&mut d);
     type_text(&mut d.replica, "川");
-    d.replica.restore(&draft, count).unwrap();
+    d.replica.restore(9, &draft, []).unwrap();
     disk.save(&mut d);
     assert_eq!(disk.open().replica.text(EPISODE), "川\n山");
+}
+
+/// 控えを引き取られた画面が、まだ開いていて書き続ける。どの画面が先に残しても、1つも消えず、2度重ならない。
+#[test]
+fn what_is_added_after_a_draft_was_taken_is_not_lost() {
+    let hour = Field::Wrote(2026122223);
+    let count = |tab: &Tab| tab.replica.state().number(1, hour).unwrap_or(0);
+    let add = |tab: &mut Tab, more: u64| {
+        let sum = tab.replica.state().number(1, hour).unwrap_or(0) + more;
+        tab.replica.set(1, hour, Some(Value::Number(sum)));
+    };
+    let (mut disk, mut a, mut b) = tabs("海");
+    let mut c = disk.open();
+    add(&mut a, 10);
+    type_text(&mut a.replica, "海と空");
+    let draft = a.replica.draft().unwrap();
+    for tab in [&mut b, &mut c] {
+        assert_eq!(tab.replica.restore(9, &draft, []), Some((2, true)));
+        assert_eq!(tab.replica.restore(9, &draft, []), Some((2, false)));
+    }
+    // 控えたものは、続きを書いても書き替わらない。
+    type_text(&mut a.replica, "海と空と山");
+    add(&mut a, 5);
+    disk.save(&mut b);
+    disk.save(&mut c);
+    assert_eq!(count(&disk.open()), 10);
+    let draft = a.replica.draft().unwrap();
+    let mut d = disk.open();
+    assert_eq!(d.replica.restore(9, &draft, []), Some((2, true)));
+    disk.save(&mut d);
+    disk.save(&mut a);
+    disk.reload(&mut b);
+    for tab in [&a, &b, &disk.open()] {
+        assert_eq!(versions(&tab.replica), [["海と空と山"]]);
+        assert_eq!(count(tab), 15);
+    }
+    assert_eq!(disk.open().replica.restore(9, &draft, []), Some((0, false)));
+}
+
+/// ほかの画面が引き取った分だけを残しても、自分の番号は戻らず、そのあとに書いたものが消えない。
+#[test]
+fn a_mark_that_is_behind_does_not_turn_the_count_back() {
+    let (mut disk, mut a, mut b) = tabs("海\n空");
+    type_text(&mut a.replica, "青い海\n空");
+    let draft = a.replica.draft().unwrap();
+    b.replica.restore(9, &draft, []).unwrap();
+    type_text(&mut a.replica, "青い海\n青い空");
+    disk.tell(&mut b, &mut a);
+    disk.tell(&mut a, &mut b);
+    type_text(&mut a.replica, "青い海\n青い空\n山");
+    disk.tell(&mut b, &mut a);
+    disk.reload(&mut a);
+    disk.save(&mut a);
+    assert_eq!(disk.open().replica.text(EPISODE), "青い海\n青い空\n山");
+}
+
+/// 前の Fuminel が書いた控えと印も読む。終わりの変更は、控えたあとで書き足されていることがある。
+#[test]
+fn a_draft_of_the_old_fuminel_is_read() {
+    const OLD: Id = 5;
+    let (mut disk, mut a, _) = tabs("海\n空");
+    let mut draft = |first: u64, texts: &[&str]| {
+        for text in texts {
+            type_text(&mut a.replica, text);
+            // 1つにまとめない。
+            a.replica.draft();
+        }
+        let unsaved = a.replica.unsaved.iter();
+        let unsaved: Vec<_> = unsaved.map(|each| (&each.op, &each.seen)).collect();
+        [&first.to_be_bytes()[..], &pack(&unsaved)].concat()
+    };
+    let mark = |count: u64| {
+        let name = format!("{MARK}{OLD:016x}");
+        [(name, count.to_be_bytes().to_vec())]
+    };
+    let one = draft(3, &["青い海\n空", "青い海\n青い空"]);
+    let two = draft(3, &["青い海\n青い空と山"]);
+    // すべて残っていれば、重ねない。1つ残っていれば、2つ目からを重ねる。
+    let mut b = disk.open();
+    assert_eq!(b.replica.restore(OLD, &one, mark(5)), Some((0, false)));
+    assert_eq!(b.replica.restore(OLD, &one, mark(4)), Some((1, true)));
+    assert_eq!(b.replica.text(EPISODE), "海\n青い空");
+    // 引き取ったという前の印は、どこまでかを言っていないので、すべて重ねる。
+    let mut b = disk.open();
+    assert_eq!(
+        b.replica.restore(OLD, &one, mark(u64::MAX)),
+        Some((2, true))
+    );
+    disk.save(&mut b);
+    let mut b = disk.open();
+    assert_eq!(b.replica.restore(OLD, &two, []), Some((2, true)));
+    disk.save(&mut b);
+    assert_eq!(disk.open().replica.text(EPISODE), "青い海\n青い空と山");
+}
+
+/// 開いている間に、端末に残したものがブラウザに消された。
+#[test]
+fn everything_can_be_written_again() {
+    let (_, mut a, _) = tabs("海\n空");
+    let mut server = Server::default();
+    server.take(&mut a.replica);
+    type_text(&mut a.replica, "青い海\n空");
+    a.replica.mark_all_dirty();
+    let mut disk = Disk::default();
+    a.stamp = disk.stamp;
+    disk.save(&mut a);
+    let b = disk.open();
+    assert_eq!(b.replica.confirmed, a.replica.confirmed);
+    assert_eq!(b.replica.state(), a.replica.state());
+    assert_eq!((b.replica.seq(), &b.replica.lasts), (1, &a.replica.lasts));
 }
 
 #[test]

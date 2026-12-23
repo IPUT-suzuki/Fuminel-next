@@ -120,8 +120,9 @@ try {
     addEventListener('pageshow', (event) => {
       if (event.persisted) location.reload()
     })
-    // 端末に残せていないときだけ、閉じる前に確かめる。
+    // 端末に残せないか、控えられないときだけ、閉じる前に確かめる。`pagehide` では、もう止められない。
     addEventListener('beforeunload', (event) => {
+      flush().catch(console.error)
       if (is_failed()) event.preventDefault()
     })
     // 並べた窓に移ってすぐ書いても、続きから書けるようにする。

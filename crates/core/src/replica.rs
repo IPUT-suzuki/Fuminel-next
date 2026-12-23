@@ -23,6 +23,13 @@ fn queued(at: usize) -> u64 {
 /// 残した中身の形の番号。読めなくなる変え方をしたら増やす。
 const FORMAT: u8 = 1;
 
+/// 画面ごとに、利用者の変更を何個目まで残したかを残す名前の頭。ほかの画面が代わりに残したことも、これで分かる。
+pub const MARK: &str = "mark-";
+/// 控えの初め。前の Fuminel は、ここに残し終えた変更の数を書いた。
+type Head = [u8; 8];
+/// 控えの形の番号。
+const DRAFT: u8 = 2;
+
 /// 残す部分の、名前と中身。`None` は消す。
 pub type Part = (String, Option<Vec<u8>>);
 
@@ -87,7 +94,11 @@ pub struct Replica {
     view: State,
     /// 端末にまだ残していない部分の名前。
     dirty: BTreeSet<String>,
-    /// 端末にまだ残し終えていない、利用者の変更。
+    /// この画面の番号。
+    screen: Id,
+    /// 画面ごとに、利用者の変更を何個目まで受け取ったか。端末に残っているものも、`unsaved` にあるものも数える。
+    known: BTreeMap<Id, u64>,
+    /// 端末にまだ残し終えていない、利用者の変更。ほかの画面の控えから引き取ったものも入る。
     unsaved: Vec<Unsaved>,
     /// `unsaved` の初めから、いま残している途中のものの数。
     saving: usize,
@@ -102,9 +113,21 @@ pub struct Replica {
 /// 端末に残し終えていない変更。同じ端末のほかの画面が先に残したら、その上に重ね直す。
 #[derive(Clone, Serialize, Deserialize)]
 struct Unsaved {
+    /// 書いた画面と、その画面の何個目の変更か。どの画面が残しても、同じ変更を2度重ねない。
+    from: (Id, u64),
     op: Op,
     /// 書いたときに見えていた、同じ段落の版の番号と文。番号は重ね直すと変わるので、文で見分ける。
     /// 書いた字数なら、足す前の字数を番号の所に持つ。重ね直すときは、足した分だけを足す。
+    seen: Vec<(u64, Option<Arc<str>>)>,
+    /// 控えたか、引き取ったもの。ほかの画面が持っているかもしれないので、もう書き替えない。
+    #[serde(skip)]
+    fixed: bool,
+}
+
+/// 前の Fuminel が控えた変更。
+#[derive(Deserialize)]
+struct OldUnsaved {
+    op: Op,
     seen: Vec<(u64, Option<Arc<str>>)>,
 }
 
@@ -122,6 +145,8 @@ impl Replica {
             cloud: Cloud::default(),
             view: State::default(),
             dirty: BTreeSet::new(),
+            screen: crate::new_id(),
+            known: BTreeMap::new(),
             unsaved: Vec::new(),
             saving: 0,
             revision: 0,
@@ -137,6 +162,11 @@ impl Replica {
 
     pub fn me(&self) -> Id {
         self.me
+    }
+
+    /// この画面の番号を決める。書く前に呼ぶ。
+    pub fn set_screen(&mut self, screen: Id) {
+        self.screen = screen;
     }
 
     pub fn seq(&self) -> u64 {
@@ -256,10 +286,7 @@ impl Replica {
             };
             // 番号が新しいので、前の変更とまとまることは無い。探さずに足し、長い文を貼っても遅くしない。
             self.keep_unsaved(&op);
-            self.view.apply_op(&op, self.me, Batch::SELF);
-            self.touch(&op);
-            self.open.ops.push(op);
-            self.dirty.insert("open".into());
+            self.stack_new(op);
             self.added = Some(line.id);
             lines.push(line);
         }
@@ -337,6 +364,7 @@ impl Replica {
             Op::Set(..) | Op::Drop { .. } => Vec::new(),
         };
         let last = self.unsaved[self.saving..].last_mut();
+        let last = last.filter(|last| !last.fixed);
         match (last.map(|last| &mut last.op), op) {
             (Some(Op::Set(id, field, value)), Op::Set(new_id, new_field, new))
                 if (*id, *field) == (*new_id, *new_field) =>
@@ -360,15 +388,50 @@ impl Replica {
             ) if id == new_id && text.is_some() && seen.contains(&(*base, text.clone())) => {
                 text.clone_from(new);
             }
-            _ => self.unsaved.push(Unsaved {
-                op: op.clone(),
-                seen,
-            }),
+            _ => {
+                let from = self.number();
+                self.unsaved.push(Unsaved {
+                    from,
+                    op: op.clone(),
+                    seen,
+                    fixed: false,
+                });
+            }
+        }
+    }
+
+    /// この画面の、次の変更の番号。
+    fn number(&mut self) -> (Id, u64) {
+        let count = self.known.entry(self.screen).or_default();
+        *count += 1;
+        (self.screen, *count)
+    }
+
+    /// 端末に残っていると分かった変更を、残していないものから外す。
+    fn drop_saved(&mut self, marks: &BTreeMap<Id, u64>) {
+        let is_saved = |(screen, count)| marks.get(&screen).is_some_and(|saved| count <= *saved);
+        self.unsaved.retain(|unsaved| !is_saved(unsaved.from));
+        self.see_marks(marks);
+    }
+
+    /// 印を覚える。遅れて届いた古い印で、番号を戻さない。
+    fn see_marks(&mut self, marks: &BTreeMap<Id, u64>) {
+        for (screen, saved) in marks {
+            let known = self.known.entry(*screen).or_default();
+            *known = saved.max(known).to_owned();
         }
     }
 
     fn wrote(&self, id: Id, field: Field) -> u64 {
         self.view.number(id, field).unwrap_or_default()
+    }
+
+    /// 同じ段落の変更がまだ無いときに、送る前の変更に加える。
+    fn stack_new(&mut self, op: Op) {
+        self.view.apply_op(&op, self.me, Batch::SELF);
+        self.touch(&op);
+        self.open.ops.push(op);
+        self.dirty.insert("open".into());
     }
 
     /// 送る前の変更に加える。
@@ -820,31 +883,99 @@ impl Replica {
             let bytes = self.part(&name);
             (name, bytes)
         });
-        let parts = parts.collect();
+        let mut parts: Vec<Part> = parts.collect();
+        let marks: BTreeMap<Id, u64> = self.unsaved.iter().map(|unsaved| unsaved.from).collect();
+        let mark = |(screen, count): (Id, u64)| {
+            let name = format!("{MARK}{screen:016x}");
+            (name, Some(count.to_be_bytes().to_vec()))
+        };
+        parts.extend(marks.into_iter().map(mark));
         let count = self.unsaved.len() - self.saving;
         self.saving = self.unsaved.len();
         (parts, count)
     }
 
-    /// 残している途中の、利用者の変更の数。
-    pub fn saving(&self) -> usize {
-        self.saving
-    }
-
     /// 端末にまだ残し終えていない利用者の変更。残し終える前に画面が閉じそうなときに控えておき、次に開いたときに
     /// [`Self::restore`] で戻す。
-    pub fn draft(&self) -> Option<Vec<u8>> {
-        (!self.unsaved.is_empty()).then(|| pack(&self.unsaved))
+    pub fn draft(&mut self) -> Option<Vec<u8>> {
+        if self.unsaved.is_empty() {
+            return None;
+        }
+        for unsaved in &mut self.unsaved {
+            unsaved.fixed = true;
+        }
+        let head = [&Head::default()[..], &[DRAFT]].concat();
+        let draft = postcard::to_extend(&self.unsaved, head);
+        Some(draft.expect("メモリに書くだけなので失敗しない"))
     }
 
-    /// 控えておいた変更のうち、初めの `skip` 個を除いたものを重ねる。もう入っているものは増えない。
-    pub fn restore(&mut self, draft: &[u8], skip: usize) -> Option<()> {
-        let unsaved: Vec<Unsaved> = unpack(draft)?;
-        for unsaved in unsaved.into_iter().skip(skip) {
+    /// 画面 `screen` が控えておいた変更のうち、まだ無いものを重ねる。`marks` は、いま端末に残っている印。
+    ///
+    /// 控えにあった変更のうち、まだ端末に残っていないものの数と、重ねたものがあるかを返す。読めなければ `None`。
+    pub fn restore(
+        &mut self,
+        screen: Id,
+        draft: &[u8],
+        marks: impl IntoIterator<Item = (String, Vec<u8>)>,
+    ) -> Option<(usize, bool)> {
+        let marks = marks.into_iter();
+        let marks = marks.filter_map(|(name, bytes)| read_mark(&name, &bytes));
+        let marks: BTreeMap<Id, u64> = marks.collect();
+        let known = |known: &BTreeMap<Id, u64>, (screen, count)| {
+            let known = known.get(&screen).max(marks.get(&screen));
+            known.is_some_and(|known| count <= *known)
+        };
+        let before = self.known.clone();
+        let drafted = self.read_draft(screen, draft, &marks)?;
+        let from: BTreeSet<_> = drafted.iter().map(|unsaved| unsaved.from).collect();
+        let new = drafted.into_iter();
+        let new: Vec<_> = new.filter(|each| !known(&before, each.from)).collect();
+        let found = !new.is_empty();
+        let mut keys = self.open_keys();
+        for unsaved in new {
+            let (screen, count) = unsaved.from;
+            self.known.insert(screen, count);
             self.unsaved.push(unsaved.clone());
-            self.stack_unsaved(unsaved);
+            self.stack_unsaved(unsaved, &mut keys);
         }
-        Some(())
+        let left = self.unsaved.iter();
+        let left = left.filter(|unsaved| from.contains(&unsaved.from)).count();
+        Some((left, found))
+    }
+
+    fn read_draft(
+        &mut self,
+        screen: Id,
+        draft: &[u8],
+        marks: &BTreeMap<Id, u64>,
+    ) -> Option<Vec<Unsaved>> {
+        let (head, body) = draft.split_first_chunk::<8>()?;
+        if let Some(body) = body.strip_prefix(&[DRAFT]) {
+            let mut drafted: Vec<Unsaved> = postcard::from_bytes(body).ok()?;
+            drafted.iter_mut().for_each(|unsaved| unsaved.fixed = true);
+            return Some(drafted);
+        }
+        // 前の Fuminel の控え。
+        let old: Vec<OldUnsaved> = unpack(body)?;
+        let first = u64::from_be_bytes(*head);
+        let count = first + old.len() as u64;
+        let saved = self.known.get(&screen).max(marks.get(&screen));
+        let is_saved = saved.is_some_and(|saved| count <= *saved);
+        let from = (first + 1..=count).map(|at| {
+            // 終わりの変更は、同じ番号のまま書き足されることがある。この画面の変更として、書き足された分も拾う。
+            match at == count && !is_saved {
+                true => self.number(),
+                false => (screen, at),
+            }
+        });
+        let from: Vec<_> = from.collect();
+        let read = |(from, OldUnsaved { op, seen })| Unsaved {
+            from,
+            op,
+            seen,
+            fixed: true,
+        };
+        Some(from.into_iter().zip(old).map(read).collect())
     }
 
     pub fn saved(&mut self, count: usize) {
@@ -853,7 +984,15 @@ impl Replica {
     }
 
     pub fn mark_dirty(&mut self, names: impl IntoIterator<Item = String>) {
-        self.dirty.extend(names);
+        self.dirty
+            .extend(names.into_iter().filter(|name| !name.starts_with(MARK)));
+        self.saving = 0;
+    }
+
+    /// 端末に残したものが、すべて無くなった。初めから残し直す。
+    pub fn mark_all_dirty(&mut self) {
+        self.dirty.extend(self.part_names());
+        self.dirty.extend(LOCAL.map(String::from));
         self.saving = 0;
     }
 
@@ -876,6 +1015,11 @@ impl Replica {
             }
         }
         self.confirmed.index();
+        let marks = parts.iter().filter_map(|(name, bytes)| {
+            let bytes = bytes.as_deref()?;
+            read_mark(name, bytes)
+        });
+        self.drop_saved(&marks.collect());
         self.stack_again(before);
         true
     }
@@ -890,7 +1034,9 @@ impl Replica {
         let before = self.view.lines.keys().copied().collect();
         let new = Self::load(self.me, parts)?;
         let old = std::mem::replace(self, new);
-        self.unsaved = old.unsaved;
+        let marks = std::mem::replace(&mut self.known, old.known);
+        (self.screen, self.unsaved) = (old.screen, old.unsaved);
+        self.drop_saved(&marks);
         self.revision = old.revision;
         self.texts = old.texts;
         self.added = old.added;
@@ -907,12 +1053,20 @@ impl Replica {
         let of = before.iter().chain(self.view.lines.keys());
         let texts: BTreeSet<Id> = of.chain(self.texts.keys()).copied().collect();
         self.texts = texts.into_iter().map(|of| (of, self.revision)).collect();
+        let mut keys = self.open_keys();
         for unsaved in self.unsaved.clone() {
-            self.stack_unsaved(unsaved);
+            self.stack_unsaved(unsaved, &mut keys);
         }
     }
 
-    fn stack_unsaved(&mut self, Unsaved { mut op, seen }: Unsaved) {
+    /// 書き足しているまとまりにある変更の、場所。
+    fn open_keys(&self) -> BTreeSet<Key> {
+        self.open.ops.iter().map(key).collect()
+    }
+
+    /// `keys` には [`Self::open_keys`] を渡し、続けて重ねるときは使い回す。
+    fn stack_unsaved(&mut self, unsaved: Unsaved, keys: &mut BTreeSet<Key>) {
+        let Unsaved { mut op, seen, .. } = unsaved;
         // 書いたときに見えていた版の、いまの番号。ほかの画面が書き替えていれば、もう無い。
         let versions = match &op {
             Op::Write { id, .. } | Op::Choose { id, .. } => self.view.paragraph(*id),
@@ -921,8 +1075,9 @@ impl Replica {
         let versions = versions.map(|paragraph| &paragraph.versions);
         let now = |seq: u64| {
             let (_, text) = seen.iter().find(|(at, _)| *at == seq)?;
-            let mut versions = versions?.iter().rev();
-            Some(versions.find(|version| version.text == *text)?.seq)
+            let mut same = versions?.iter().rev().filter(|v| v.text == *text);
+            let exact = same.clone().find(|version| version.seq == seq);
+            Some(exact.or_else(|| same.next())?.seq)
         };
         match &mut op {
             Op::Set(id, field @ Field::Wrote(_), Some(Value::Number(count))) => {
@@ -932,14 +1087,24 @@ impl Replica {
             }
             Op::Set(..) | Op::Drop { .. } => {}
             Op::Write { base, .. } => *base = now(*base).unwrap_or(0),
-            Op::Choose { keep, seen, .. } => {
+            Op::Choose {
+                keep, seen: chosen, ..
+            } => {
                 // 残すと決めた版が書き替えられていたら、もう一度選んでもらう。
                 let Some(kept) = now(*keep) else { return };
                 *keep = kept;
-                *seen = seen.iter().filter_map(|seq| now(*seq)).collect();
+                let texts = seen.iter().filter(|(seq, _)| chosen.contains(seq));
+                let texts: Vec<_> = texts.map(|(_, text)| text).collect();
+                let same = versions.into_iter().flatten();
+                let same = same.filter(|version| texts.contains(&&version.text));
+                *chosen = same.map(|version| version.seq).collect();
             }
         }
-        self.stack(op);
+        // 同じ場所の変更が無ければ、まとめる相手を探さない。段落が多くても遅くしない。
+        match keys.insert(key(&op)) && matches!(op, Op::Write { .. }) {
+            true => self.stack_new(op),
+            false => self.stack(op),
+        }
     }
 
     fn part(&self, name: &str) -> Option<Vec<u8>> {
@@ -1085,8 +1250,7 @@ impl Replica {
         self.open = batches.pop().unwrap_or_default();
         self.closed = batches;
         self.seq = 0;
-        let local = ["meta", "cloud", "trace", "sent", "closed", "open"];
-        self.dirty.extend(local.map(String::from));
+        self.dirty.extend(LOCAL.map(String::from));
         self.revision += 1;
         let revision = self.revision;
         let texts = state.paragraphs.values().map(|p| (p.of, revision));
@@ -1118,6 +1282,10 @@ impl Replica {
             _ if name == "open" => self.open = unpack(bytes)?,
             _ if name == "scraps" => state.scraps = unpack(bytes)?,
             _ if name == "fields" => state.fields.extend(unpack::<Vec<_>>(bytes)?),
+            _ if name.starts_with(MARK) => {
+                let mark = read_mark(name, bytes).into_iter().collect();
+                self.see_marks(&mark);
+            }
             ("w", _) => state.fields.extend(unpack::<Vec<_>>(bytes)?),
             ("p", _) => {
                 let paragraphs: Vec<(Id, Paragraph)> = unpack(bytes)?;
@@ -1149,12 +1317,19 @@ fn key(op: &Op) -> Key {
 /// 完全に消したものがあることを、替える部分の一覧に残しておく名前。中身は無い。
 const ERASED: &str = "erased";
 
-/// 端末にだけ残す部分か。
+/// 端末にだけ残す部分。
+const LOCAL: [&str; 6] = ["meta", "cloud", "trace", "sent", "closed", "open"];
+
 fn is_local(name: &str) -> bool {
-    matches!(
-        name,
-        "meta" | "cloud" | "trace" | "sent" | "closed" | "open"
-    )
+    LOCAL.contains(&name) || name.starts_with(MARK)
+}
+
+/// 印の画面と、残した変更の数。
+fn read_mark(name: &str, bytes: &[u8]) -> Option<(Id, u64)> {
+    let screen = Id::from_str_radix(name.strip_prefix(MARK)?, 16).ok()?;
+    let count = u64::from_be_bytes(bytes.try_into().ok()?);
+    // 前の Fuminel は、引き取った控えの数を書かなかった。あとから書き足された分があるかもしれない。
+    (count < u64::MAX).then_some((screen, count))
 }
 
 /// まとまりの中身の照合値（FNV-1a）。偽物を見つけるのは暗号の仕事で、ここでは取り違えだけを見つける。

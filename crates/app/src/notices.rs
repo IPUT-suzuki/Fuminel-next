@@ -430,11 +430,17 @@ impl Render for Notices {
             alerts.extend(self.work_alerts(&outline, cx));
         }
         if document::is_failed(cx) {
+            let detail = match document::is_outdated(cx) {
+                true => "新しい Fuminel で書いたものがあります。この画面を読み直してください。",
+                false => {
+                    "端末の空きを増やしてください。保存できるまで、この画面を閉じないでください。"
+                }
+            };
             alerts.extend(self.alert(
                 "failed",
                 AlertTone::Danger,
                 "この端末に保存できません",
-                "端末の空きを増やしてください。保存できるまで、この画面を閉じないでください。",
+                detail,
                 None,
                 cx,
             ));

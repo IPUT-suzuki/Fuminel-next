@@ -32,11 +32,13 @@ pub trait Host {
     fn write(&self, parts: Vec<Written>, after: (String, Option<Vec<u8>>)) -> Request<bool>;
     /// まだ残し終えていない変更を、画面が閉じても残る所に控える。`None` は消す。
     ///
-    /// 画面を閉じる直前に呼ぶので、返すまでに控え終える。
-    fn jot(&self, name: &str, draft: Option<&[u8]>);
+    /// 画面を閉じる直前に呼ぶので、返すまでに控え終える。空きが無いなどで控えられなければ `false`。
+    fn jot(&self, name: &str, draft: Option<&[u8]>) -> bool;
     /// 控えのうち、名前が `prefix` で始まるもの。
     fn jotted(&self, prefix: &str) -> Vec<(String, Vec<u8>)>;
     /// 作品などの中身のうち、名前が `prefixes` のどれかで始まるものを、まとめて消す。
+    ///
+    /// 同時に、[`ERASED`] という名前のものを残す。中身が無いのが、ブラウザに消されたためではないと分かる。
     fn erase(&self, prefixes: Vec<String>) -> WriteRequest;
     /// 残した作品を勝手に消さないように、ブラウザなどに頼む。約束されたら `true`。
     fn lasts(&self) -> Request<bool>;
@@ -82,6 +84,9 @@ pub struct Line {
     /// 届いたもの。切れると終わる。
     pub heard: Receiver<Vec<u8>>,
 }
+
+/// 選んで消したことがあると、分かるようにしておく名前。
+pub const ERASED: &str = "#erased";
 
 /// 残した作品を勝手に消さないと、約束された。
 struct Lasting;
@@ -209,9 +214,9 @@ pub(crate) fn write(parts: Vec<Written>, after: Written, cx: &App) -> Request<bo
 }
 
 /// いまのアカウントの変更を控える。
-pub(crate) fn jot(name: &str, draft: Option<&[u8]>, cx: &App) {
+pub(crate) fn jot(name: &str, draft: Option<&[u8]>, cx: &App) -> bool {
     let shelf = &cx.global::<Shelf>().0;
-    get(cx).jot(&format!("{shelf}{name}"), draft);
+    get(cx).jot(&format!("{shelf}{name}"), draft)
 }
 
 /// いまのアカウントの控えのうち、名前が `prefix` で始まるもの。
@@ -238,6 +243,8 @@ pub(crate) fn erase<S: AsRef<str>>(prefixes: &[S], cx: &App) -> WriteRequest {
     let shelf = &cx.global::<Shelf>().0;
     let prefixes = prefixes.iter().map(AsRef::as_ref);
     let drafts = prefixes.clone().flat_map(|prefix| jotted(prefix, cx));
-    drafts.for_each(|(name, _)| jot(&name, None, cx));
+    for (name, _) in drafts {
+        jot(&name, None, cx);
+    }
     get(cx).erase(prefixes.map(|prefix| format!("{shelf}{prefix}")).collect())
 }
