@@ -89,6 +89,8 @@ pub(crate) struct Library {
     scroll: ScrollHandle,
     /// 作品が1つも無い間だけ持つ。
     openings: Option<Entity<Openings>>,
+    /// 開くために読んでいる作品。ほかの作品を押したら、読むのをやめる。
+    opening: Option<Task<()>>,
     /// クラウドに追いつかせている、開いていない作品。
     fetching: Option<(WorkId, Entity<Document>)>,
     _fetching: Option<Subscription>,
@@ -151,6 +153,7 @@ impl Library {
             menu: None,
             scroll: ScrollHandle::new(),
             openings: None,
+            opening: None,
             fetching: None,
             _fetching: None,
             _cloud: cloud::get(cx).map(|cloud| cx.subscribe(&cloud, Self::follow_cloud)),
@@ -486,22 +489,22 @@ impl Library {
             document.add(Parent::Node(chapter), cx);
         });
         self.connect(id, document, window, cx);
+        self.opening = None;
         self.openings = None;
         cx.emit(OpenWork { id, write: true });
         cx.notify();
     }
 
-    /// 作品を開く。まだ読み込んでいなければ、読んでから開く。
+    /// 作品を開く。まだ読み込んでいなければ、読んでから開く。続けて押したら、最後に押したものだけを開く。
     fn open(&mut self, id: WorkId, write: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.opening = None;
         if self.outline(id).is_some() {
             return cx.emit(OpenWork { id, write });
         }
         let loading = Self::load(id, cx);
-        cx.spawn_in(window, async move |library, cx| {
+        self.opening = Some(cx.spawn_in(window, async move |library, cx| {
             let document = loading.await;
-            library.update_in(cx, |library, window, cx| match document {
-                // 待っている間に、もう一度押して読み終わっていることがある。
-                Ok(_) if library.outline(id).is_some() => {}
+            let _ = library.update_in(cx, |library, window, cx| match document {
                 Ok(document) => {
                     library.trouble = None;
                     library.connect(id, document, window, cx);
@@ -512,9 +515,8 @@ impl Library {
                     library.trouble = Some(format!("「{name}」を開けませんでした。{error}").into());
                     cx.notify();
                 }
-            })
-        })
-        .detach();
+            });
+        }));
     }
 
     fn start_rename(&mut self, id: WorkId, window: &mut Window, cx: &mut Context<Self>) {
