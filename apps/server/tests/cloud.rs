@@ -17,9 +17,9 @@ use fuminel_core::{Field, Id, Parent, Replica};
 use fuminel_crypto::{
     Account, Master, Recovery, Signer,
     pairing::{Answer, Approver, Newcomer, Route, Scanned},
-    random,
+    random, sha256,
 };
-use fuminel_protocol::{CHUNK, Doc, Gatherer, Refusal, ToClient, ToServer, VERSION, split};
+use fuminel_protocol::{CHUNK, Doc, Gatherer, Mark, Refusal, ToClient, ToServer, VERSION, split};
 use fuminel_server::{Cloud, Config, Server};
 use fuminel_sync::{Docs, Identity, new_device, recover};
 use futures_util::{SinkExt, StreamExt};
@@ -78,6 +78,9 @@ fn main() {
         a_full_account_stops_and_starts_again,
         a_full_account_can_be_emptied_and_never_goes_over,
         a_deleted_account_leaves_nothing,
+        what_is_kept_is_told_with_its_mark_and_the_space_used,
+        an_account_has_a_limited_number_of_devices,
+        a_stranger_is_cut_when_the_login_expires,
         a_device_with_a_taken_number_is_not_added,
         only_one_server_syncs_at_a_time,
         an_older_database_keeps_what_it_has,
@@ -655,6 +658,9 @@ async fn a_new_device_is_approved_by_scanning_or_denied(world: World) {
     new.send(&hello(token.clone())).await;
     assert_ne!(nonce, [0; 32]);
     assert_eq!(new.next().await, Some(ToClient::New { exists: true }));
+    let (mut beside, _) = world.dial().await;
+    beside.send(&hello(token.clone())).await;
+    assert_eq!(beside.next().await, Some(ToClient::New { exists: true }));
     let newcomer = Newcomer::new(mine.account, 3, &signer, Route::Scan);
     new.send(&ask(&newcomer)).await;
     let id = loop {
@@ -664,17 +670,33 @@ async fn a_new_device_is_approved_by_scanning_or_denied(world: World) {
     };
     old.send(&ToServer::Deny { id }).await;
     assert_eq!(new.next().await, Some(ToClient::Denied));
-    let (mut again, _) = world.dial().await;
-    again.send(&hello(token)).await;
+    assert_eq!(new.next().await, None);
+    // 同じログインの、ほかの席も切れる。
     let refused = Some(ToClient::Refused(Refusal::Login));
+    assert_eq!(beside.next().await, refused);
+    assert_eq!(beside.next().await, None);
+    let (mut again, _) = world.dial().await;
+    again.send(&hello(token.clone())).await;
     assert_eq!(again.next().await, refused);
     for _ in 0..100 {
         if !world.signed_out.lock().unwrap().is_empty() {
-            return;
+            break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    panic!("ログインが取り消されない");
+    assert!(!world.signed_out.lock().unwrap().is_empty());
+    // サーバーが入れ替わっても、覚えている。
+    let _ = world.end.send(());
+    let (address, end) = sync(&world.auth, &world.database).await;
+    until_open(&address).await;
+    let world = World {
+        address,
+        end,
+        ..world
+    };
+    let (mut again, _) = world.dial().await;
+    again.send(&hello(token)).await;
+    assert_eq!(again.next().await, refused);
 }
 
 async fn a_removed_device_is_cut_at_once(world: World) {
@@ -991,6 +1013,108 @@ async fn a_deleted_account_leaves_nothing(world: World) {
     assert_eq!(left, 0);
 }
 
+/// 残した側にはそのあとの使用量を、つないだ端末には文書ごとの照合値を伝える。
+async fn what_is_kept_is_told_with_its_mark_and_the_space_used(world: World) {
+    let (mine, _) = world.found().await;
+    let pool = world.pool().await;
+    let (mut wire, _) = world.known(&mine).await;
+    let bytes: Vec<u8> = random::<600>().to_vec();
+    let digest = sha256(&bytes);
+    let mark: Mark = std::array::from_fn(|at| digest[at]);
+    let push = ToServer::Push {
+        doc: WORK,
+        count: 1,
+        bytes,
+    };
+    wire.send(&push).await;
+    let kept = wire.next().await;
+    let used: i64 = sqlx::query_scalar("select used from fuminel.accounts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let used = used.cast_unsigned();
+    assert_eq!(used, 600 + 3 * 256);
+    let (doc, count, seq) = (WORK, 1, 1);
+    let expected = ToClient::Kept {
+        doc,
+        count,
+        seq,
+        used,
+    };
+    assert_eq!(kept, Some(expected));
+    let docs = async || match world.known(&mine).await.1 {
+        ToClient::Welcome { docs, .. } => docs,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(docs().await, [(WORK, 1, Some(mark))]);
+    let compact = |parts| ToServer::Compact {
+        doc: WORK,
+        base: 0,
+        seq: 1,
+        parts,
+        manifest: vec![0; 100],
+    };
+    // まとまりが部分に替わっても、同じ照合値になる。
+    wire.send(&compact(vec![([1; 16], Some(vec![0; 600]))]))
+        .await;
+    while !matches!(wire.next().await, Some(ToClient::Compacted { .. })) {}
+    assert_eq!(docs().await, [(WORK, 1, Some(mark))]);
+    // 目録に載りきらない数の部分は、受け付けない。
+    let (mut wire, _) = world.known(&mine).await;
+    wire.send(&compact(vec![([1; 16], None); 240_000])).await;
+    let refused = Some(ToClient::Refused(Refusal::Broken));
+    assert_eq!(wire.next().await, refused);
+}
+
+/// 登録できる端末と、外した記録の数には、上限がある。もう登録のある端末は、入り直せる。
+async fn an_account_has_a_limited_number_of_devices(world: World) {
+    let (mine, recovery) = world.found().await;
+    let pool = world.pool().await;
+    let account = uuid::Uuid::from_bytes(mine.account);
+    for sql in [
+        "insert into fuminel.devices (account, id, public, label)
+         select $1, n, '', '' from generate_series(1001, 1998) n",
+        "insert into fuminel.removed (account, id) select $1, n from generate_series(5001, 6500) n",
+    ] {
+        let fill = sqlx::query(sql).bind(account);
+        fill.execute(&pool).await.unwrap();
+    }
+    second(&world, &mine, &recovery, 2).await;
+    let (mut wire, nonce, _) = world.stranger(&mine.account).await;
+    for (device, signer) in [(3, &Signer::new()), (mine.device, &mine.signer)] {
+        let new = new_device(device, signer, "x".into());
+        wire.send(&recover(&recovery, &nonce, &mine.account, new))
+            .await;
+        let answer = wire.next().await;
+        match device {
+            3 => assert_eq!(answer, Some(ToClient::Refused(Refusal::TooMany))),
+            _ => assert!(matches!(answer, Some(ToClient::Joined { .. }))),
+        }
+    }
+    let (mut wire, _) = world.known(&mine).await;
+    wire.send(&ToServer::RemoveDevice(2)).await;
+    while !matches!(wire.next().await, Some(ToClient::Devices(_))) {}
+    let (count, last): (i64, bool) =
+        sqlx::query_as("select count(*), bool_or(id = 2) from fuminel.removed")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((count, last), (1000, true));
+    second(&world, &mine, &recovery, 3).await;
+}
+
+/// まだ承認されていない端末も、ログインの期限で切る。
+async fn a_stranger_is_cut_when_the_login_expires(world: World) {
+    let (mine, _) = world.found().await;
+    let mut claims = world.claims(&mine.account);
+    let now = SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    claims["exp"] = json!(now + 2);
+    let (mut wire, _) = world.dial().await;
+    wire.send(&hello(world.sign(&claims))).await;
+    assert_eq!(wire.next().await, Some(ToClient::New { exists: true }));
+    assert_eq!(wire.next().await, None);
+}
+
 /// 同じ番号で鍵の違う端末は加えず、承認した側も、つながったままにする。
 async fn a_device_with_a_taken_number_is_not_added(world: World) {
     let (mine, recovery) = world.found().await;
@@ -1084,10 +1208,14 @@ async fn strangers_cannot_crowd_out_the_owner(world: World) {
     let token = world.token(&mine.account);
     let mut strangers = Vec::new();
     let signer = Signer::new();
-    for device in 10..15 {
+    for device in 10..40 {
         let (mut wire, _) = world.dial().await;
         wire.send(&hello(token.clone())).await;
         assert_eq!(wire.next().await, Some(ToClient::New { exists: true }));
+        if device >= 15 {
+            strangers.push(wire);
+            continue;
+        }
         let newcomer = Newcomer::new(mine.account, device, &signer, Route::Scan);
         for _ in 0..2 {
             let ask = ToServer::Ask {
@@ -1118,6 +1246,22 @@ async fn strangers_cannot_crowd_out_the_owner(world: World) {
     );
     let (_wire, first) = world.known(&mine).await;
     assert!(matches!(first, ToClient::Welcome { .. }), "{first:?}");
+
+    // いくつものログインでつなぎ直されても、席は奪われない。
+    drop(strangers);
+    let (mut back, nonce, _) = world.stranger(&mine.account).await;
+    let mut strangers = Vec::new();
+    let tokens: Vec<_> = (0..29).map(|_| world.token(&mine.account)).collect();
+    for token in tokens.iter().chain(&tokens) {
+        let (mut wire, _) = world.dial().await;
+        wire.send(&hello(token.clone())).await;
+        assert_eq!(wire.next().await, Some(ToClient::New { exists: true }));
+        strangers.push(wire);
+    }
+    let new = new_device(3, &signer, "x".into());
+    let message = recover(&recovery, &nonce, &mine.account, new);
+    back.send(&message).await;
+    assert!(matches!(back.next().await, Some(ToClient::Joined { .. })));
 }
 
 /// 受け取らない端末がいくつあっても、サーバーのメモリを使い切らせない。
