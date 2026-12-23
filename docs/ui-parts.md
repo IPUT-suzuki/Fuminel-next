@@ -21,6 +21,7 @@
 | 保存状態の札と、鼓動する丸 | `status.rs` `badge` | 対応済み | `Badge`・`StatusDot` |
 | お知らせ（承認の頼み、ぶつかった段落、ロック、ログイン切れ、容量、知らない端末など） | `notices.rs` `alert` | 対応済み | `Alert`・`Button` |
 | 新しい端末を承認する窓 | `notices.rs` `approval`・`dialog` | 対応済み | `Dialog`・`OTPInput`・`Loader`・`Button` |
+| 本棚の題の横の、Fuminel の印 | `shell.rs` `top_left`、`logo.rs` `mark` | 対象外 | このアプリだけの絵 |
 | ゴミ箱の見出し | `shell.rs` `trash` | 対応済み | `PanelHeading` |
 | 帯・サイドバー・執筆面・下のバーの配置と、本棚・設定の面の枠 | `shell.rs` `render`、`frame.rs` | 対象外 | このアプリだけの配置 |
 
@@ -35,6 +36,7 @@
 | ログインを切り替えられなかったわけと、開き直すボタン | `root.rs` `render` | 対応済み | `Alert`・`Button` |
 | 承認してもらう QR | `qr.rs` | 仮実装 | 未作成 |
 | 24語のコピーとダウンロード、確かめる欄、入力する欄 | `recovery.rs` `NewWords`・`OldWords` | 対応済み | `form::Input`・`form::Textarea`・`Button` |
+| 札の中の、Fuminel の印 | `gate.rs` `card`・`body`、`logo.rs` `mark` | 対象外 | このアプリだけの絵 |
 | ログインの札の枠、24語の並べ方 | `gate.rs` `card`、`recovery.rs` `sheet` | 対象外 | このアプリだけの配置 |
 
 ## 設定（`crates/app/src/settings.rs` と `settings/`）

@@ -91,7 +91,7 @@ PROFILE="$profile" SITE="$site" node -e '
   const { BROTLI_PARAM_QUALITY } = zlib.constants
   const quality = PROFILE === "release" ? 11 : 5
   for (const file of [...list("."), ...list(app), ...list(fonts)]) {
-    if (!/\.(wasm|js|html|txt|otf|webmanifest)$/.test(file)) continue
+    if (!/\.(wasm|js|html|txt|otf|webmanifest|svg)$/.test(file)) continue
     const bytes = read(file)
     const params = { [BROTLI_PARAM_QUALITY]: quality }
     fs.writeFileSync(path.join(SITE, `${file}.br`), zlib.brotliCompressSync(bytes, { params }))

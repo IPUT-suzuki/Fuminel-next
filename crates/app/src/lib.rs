@@ -17,6 +17,7 @@ mod host;
 mod items;
 mod library;
 mod login;
+mod logo;
 mod look;
 mod notices;
 mod openings;

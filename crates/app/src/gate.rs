@@ -31,6 +31,7 @@ use crate::{
     frame::is_compact,
     host,
     login::{self, Kept, Sender, Wire},
+    logo,
     qr::qr,
     recovery::{NewWords, OldWords, Typed, Written, actions, message, note},
     remains::Remains,
@@ -854,7 +855,21 @@ impl Gate {
                 .into_any_element(),
             Step::Code(_) => column
                 .items_center()
-                .child(self.code.clone())
+                .child(
+                    // 番号のカードと同じ幅にして、その左上に印を重ねる。
+                    div()
+                        .relative()
+                        .w_full()
+                        .max_w(px(356.))
+                        .child(self.code.clone())
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(24.))
+                                .left(px(24.))
+                                .child(logo::mark(px(24.), cx)),
+                        ),
+                )
                 .child(
                     button("other-email", "メールアドレスを変える", ButtonVariant::Ghost).on_click(
                         cx.listener(|gate, _, _, cx| {
@@ -1026,9 +1041,13 @@ impl Gate {
             .gap(px(16.))
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
                     .text_size(px(18.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.title()),
+                    .child(logo::mark(px(24.), cx))
+                    .child(div().min_w_0().child(self.title())),
             )
             .children(self.reason.clone().map(|reason| {
                 Alert::new("gate-reason")

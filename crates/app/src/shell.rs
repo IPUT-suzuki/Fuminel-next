@@ -22,6 +22,7 @@ use crate::{
     desk::{Desk, OpenRight, Tabs},
     frame::{TOP_HEIGHT, is_compact, kept, side_panel},
     library::{self, Erased, Library, OpenWork},
+    logo,
     notices::Notices,
     outline::{self, Grabbed, Outline, Revised, Selected},
     plugins::{Entry, Plugins},
@@ -586,6 +587,7 @@ impl Shell {
 
     fn top_left(&self, compact: bool, open: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let shell = cx.entity();
+        let home = self.open.is_none() && !self.settings_open;
         let title = match self.open {
             _ if self.settings_open => "設定".into(),
             Some(work) => self.library.read(cx).name(work),
@@ -619,9 +621,12 @@ impl Shell {
                         .min_w_0()
                         .pl(px(17.))
                         .pr(px(8.))
-                        .truncate()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(title),
+                        .children(home.then(|| logo::mark(px(16.), cx)))
+                        .child(div().min_w_0().truncate().child(title)),
                 )
             })
     }
