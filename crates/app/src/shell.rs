@@ -107,6 +107,12 @@ impl Shell {
         let plugins = cx.new(|cx| Plugins::new(plugins, cx));
         let switched = cx.observe_in(&plugins, window, |shell, _, window, cx| {
             shell.refresh_plugins(window, cx);
+            // オフになったプラグインの面は、もう無い。
+            if let Some(Panel::Plugin { plugin, item }) = shell.panel
+                && shell.plugin_panel(plugin, item, cx).is_none()
+            {
+                shell.panel = None;
+            }
             cx.notify();
         });
         let library = cx.new(|cx| Library::new(window, cx));
