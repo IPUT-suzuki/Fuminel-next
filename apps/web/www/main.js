@@ -116,6 +116,10 @@ try {
       set_visible(document.visibilityState !== 'hidden').catch(console.error)
     })
     addEventListener('pagehide', () => flush().catch(console.error))
+    // 「戻る」で来ると、離れたときの画面のまま出ることがある。Google へ移る途中で止まらないように、開き直す。
+    addEventListener('pageshow', (event) => {
+      if (event.persisted) location.reload()
+    })
     // 端末に残せていないときだけ、閉じる前に確かめる。
     addEventListener('beforeunload', (event) => {
       if (is_failed()) event.preventDefault()

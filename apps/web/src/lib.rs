@@ -8,7 +8,7 @@ use gpui::{App, Application, AsyncApp};
 use gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
 use js_sys::Promise;
 use wasm_bindgen::{JsCast, prelude::*};
-use wasm_bindgen_futures::{JsFuture, future_to_promise};
+use wasm_bindgen_futures::{JsFuture, future_to_promise, spawn_local};
 
 /// 値は `localStorage` に、作品は IndexedDB に残し、フォントは配信元から取る。
 struct Browser {
@@ -388,9 +388,13 @@ impl Host for Browser {
     }
 
     fn visit(&self, url: &str) {
-        if let Some(window) = web_sys::window() {
-            let _ = window.location().set_href(url);
-        }
+        let url = url.to_owned();
+        // 移る前に、ブラウザがその場で `is_failed` を呼ぶ。いまの処理が終わってから移らないと、二重に借りて落ちる。
+        spawn_local(async move {
+            if let Some(window) = web_sys::window() {
+                let _ = window.location().set_href(&url);
+            }
+        });
     }
 
     fn address(&self) -> String {
