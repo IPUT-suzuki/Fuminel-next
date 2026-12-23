@@ -130,7 +130,8 @@ pub(crate) async fn enter(request: Request, cx: &AsyncApp) -> Result<Session, Lo
         before.is_some_and(|before| before.account != session.account) && kept.can_open()
     };
     if kept.is_ok_and(|kept| !other(&kept)) {
-        keep_session(Some(&session), cx).await;
+        // 残せなければ、次に開くときにログインし直すことになるだけ。
+        let _ = keep_session(Some(&session), cx).await;
     }
     Ok(session)
 }
@@ -187,9 +188,8 @@ async fn keep(name: &str, secret: Option<Vec<u8>>, cx: &AsyncApp) -> Result<(), 
     cx.update(|cx| host::get(cx).keep(name, secret)).await
 }
 
-pub(crate) async fn keep_session(session: Option<&Session>, cx: &AsyncApp) {
-    // 残せなければ、次に開くときにログインし直すことになるだけ。
-    let _ = keep(SESSION, session.map(Session::to_bytes), cx).await;
+pub(crate) async fn keep_session(session: Option<&Session>, cx: &AsyncApp) -> Result<(), String> {
+    keep(SESSION, session.map(Session::to_bytes), cx).await
 }
 
 /// 加わらずにやめたログインの印を、端末から消す。この端末で開けるアカウントの印は残す。
@@ -200,7 +200,7 @@ pub(crate) async fn drop_session(session: &Session, cx: &AsyncApp) {
     let same = kept.session.as_ref();
     let same = same.is_some_and(|kept| kept.account == session.account);
     if same && !kept.can_open() {
-        keep_session(None, cx).await;
+        let _ = keep_session(None, cx).await;
     }
 }
 

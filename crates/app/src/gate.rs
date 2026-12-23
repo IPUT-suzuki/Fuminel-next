@@ -48,6 +48,9 @@ const PAIR: &str = "#pair=";
 const UNSENT: &str = "まだクラウドに送っていない文もあります。";
 const LOST: &str = "まだクラウドに送っていない文があります。消すと、その文は元に戻せません。";
 
+const KEYS: &str =
+    "消すと、前のアカウントをもう一度使うには、ログインと承認か、復元コードが要ります。";
+
 /// ログインと手続きが終わった。
 ///
 /// `None` なら、ログインしないで端末の作品を開く。
@@ -92,7 +95,7 @@ pub(crate) struct Gate {
     error: Option<SharedString>,
     /// この画面に戻ったわけ。
     reason: Option<SharedString>,
-    /// 鍵が無く、もうこの端末では開けない作品の写し。
+    /// もうこの端末では開けない作品の写しと、使っていない鍵。
     remains: Option<Remains>,
     /// この端末で、いま開けるアカウント。
     current: Option<Account>,
@@ -267,10 +270,11 @@ impl Gate {
         cx.notify();
     }
 
-    /// もう開けない作品の写しが残っているかを調べる。
+    /// もう開けない作品の写しが残っているかを調べる。いま開けるアカウントが無ければ、鍵のあるものも含める。
     fn find_remains(&self, cx: &mut Context<Self>) {
+        let unused = self.current.is_none();
         cx.spawn(async move |gate, cx| {
-            let found = Remains::find(|_, has_key| !has_key, cx).await;
+            let found = Remains::find(|_, has_key| unused || !has_key, cx).await;
             let _ = gate.update(cx, |gate, cx| {
                 gate.remains = found.ok().flatten();
                 cx.notify();
@@ -576,6 +580,8 @@ impl Gate {
     }
 
     /// 加わり終えた。ほかのアカウントから替わるなら、残っているものを消すかを先に聞く。
+    ///
+    /// 鍵はもう残してあるので、ここからは「もう一度試す」で続きから進める。
     async fn enter(
         gate: &WeakEntity<Self>,
         session: Session,
@@ -583,24 +589,41 @@ impl Gate {
         cx: &mut AsyncApp,
     ) {
         let me = login::account_name(&session.account);
-        let current = gate.read_with(cx, |gate, _| gate.current);
+        let current = gate.update(cx, |gate, cx| {
+            gate.step = Step::Busy("開いています");
+            cx.notify();
+            gate.current
+        });
         let remains = match current.is_ok_and(|current| current == Some(session.account)) {
-            true => None,
-            false => Remains::find(|account, _| account != me, cx)
-                .await
-                .ok()
-                .flatten(),
+            true => Ok(None),
+            false => Remains::find(|account, _| account != me, cx).await,
         };
-        let Some(remains) = remains else {
-            return Self::open(gate, session, identity, None, cx).await;
-        };
+        match remains {
+            Ok(None) => Self::open(gate, session, identity, None, cx).await,
+            Ok(Some(remains)) => {
+                let _ = gate.update(cx, |gate, cx| {
+                    gate.step = Step::Switch(Box::new((session, identity)), remains);
+                    cx.notify();
+                });
+            }
+            Err(_) => Self::retry(
+                gate,
+                "前のアカウントのものが残っているかを、調べられませんでした。もう一度お試しください",
+                cx,
+            ),
+        }
+    }
+
+    fn retry(gate: &WeakEntity<Self>, error: &'static str, cx: &mut AsyncApp) {
         let _ = gate.update(cx, |gate, cx| {
-            gate.step = Step::Switch(Box::new((session, identity)), remains);
+            gate.step = Step::Retry;
+            gate.error = Some(error.into());
             cx.notify();
         });
     }
 
-    /// ログインの印をこのアカウントのものに替えて、使い始める。
+    /// ログインの印をこのアカウントのものに替えて、使い始める。替えられなければ、進まない。次に開いたときや
+    /// ほかの画面で、前のアカウントが開くことになる。
     async fn open(
         gate: &WeakEntity<Self>,
         session: Session,
@@ -608,7 +631,13 @@ impl Gate {
         erase: Option<Remains>,
         cx: &mut AsyncApp,
     ) {
-        login::keep_session(Some(&session), cx).await;
+        if login::keep_session(Some(&session), cx).await.is_err() {
+            return Self::retry(
+                gate,
+                "ログインを、この端末に残せませんでした。もう一度お試しください",
+                cx,
+            );
+        }
         let _ = gate.update(cx, |_, cx| {
             cx.emit(Entered(RefCell::new(Some((session, identity, erase)))));
         });
@@ -823,10 +852,12 @@ impl Gate {
                 )
                 .child(note("初めての方は、そのままアカウントを作れます。", cx).text_center())
                 .children(self.remains.as_ref().map(|remains| {
-                    let text = match remains.unsent {
-                        true => format!("この端末に、作品の写しが残っています。{UNSENT}"),
-                        false => "この端末に、作品の写しが残っています。".into(),
+                    let what = match remains.has_keys() {
+                        true => "前のアカウントの鍵や作品",
+                        false => "作品の写し",
                     };
+                    let unsent = if remains.unsent { UNSENT } else { "" };
+                    let text = format!("この端末に、{what}が残っています。{unsent}");
                     div()
                         .flex()
                         .items_center()
@@ -955,8 +986,10 @@ impl Gate {
                 .into_any_element(),
             Step::Switch(_, remains) => column
                 .child(note(
-                    "前に使っていたアカウントの鍵や作品が、この端末に残っています。ほかの人も使う端末なら、\
-                     消してください。消すと、前のアカウントをもう一度使うには、ログインと承認か、復元コードが要ります。",
+                    format!(
+                        "前に使っていたアカウントの鍵や作品が、この端末に残っています。ほかの人も使う端末なら、\
+                         消してください。{KEYS}"
+                    ),
                     cx,
                 ))
                 .children(remains.unsent.then(|| message("unsent", LOST)))
@@ -975,6 +1008,12 @@ impl Gate {
                      アカウントを削除していれば、ここにある写しが最後のものです。",
                     cx,
                 ))
+                .children(
+                    self.remains
+                        .as_ref()
+                        .is_some_and(Remains::has_keys)
+                        .then(|| note(KEYS, cx)),
+                )
                 .children(
                     self.remains
                         .as_ref()
@@ -1048,6 +1087,8 @@ impl Gate {
     /// 題と中身を載せる札。
     fn card(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
+        // 進めている途中と、加わり終えたあとは、やめさせない。やめたつもりでも、鍵が残る。
+        let can_leave = !matches!(self.step, Step::Busy(_) | Step::Switch(..));
         let account = self.session.as_ref().map(|session| {
             div()
                 .flex()
@@ -1055,15 +1096,15 @@ impl Gate {
                 .justify_between()
                 .gap(px(8.))
                 .child(note(session.email.clone(), cx).min_w_0().truncate())
-                .child(
+                .children(can_leave.then(|| {
                     div().flex_none().child(
                         Button::new("other-account")
                             .label("別のアカウント")
                             .size(ButtonSize::Sm)
                             .variant(ButtonVariant::Ghost)
                             .on_click(cx.listener(|gate, _, _, cx| gate.log_out(cx))),
-                    ),
-                )
+                    )
+                }))
         });
         div()
             .w_full()

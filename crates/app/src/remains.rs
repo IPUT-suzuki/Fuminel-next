@@ -77,6 +77,11 @@ async fn scan(cx: &AsyncApp) -> Result<Shelves, String> {
 }
 
 impl Remains {
+    /// 鍵も残っている。消すと、もう一度使うには承認か復元コードが要ることを、利用者に伝える。
+    pub fn has_keys(&self) -> bool {
+        !self.accounts.is_empty()
+    }
+
     /// `which` に当たるアカウントのもの。`which` には、アカウントの名前と、鍵もあるかを渡す。
     pub async fn find(
         which: impl Fn(&str, bool) -> bool,
