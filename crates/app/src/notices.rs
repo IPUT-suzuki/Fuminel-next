@@ -13,7 +13,7 @@ use gpui::{
 use crate::{
     cloud::{self, Act, Cloud, Halt, Stage},
     conflict, document,
-    outline::Outline,
+    outline::{Outline, Revised},
     recovery::{actions, message, note},
     root::Root,
 };
@@ -39,11 +39,11 @@ impl Notices {
         if self.outline != outline {
             self._outline = outline
                 .as_ref()
-                .map(|outline| cx.observe(outline, |_, _, cx| cx.notify()));
+                .map(|outline| cx.subscribe(outline, |_, _, _: &Revised, cx| cx.notify()));
             self.outline = outline;
             self.choosing = false;
+            cx.notify();
         }
-        cx.notify();
     }
 
     fn alert(

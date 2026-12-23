@@ -6,6 +6,7 @@ use fuminel_core::{Field, Id, Parent, Replica, State};
 use gpui::SharedString;
 
 /// 章と話に共通のもの。
+#[derive(PartialEq)]
 pub(crate) struct Entry {
     pub id: Id,
     pub title: SharedString,
@@ -90,14 +91,20 @@ impl Contents {
     }
 
     /// 文書の中身に合わせる。変わっていない本文は、作り直さない。
-    pub fn update(&mut self, replica: &Replica) {
+    ///
+    /// 並びか名前か印が変わったら `true`。本文だけなら `false`。
+    pub fn update(&mut self, replica: &Replica) -> bool {
         let state = replica.state();
         let before = std::mem::take(&mut self.chapters);
-        let mut texts: HashMap<Id, (SharedString, u64)> = before
-            .into_iter()
-            .flat_map(|chapter| chapter.episodes)
-            .map(|episode| (episode.entry.id, (episode.text, episode.revision)))
-            .collect();
+        let mut texts: HashMap<Id, (SharedString, u64)> = HashMap::new();
+        let mut entries = Vec::new();
+        for chapter in before {
+            entries.push(chapter.entry);
+            for episode in chapter.episodes {
+                texts.insert(episode.entry.id, (episode.text, episode.revision));
+                entries.push(episode.entry);
+            }
+        }
         let children = state.children();
         let of = |parent| children.get(&parent).into_iter().flatten().copied();
         let mut episode = |id| {
@@ -116,6 +123,15 @@ impl Contents {
                 episodes: of(Parent::Node(id)).map(&mut episode).collect(),
             })
             .collect();
+        !self.entries().eq(&entries)
+    }
+
+    /// すべての章と話を、上から順に。
+    fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.chapters.iter().flat_map(|chapter| {
+            let episodes = chapter.episodes.iter().map(|episode| &episode.entry);
+            std::iter::once(&chapter.entry).chain(episodes)
+        })
     }
 
     /// ゴミ箱に入れていない章。
@@ -133,11 +149,7 @@ impl Contents {
     }
 
     pub fn entry(&self, id: Id) -> Option<&Entry> {
-        let entries = self.chapters.iter().flat_map(|chapter| {
-            let episodes = chapter.episodes.iter().map(|episode| &episode.entry);
-            std::iter::once(&chapter.entry).chain(episodes)
-        });
-        entries.into_iter().find(|entry| entry.id == id)
+        self.entries().find(|entry| entry.id == id)
     }
 
     /// 一覧に出す名前。

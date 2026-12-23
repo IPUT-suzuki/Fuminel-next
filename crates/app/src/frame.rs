@@ -1,7 +1,7 @@
 //! どの画面でも使う、面の形と大きさ。
 
 use egpui::Theme;
-use gpui::{Div, Stateful, Window, div, prelude::*, px};
+use gpui::{Div, Stateful, StyleRefinement, Window, div, prelude::*, px};
 
 /// 左上の段と、執筆面のタブの段の高さ。
 pub(crate) const TOP_HEIGHT: f32 = 36.;
@@ -30,6 +30,13 @@ pub(crate) fn page_frame(compact: bool, theme: &Theme) -> Div {
                 .border_r_1()
                 .border_b_1()
         })
+}
+
+/// 変わっていなければ、前に描いたものをそのまま使う面の大きさ。入れ物いっぱいに広げる。
+///
+/// 描くときに読むものが変わったら、その面が自分で知らせる。大きさが変わったときは、知らせなくてよい。
+pub(crate) fn kept() -> StyleRefinement {
+    StyleRefinement::default().min_w_0().size_full()
 }
 
 /// 帯の右隣に出す面。

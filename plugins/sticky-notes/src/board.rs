@@ -67,6 +67,7 @@ pub struct Board {
     /// マウスが近づいている耳。
     hover: Option<u64>,
     _items: Subscription,
+    _frame: Subscription,
 }
 
 impl Board {
@@ -93,6 +94,7 @@ impl Board {
             drag: None,
             hover: None,
             _items: watch,
+            _frame: cx.observe_global::<Frame>(|_, cx| cx.notify()),
         };
         board.follow(window, cx);
         board

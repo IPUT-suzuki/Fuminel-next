@@ -97,7 +97,9 @@ pub struct Contributions {
 }
 
 /// 重ねる層の下にあるものの場所。窓の左上から測る。
-#[derive(Clone, Default)]
+///
+/// 変わったときだけ書き換える。描くときに読む層は、`observe_global` で知らせを受けて描き直す。
+#[derive(Clone, Default, PartialEq)]
 pub struct Frame {
     /// 左の帯の幅。設定などを開くボタンが並ぶので、隠したままにしない。
     pub rail_width: Pixels,

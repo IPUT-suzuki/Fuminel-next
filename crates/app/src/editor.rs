@@ -14,7 +14,7 @@ use gpui::{
 use crate::{
     display::Display,
     frame::is_compact,
-    outline::Outline,
+    outline::{Outline, Revised},
     scroll::stop_at_ends,
     vertical::{Focused, VerticalText},
 };
@@ -58,7 +58,7 @@ impl Editor {
         let mirror = Mirror::new(episode, document.replica());
         let text = mirror.text().to_owned();
         // 同じ話を左右に開いているときのもう片方や、ほかの端末で書いた文を写す。
-        let changed = cx.observe(&outline, |editor, _, cx| {
+        let changed = cx.subscribe(&outline, |editor, _, _: &Revised, cx| {
             editor.follow_lock(cx);
             editor.sync(cx);
         });
@@ -295,7 +295,7 @@ impl Horizontal {
         }
         if y != before {
             self.scroll.set_offset(point(px(0.), y));
-            window.on_next_frame(|window, _| window.refresh());
+            window.request_animation_frame();
         }
     }
 

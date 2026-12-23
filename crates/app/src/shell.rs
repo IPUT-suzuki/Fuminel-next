@@ -19,10 +19,10 @@ use crate::{
     assets::PANEL_RIGHT,
     cloud,
     desk::{Desk, OpenRight},
-    frame::{TOP_HEIGHT, is_compact, side_panel},
+    frame::{TOP_HEIGHT, is_compact, kept, side_panel},
     library::{self, Erased, Library, OpenWork},
     notices::Notices,
-    outline::{self, Grabbed, Outline, Selected},
+    outline::{self, Grabbed, Outline, Revised, Selected},
     plugins::{Entry, Plugins},
     settings::{self, Chosen, Settings},
     shortcuts::{Command, Keys, Shortcuts},
@@ -71,7 +71,7 @@ struct Writing {
     desk: Entity<Desk>,
     /// プラグインが差し込むものと、作ったときに許されていたこと。`Plugins::entries` と同じ順に並べる。
     contributions: Vec<(Access, Contributions)>,
-    _events: [Subscription; 4],
+    _events: [Subscription; 5],
 }
 
 pub(crate) struct Shell {
@@ -214,6 +214,12 @@ impl Shell {
             },
         );
         let changed = cx.observe(&outline, |_, _, cx| cx.notify());
+        // 選ばれなかった文も、ゴミ箱に出している。
+        let revised = cx.subscribe(&outline, |shell, _, _: &Revised, cx| {
+            if shell.panel == Some(Panel::Trash) {
+                cx.notify();
+            }
+        });
         let desk = cx.new(|cx| Desk::new(outline.clone(), window, cx));
         let open_right = cx.subscribe(&desk, |shell, _, _: &OpenRight, cx| {
             shell.set_right_open(true, cx);
@@ -228,7 +234,7 @@ impl Shell {
                 .iter()
                 .map(|entry| (entry.access, entry.contribute(&document, window, cx)))
                 .collect(),
-            _events: [selected, grabbed, changed, open_right],
+            _events: [selected, grabbed, changed, revised, open_right],
         }
     }
 
@@ -598,7 +604,10 @@ impl Shell {
             .child(
                 canvas(
                     |bounds, _, cx| {
-                        cx.global_mut::<Frame>().left_edge = bounds.top()..bounds.bottom();
+                        let left_edge = bounds.top()..bounds.bottom();
+                        if cx.global::<Frame>().left_edge != left_edge {
+                            cx.global_mut::<Frame>().left_edge = left_edge;
+                        }
                     },
                     |_, _, _, _| (),
                 )
@@ -733,7 +742,7 @@ impl Render for Shell {
             Some(Panel::Plugin { plugin, item }) => self.plugin_panel(plugin, item, cx),
             None => self.sidebar_open(compact).then(|| match self.writing() {
                 _ if self.settings_open => settings::side(&self.settings, cx),
-                Some(writing) => writing.outline.clone().into_any_element(),
+                Some(writing) => writing.outline.clone().cached(kept()).into_any_element(),
                 None => library::side(&self.library, cx).into_any_element(),
             }),
         };
@@ -744,9 +753,14 @@ impl Render for Shell {
         let widths = self.widths(window);
         let left_width = px(RAIL_WIDTH + widths.left.unwrap_or(0.));
         let status = px(if compact { 0. } else { STATUS_HEIGHT });
-        let frame = cx.global_mut::<Frame>();
-        frame.rail_width = px(RAIL_WIDTH);
-        frame.right_edge = px(TOP_HEIGHT)..window.viewport_size().height - status;
+        let frame = Frame {
+            rail_width: px(RAIL_WIDTH),
+            left_edge: cx.global::<Frame>().left_edge.clone(),
+            right_edge: px(TOP_HEIGHT)..window.viewport_size().height - status,
+        };
+        if *cx.global::<Frame>() != frame {
+            cx.set_global(frame);
+        }
         let writing = self.writing_shown();
         let outline = self.writing().map(|writing| writing.outline.clone());
         let outline = outline.filter(|_| writing);
@@ -792,7 +806,7 @@ impl Render for Shell {
             .contributed(cx)
             .filter(|_| writing)
             .filter_map(|(_, contributions)| contributions.overlay.clone())
-            .map(|overlay| div().absolute().inset_0().child(overlay))
+            .map(|overlay| div().absolute().inset_0().child(overlay.cached(kept())))
             .collect();
         let width = f32::from(window.viewport_size().width - left_width);
         let page = match self.writing() {
@@ -803,7 +817,7 @@ impl Render for Shell {
                 });
                 self.settings.clone().into_any_element()
             }
-            Some(writing) => writing.desk.clone().into_any_element(),
+            Some(writing) => writing.desk.clone().cached(kept()).into_any_element(),
             None => {
                 self.library.update(cx, |library, _| library.width = width);
                 self.library.clone().into_any_element()

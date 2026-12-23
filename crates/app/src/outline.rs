@@ -87,6 +87,9 @@ pub(crate) struct Grabbed {
     pub moved: bool,
 }
 
+/// 文書が変わった。本文だけが変わったときは、目次を描き直さずに、これだけを知らせる。
+pub(crate) struct Revised;
+
 /// 本文に書いた字数。
 pub(crate) struct Wrote(pub usize);
 
@@ -118,6 +121,7 @@ impl EventEmitter<Selected> for Outline {}
 impl EventEmitter<Grabbed> for Outline {}
 impl EventEmitter<Sent> for Outline {}
 impl EventEmitter<Wrote> for Outline {}
+impl EventEmitter<Revised> for Outline {}
 
 impl Outline {
     pub fn new(document: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -168,8 +172,10 @@ impl Outline {
         let replica = self.document.read(cx).replica();
         if self.revision != replica.revision() {
             self.revision = replica.revision();
-            self.contents.update(replica);
-            cx.notify();
+            if self.contents.update(replica) {
+                cx.notify();
+            }
+            cx.emit(Revised);
         }
     }
 

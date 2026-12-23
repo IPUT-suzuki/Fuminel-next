@@ -1011,7 +1011,7 @@ impl Render for Desk {
                 column(index, page)
             })
             .collect();
-        div()
+        let desk = div()
             .relative()
             .flex_1()
             .min_w_0()
@@ -1048,6 +1048,7 @@ impl Render for Desk {
             )
             .children(drop.and_then(|drop| self.landing(drop, split)))
             .children(drag.map(|drag| self.lifted(drag, cx)))
-            .children(self.menu(compact, cx))
+            .children(self.menu(compact, cx));
+        div().size_full().flex().child(desk)
     }
 }
