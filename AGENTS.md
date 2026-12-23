@@ -90,3 +90,9 @@ export FUMINEL_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55439/postgr
 cargo test --workspace        # 上の環境変数が無ければ、サーバーの試験は飛ばす
 cd apps/web/e2e && npm ci && npx playwright install chromium webkit && npm test -- chromium webkit cloud
 ```
+
+## レビュー
+
+コードやセキュリティのレビューでは、**Codex も Claude 版の書式を使う**。最初に[レビューのルール](docs/review.md) と [Claude 版の共通テンプレート](docs/review-template.md) を読み、テンプレートを `docs/reviews/` に複製して書く。結果はこのフォルダだけに置き、GitHub には公開しない。
+
+9章の見出しと順番を保つ。第4章では対応状況を冒頭にまとめ、重大・高・中は個別に、低・要確認はそれぞれ1件1行の表で書く。提出前にテンプレートと照合する。

@@ -1,2 +1,4 @@
 /target/
 node_modules/
+# レビューの結果は公開しない
+/docs/reviews
