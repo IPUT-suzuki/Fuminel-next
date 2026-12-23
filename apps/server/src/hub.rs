@@ -768,8 +768,54 @@ fn check_device(device: NewDevice) -> Result<NewDevice, Leave> {
     Ok(NewDevice { label, ..device })
 }
 
-/// 端末の名前。ほかの端末の画面に出るので、見えない文字は外す。
+/// 端末の名前。ほかの端末の画面に出るので、見えない文字と、向きを変える文字は外す。
 fn clean(label: &str) -> String {
-    let label = label.chars().filter(|c| !c.is_control());
-    label.take(LABEL_LENGTH).collect()
+    let all: Vec<char> = label.chars().collect();
+    let joins = |at: usize| {
+        let around = at
+            .checked_sub(1)
+            .and_then(|at| all.get(at))
+            .zip(all.get(at + 1));
+        around.is_some_and(|(before, after)| is_emoji(*before) && is_emoji(*after))
+    };
+    let shown = |(at, c): (usize, &char)| match c {
+        // いくつかをつないで1つにした絵文字は、ばらさない。
+        '\u{200d}' => joins(at),
+        c => !c.is_control() && !is_format(*c),
+    };
+    let kept = all.iter().enumerate().filter(|each| shown(*each));
+    let label: String = kept.map(|(_, c)| c).take(LABEL_LENGTH).collect();
+    label.trim_end_matches('\u{200d}').into()
+}
+
+fn is_emoji(c: char) -> bool {
+    matches!(c, '\u{2190}'..='\u{21ff}' | '\u{2300}'..='\u{23ff}' | '\u{2600}'..='\u{27bf}'
+        | '\u{2b00}'..='\u{2bff}' | '\u{fe0f}' | '\u{1f000}'..='\u{1faff}')
+}
+
+/// 書式の文字（Unicode の Cf）と、行と段落を分ける文字。
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}'
+        | '\u{890}'..='\u{891}' | '\u{8e2}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e007f}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_label_keeps_only_what_is_seen() {
+        for (label, shown) in [
+            ("太郎の iPhone（ガ）", "太郎の iPhone（ガ）"),
+            ("👨‍👩‍👧と❤️‍🔥", "👨‍👩‍👧と❤️‍🔥"),
+            ("Mac\u{202e}\u{200b}\u{feff}\n", "Mac"),
+            ("i\u{200d}Pad\u{200d}", "iPad"),
+        ] {
+            assert_eq!(clean(label), shown);
+        }
+        assert_eq!(clean(&"あ".repeat(99)).chars().count(), LABEL_LENGTH);
+    }
 }
