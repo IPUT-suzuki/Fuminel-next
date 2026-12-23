@@ -782,13 +782,18 @@ impl Replica {
             Some(bytes) => unpack(bytes).ok_or_else(|| Unreadable("lasts".into()))?,
             None => BTreeMap::new(),
         };
-        let forked = self.lasts.iter().any(|(by, mine)| {
+        let lost = self.lasts.iter().any(|(by, mine)| {
             theirs.get(by).is_none_or(|theirs| {
                 theirs.count < mine.count
                     || theirs.count == mine.count && theirs.digest != mine.digest
             })
         });
-        Ok(forked)
+        // 手元の番号までの変更は、すべて当ててある。知らない変更がその中にあれば、別の続き。
+        let strange = theirs.iter().any(|(by, theirs)| {
+            let mine = self.lasts.get(by).map_or(0, |mine| mine.count);
+            theirs.count > mine && theirs.seq <= self.seq
+        });
+        Ok(lost || strange)
     }
 
     /// 部分 `name` にあるものを、確定した中身から外す。

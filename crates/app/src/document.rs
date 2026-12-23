@@ -537,12 +537,12 @@ impl Document {
             self.late = true;
             return;
         }
-        let (seq, sent) = (self.replica.seq(), self.replica.sent().cloned());
+        let (place, sent) = (self.place(), self.replica.sent().cloned());
         if self.stamp == *before && self.replica.follow(parts) {
             self.stamp = stamp;
             // ほかの画面が、残せなかった分も残してくれた。
             self.failed &= self.replica.is_dirty();
-            self.followed(seq, sent, cx);
+            self.followed(place, sent, cx);
         } else {
             self.catch_up_later(cx);
         }
@@ -596,7 +596,7 @@ impl Document {
                 return Ok(());
             }
             document.outdated = false;
-            let (seq, sent) = (document.replica.seq(), document.replica.sent().cloned());
+            let (place, sent) = (document.place(), document.replica.sent().cloned());
             let read = kept.and_then(|kept| {
                 if lost? {
                     // 空のものに合わせると、開いている文まで消える。手元にあるものを、すべて残し直す。
@@ -612,13 +612,24 @@ impl Document {
             });
             document.late = false;
             document.failed = read.is_err();
-            document.followed(seq, sent, cx);
+            document.followed(place, sent, cx);
             read
         })
     }
 
-    /// 合わせたあとの片付け。`seq` と `sent` は、合わせる前のもの。
-    fn followed(&mut self, seq: u64, sent: Option<Batch>, cx: &mut Context<Self>) {
+    /// クラウドの変更を何番まで当てたかと、その照合値。
+    fn place(&self) -> (u64, Option<[u8; 8]>) {
+        let seq = self.replica.seq();
+        (seq, self.replica.trace(seq))
+    }
+
+    /// 合わせたあとの片付け。`place` と `sent` は、合わせる前のもの。
+    fn followed(
+        &mut self,
+        place: (u64, Option<[u8; 8]>),
+        sent: Option<Batch>,
+        cx: &mut Context<Self>,
+    ) {
         if self.replica.sent() != sent.as_ref() {
             self.in_charge = false;
         }
@@ -631,7 +642,9 @@ impl Document {
             // ほかの画面が代わりに残した分を、控えから外す。
             self.jot(cx);
         }
-        let back = self.replica.seq() < seq;
+        // 番号が同じでも、クラウドが前の状態に戻る前のものに合わせたら、続きをつなげない。
+        let now = self.place();
+        let back = now.0 < place.0 || now.0 == place.0 && now.1 != place.1;
         cx.emit(Followed { back });
         cx.notify();
     }
