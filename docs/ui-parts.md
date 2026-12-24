@@ -14,7 +14,7 @@
 
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
-| 左の帯と、その上のボタン | `shell.rs` `rail_button` | 対応済み | `IconButton` |
+| 左の帯のボタンと、その名前（帯を広げている間は横に、ほかは吹き出しで出す） | `shell.rs` `rail`・`rail_button` | 対応済み | `IconButton` |
 | 右のサイドバーを開く・閉じるボタン | `shell.rs` `right`、`desk.rs` `tabs` | 対応済み | `IconButton` |
 | 右のサイドバーの空のときの文 | `shell.rs` `right` | 対応済み | `PanelNote` |
 | サイドバーの幅を変える境目 | `shell.rs` `handles` | 対応済み | `ResizeHandle` |
@@ -57,7 +57,7 @@
 | クラウドを使わない設定のときの、アカウントの文 | `account.rs` `account_page` | 対応済み | `PanelNote` |
 | アカウントの項目とボタン | `account.rs` `account_page` | 対応済み | `SettingGroup`・`SettingRow`・`Button` |
 | 端末を外す・復元コード・ログアウト・削除の窓 | `account.rs` `account_dialog` | 対応済み | `Dialog`・`Button`・`form::Checkbox` |
-| 明るさ・書体・はじめの向きの項目 | `display.rs` `page`・`choice` | 対応済み | `SettingGroup`・`SettingRow`・`chart::SegmentedControl`。書体は `form::Select` |
+| 明るさ・左の帯・書体・はじめの向きの項目 | `display.rs` `page`・`choice` | 対応済み | `SettingGroup`・`SettingRow`・`chart::SegmentedControl`。左の帯は `StretchSwitch`、書体は `form::Select` |
 | 文字の大きさ・行間・最大字数の項目と、「詳細」で開くスライダーと数字の欄 | `display.rs` `Fields` | 対応済み | `SettingRow`・`chart::SegmentedControl`・`Button`・`WaveSlider`・`NumberField` |
 | 本文の見え方の見本 | `display.rs` `page` | 対象外 | 本文と同じ字の大きさ・書体・行間で文を出すだけの枠 |
 | ショートカットの一覧とキーを変えるボタン | `shortcuts.rs` `shortcuts_page`・`shortcut_row` | 対応済み | `SettingGroup`・`SettingRow`・`Button` |

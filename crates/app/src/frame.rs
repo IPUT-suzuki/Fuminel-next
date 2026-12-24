@@ -5,6 +5,8 @@ use gpui::{Div, Stateful, StyleRefinement, Window, div, prelude::*, px};
 
 /// 左の帯の幅。
 pub(crate) const RAIL_WIDTH: f32 = 40.;
+/// ボタンの名前を出している間の、左の帯の幅。右隣の面にかぶせる。
+pub(crate) const WIDE_RAIL_WIDTH: f32 = 144.;
 /// 窓の一番下の、細い帯の高さ。狭い窓では出さない。
 pub(crate) const STATUS_HEIGHT: f32 = 24.;
 /// 左上の段と、執筆面のタブの段の高さ。

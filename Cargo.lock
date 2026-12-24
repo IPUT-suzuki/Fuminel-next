@@ -1426,7 +1426,7 @@ dependencies = [
 [[package]]
 name = "egpui"
 version = "0.3.5"
-source = "git+https://github.com/IPUT-suzuki/fuminel-egpui?rev=865e3cc346c038ce40eb2d2e20f19432ea2e6309#865e3cc346c038ce40eb2d2e20f19432ea2e6309"
+source = "git+https://github.com/IPUT-suzuki/fuminel-egpui?rev=608c1d271dafcf2c416b9776608d13e8b42a31e6#608c1d271dafcf2c416b9776608d13e8b42a31e6"
 dependencies = [
  "gpui",
  "image",

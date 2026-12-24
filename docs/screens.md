@@ -125,7 +125,7 @@ flowchart TD
 
 ## 本棚・執筆面・設定
 
-枠は `crates/app/src/shell.rs`。左の帯は、上が作品の中（執筆、資料、プラグイン）、下が作品の外（お知らせ、本棚、ゴミ箱、設定）。
+枠は `crates/app/src/shell.rs`。左の帯は、上が作品の中（執筆、資料、プラグイン）、下が作品の外（お知らせ、本棚、ゴミ箱、設定）。カーソルを乗せると、隣の面の上に広がって、ボタンの名前を出す（`desk-rail`）。押すか、カーソルが離れると戻る。設定の「表示」でオフにすると、広がらずに、名前を吹き出しで出す。
 
 ```mermaid
 flowchart LR
@@ -194,6 +194,7 @@ flowchart LR
 | <img src="screens/desk-right.png" width="420" alt="右のサイドバー"> | **右のサイドバー**（`desk-right`）<br>コード：`shell.rs` `right`<br><br>いまは中身が無い。 |
 | <img src="screens/desk-trash.png" width="420" alt="ゴミ箱（章と話）"> | **ゴミ箱（章と話）**（`desk-trash`）<br>コード：`shell.rs` `trash`<br><br>作品を開いているときは、その作品の章と話、ぶつかった段落で選ばなかった文、資料が並ぶ。章の行には、一緒に戻る話の数が出る。先に消した話は、別の行に出る。 |
 | <img src="screens/desk-erase.png" width="420" alt="章を完全に消す窓"> | **章を完全に消す窓**（`desk-erase`）<br>コード：`shell.rs` `erase_dialog`<br><br>章は、先にゴミ箱に入れた話も含めて、中の話ごと消える。 |
+| <img src="screens/desk-rail.png" width="420" alt="広げた左の帯"> | **広げた左の帯**（`desk-rail`）<br>コード：`shell.rs` `rail`<br><br>帯にカーソルを乗せている間だけ出る。本棚と設定でも同じ。 |
 | <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`<br><br>帯の資料のボタンで開け閉めする。押した資料は、話と同じようにタブに開き、左右にも並べられる。「新しい資料」で足すと、名前を付けてから本文を書ける。 |
 | <img src="screens/desk-material-menu.png" width="420" alt="資料のメニュー"> | **資料のメニュー**（`desk-material-menu`）<br>コード：`materials.rs` `menu`<br><br>分割して移動、名前を変更、カテゴリ、削除。カテゴリは「新しいカテゴリ」で作り、入っている資料が無くなると消える。 |
 | <img src="screens/desk-sticky.png" width="420" alt="付箋"> | **付箋**（`desk-sticky`）<br>コード：`plugins/sticky-notes`<br><br>プラグインをオンにすると、右端の束から引き出せる。 |
@@ -206,7 +207,7 @@ flowchart LR
 | 写真 | 画面と、そこからの行き先 |
 |---|---|
 | <img src="screens/settings-plugins.png" width="420" alt="プラグイン"> | **プラグイン**（`settings-plugins`）<br>コード：`settings/plugins.rs`<br><br>オンにすると、帯や執筆面に差し込まれる。 |
-| <img src="screens/settings-display.png" width="420" alt="表示"> | **表示**（`settings-display`）<br>コード：`settings/display.rs`<br><br>明るさ、書体、文字の大きさ、行間、1行の字数、はじめの向き。 |
+| <img src="screens/settings-display.png" width="420" alt="表示"> | **表示**（`settings-display`）<br>コード：`settings/display.rs`<br><br>明るさ、左の帯を広げるか、書体、文字の大きさ、行間、1行の字数、はじめの向き。 |
 | <img src="screens/settings-shortcuts.png" width="420" alt="ショートカット"> | **ショートカット**（`settings-shortcuts`）<br>コード：`settings/shortcuts.rs`<br><br>キーを押して割り当てを変える。 |
 | <img src="screens/account-top.png" width="420" alt="アカウント（上）"> | **アカウント（上）**（`account-top`）<br>コード：`settings/account.rs`<br><br>同期の様子、容量、ログイン中の端末、復元コード。クラウドを使わない設定では、説明の文だけになる（`narrow-settings`）。 |
 | <img src="screens/account-bottom.png" width="420" alt="アカウント（下）"> | **アカウント（下）**（`account-bottom`）<br>コード：`settings/account.rs`<br><br>ログアウトと削除。つながっていない間は、ボタンを押せない。 |

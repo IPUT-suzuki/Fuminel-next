@@ -2,7 +2,7 @@
 
 use egpui::{
     ActiveTheme, Button, ButtonSize, ButtonVariant, Icon, IconName, NumberField, SettingGroup,
-    SettingRow, WaveSlider,
+    SettingRow, StretchSwitch, WaveSlider,
     chart::SegmentedControl,
     form::{Select, SelectOption},
     number_field::NumberChanged,
@@ -255,16 +255,28 @@ pub(super) fn page(fields: &Fields, compact: bool, cx: &Context<Settings>) -> An
         .flex_col()
         .gap(px(18.))
         .child(
-            SettingGroup::new("画面").row(SettingRow::new("明るさ").control(choice(
-                "brightness",
-                display.brightness,
-                [
-                    (Brightness::System, "端末に合わせる"),
-                    (Brightness::Light, "明るい"),
-                    (Brightness::Dark, "暗い"),
-                ],
-                |display, brightness| display.brightness = brightness,
-            ))),
+            SettingGroup::new("画面")
+                .row(SettingRow::new("明るさ").control(choice(
+                    "brightness",
+                    display.brightness,
+                    [
+                        (Brightness::System, "端末に合わせる"),
+                        (Brightness::Light, "明るい"),
+                        (Brightness::Dark, "暗い"),
+                    ],
+                    |display, brightness| display.brightness = brightness,
+                )))
+                .row(
+                    SettingRow::new("左の帯を広げる")
+                        .description("カーソルを乗せると、ボタンの名前を出します。")
+                        .control(
+                            StretchSwitch::new("widens")
+                                .checked(display.widens)
+                                .on_change(|on: &bool, _, cx| {
+                                    display::change(cx, |display| display.widens = *on);
+                                }),
+                        ),
+                ),
         )
         .child(
             SettingGroup::new("本文")

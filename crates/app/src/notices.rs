@@ -685,7 +685,7 @@ pub(crate) fn dot(notices: &Entity<Notices>, cx: &App) -> Option<impl IntoElemen
         div()
             .absolute()
             .top(px(7.))
-            .right(px(8.))
+            .left(px(22.))
             .child(StatusDot::new("unsettled", color))
     })
 }

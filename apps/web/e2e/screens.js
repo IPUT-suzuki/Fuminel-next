@@ -166,6 +166,7 @@ const scenes = {
     const page = await open(url)
     await write(page)
     await shoot(page, 'desk-text')
+    await shoot(page, 'desk-rail', RAIL.materials)
     await shortcut(page, 'e')
     await shoot(page, 'desk-vertical')
     await shortcut(page, 'e')

@@ -8,19 +8,21 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 use egpui::{
     ActiveTheme, Button, ButtonSize, ButtonVariant, Icon, IconButton, IconButtonSize, IconName,
     PanelHeading, PanelNote, ResizeHandle, TooltipSide,
+    motion::{self, Tween},
 };
 use fuminel_plugin::{Access, Contributions, Frame, Manifest, Plugin, ShowDesk, WorkId};
 use gpui::{
     AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, FontWeight,
-    KeyDownEvent, Pixels, SharedString, Subscription, Task, Window, canvas, div, prelude::*, px,
-    relative,
+    KeyDownEvent, Pixels, SharedString, Subscription, Task, Window, canvas, deferred, div,
+    prelude::*, px, relative,
 };
 
 use crate::{
     assets::{NOTEBOOK, PANEL_RIGHT},
     cloud::{self, LogInAgain},
     desk::{Desk, OpenRight, Tabs},
-    frame::{RAIL_WIDTH, STATUS_HEIGHT, TOP_HEIGHT, is_compact, kept, side_panel},
+    display::Display,
+    frame::{RAIL_WIDTH, STATUS_HEIGHT, TOP_HEIGHT, WIDE_RAIL_WIDTH, is_compact, kept, side_panel},
     library::{self, Erased, Library, OpenWork},
     logo,
     materials::Materials,
@@ -42,6 +44,8 @@ const MIN_SIDE_WIDTH: f32 = 160.;
 const DESK_WIDTH: f32 = 320.;
 /// 閉じた作品を、手放せるか確かめるまでの間。
 const LINGER: Duration = Duration::from_secs(5);
+/// カーソルが乗ってから、左の帯を広げるまでの間。通り過ぎるだけでは広げない。
+const REST: Duration = Duration::from_millis(200);
 
 /// サイドバーの代わりに出す面。
 #[derive(Clone, Copy, PartialEq)]
@@ -97,6 +101,10 @@ pub(crate) struct Shell {
     panel: Option<Panel>,
     erasing: Option<Erasing>,
     right_open: bool,
+    /// 左の帯を広げて、ボタンの名前を出している。
+    rail_wide: bool,
+    /// カーソルが帯に乗ったままかを待っている。
+    resting: Option<Task<()>>,
     /// 利用者が決めた幅。窓が狭ければ、これより狭く出す。
     left_width: f32,
     right_width: f32,
@@ -185,6 +193,8 @@ impl Shell {
             panel: None,
             erasing: None,
             right_open: false,
+            rail_wide: false,
+            resting: None,
             left_width: PANEL_WIDTH,
             right_width: RIGHT_WIDTH,
             library,
@@ -668,7 +678,39 @@ impl Shell {
             })
     }
 
-    fn rail(&self, compact: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// 帯にカーソルが乗ったら、少し待ってから広げる。離れたら、すぐに戻す。
+    fn hover_rail(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        self.resting = hovered.then(|| {
+            cx.spawn(async move |shell, cx| {
+                cx.background_executor().timer(REST).await;
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.rail_wide = true;
+                    cx.notify();
+                });
+            })
+        });
+        if !hovered && std::mem::take(&mut self.rail_wide) {
+            cx.notify();
+        }
+    }
+
+    fn rail(
+        &self,
+        compact: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let target = if self.rail_wide && !compact && Display::get(cx).widens {
+            WIDE_RAIL_WIDTH
+        } else {
+            RAIL_WIDTH
+        };
+        let width = motion::animate(window, cx, "rail-width", target, Tween::EASE_FAST);
+        // 戻りきるまでは、名前を出したまま狭める。
+        let wide = width > RAIL_WIDTH;
+        let rail_button =
+            |id: ElementId, icon, label: SharedString| rail_button(id, icon, label).labeled(wide);
+        let theme = cx.theme().clone();
         let shell = cx.entity();
         let writing = self.open.is_some();
         let items = self.contributed(cx).flat_map(|(manifest, contributions)| {
@@ -681,7 +723,7 @@ impl Shell {
                     item: item.id,
                 };
                 let id = SharedString::from(format!("{plugin}/{}", item.id));
-                rail_button(id, Icon::new(item.icon), item.label.clone())
+                rail_button(id.into(), Icon::new(item.icon), item.label.clone())
                     .selected(self.panel == Some(panel))
                     .on_click(move |_, _, cx| {
                         shell.update(cx, |shell, cx| shell.toggle_panel(panel, cx))
@@ -694,29 +736,44 @@ impl Shell {
         let materials = shell.clone();
         let trash = shell.clone();
         let settings = shell.clone();
-        div()
-            .flex_none()
-            .w(px(RAIL_WIDTH))
+        let rail = div()
+            .id("rail")
+            .absolute()
+            .left_0()
+            .top_0()
+            .w(px(width))
             .h_full()
             .pt(px(4.))
+            .px(px(1.))
             .flex()
             .flex_col()
-            .items_center()
             .gap(px(4.))
+            .on_hover(cx.listener(|shell, hovered: &bool, _, cx| shell.hover_rail(*hovered, cx)))
+            // 押して開いた面を、隠したままにしない。
+            .on_click(cx.listener(|shell, _, _, cx| shell.hover_rail(false, cx)))
+            // 広げている間は、右隣の面の上に出す。
+            .when(wide, |rail| {
+                rail.occlude()
+                    .rounded_r(px(8.))
+                    .bg(theme.surface_raised)
+                    .shadow(theme.shadow_elevated.clone())
+            })
             .when(writing, |rail| {
                 rail.child(
-                    rail_button("writing", Icon::new(IconName::BookOpen), "執筆")
-                        .selected(
-                            self.writing_shown()
-                                && self.sidebar_open(compact)
-                                && self.panel.is_none(),
-                        )
-                        .on_click(move |_, _, cx| {
-                            sidebar.update(cx, |shell, cx| shell.show_sidebar(cx))
-                        }),
+                    rail_button(
+                        "writing".into(),
+                        Icon::new(IconName::BookOpen),
+                        "執筆".into(),
+                    )
+                    .selected(
+                        self.writing_shown() && self.sidebar_open(compact) && self.panel.is_none(),
+                    )
+                    .on_click(move |_, _, cx| {
+                        sidebar.update(cx, |shell, cx| shell.show_sidebar(cx))
+                    }),
                 )
                 .child(
-                    rail_button("materials", Icon::path(NOTEBOOK), "資料")
+                    rail_button("materials".into(), Icon::path(NOTEBOOK), "資料".into())
                         .selected(self.panel == Some(Panel::Materials))
                         .on_click(move |_, _, cx| {
                             materials
@@ -741,37 +798,59 @@ impl Shell {
             .child(
                 div()
                     .relative()
+                    .flex()
                     .child(
-                        rail_button("notices", Icon::new(IconName::Bell), "お知らせ")
-                            .selected(self.panel == Some(Panel::Notices))
-                            .on_click(move |_, _, cx| {
-                                notices
-                                    .update(cx, |shell, cx| shell.toggle_panel(Panel::Notices, cx))
-                            }),
+                        rail_button(
+                            "notices".into(),
+                            Icon::new(IconName::Bell),
+                            "お知らせ".into(),
+                        )
+                        .selected(self.panel == Some(Panel::Notices))
+                        .on_click(move |_, _, cx| {
+                            notices.update(cx, |shell, cx| shell.toggle_panel(Panel::Notices, cx))
+                        }),
                     )
                     .children(notices::dot(&self.notices, cx)),
             )
             .child(
-                rail_button("library", Icon::new(IconName::Library), "本棚")
-                    .selected(!writing && self.panel.is_none() && !self.settings_open)
-                    .on_click(move |_, window, cx| {
-                        library.update(cx, |shell, cx| shell.show_library(window, cx))
-                    }),
+                rail_button(
+                    "library".into(),
+                    Icon::new(IconName::Library),
+                    "本棚".into(),
+                )
+                .selected(!writing && self.panel.is_none() && !self.settings_open)
+                .on_click(move |_, window, cx| {
+                    library.update(cx, |shell, cx| shell.show_library(window, cx))
+                }),
             )
             .child(
-                rail_button("trash", Icon::new(IconName::Trash2), "ゴミ箱")
+                rail_button("trash".into(), Icon::new(IconName::Trash2), "ゴミ箱".into())
                     .selected(self.panel == Some(Panel::Trash))
                     .on_click(move |_, _, cx| {
                         trash.update(cx, |shell, cx| shell.toggle_panel(Panel::Trash, cx))
                     }),
             )
             .child(
-                rail_button("settings", Icon::new(IconName::Settings), "設定")
-                    .selected(self.settings_open)
-                    .on_click(move |_, window, cx| {
-                        settings.update(cx, |shell, cx| shell.toggle_settings(window, cx))
-                    }),
-            )
+                rail_button(
+                    "settings".into(),
+                    Icon::new(IconName::Settings),
+                    "設定".into(),
+                )
+                .selected(self.settings_open)
+                .on_click(move |_, window, cx| {
+                    settings.update(cx, |shell, cx| shell.toggle_settings(window, cx))
+                }),
+            );
+        div()
+            .relative()
+            .flex_none()
+            .w(px(RAIL_WIDTH))
+            .h_full()
+            .child(if wide {
+                deferred(rail).into_any_element()
+            } else {
+                rail.into_any_element()
+            })
     }
 
     /// ゴミ箱。本棚では作品を、執筆画面では章と話と資料を並べる。
@@ -989,7 +1068,7 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.rail(compact, cx))
+                    .child(self.rail(compact, window, cx))
                     .children(side.map(|side| {
                         div()
                             .flex_1()
