@@ -19,7 +19,7 @@ use gpui::{
     MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, Task, Window, div,
     prelude::*, px, relative, rgb,
 };
-use jiff::{Timestamp, Zoned, civil::Date};
+use jiff::{Timestamp, ZonedDateTime, civil::Date};
 
 use crate::{
     activity::{Record, Span, count_label},
@@ -472,7 +472,7 @@ impl Library {
     /// 書いた字数を、この1時間のものとして数える。
     fn count(&mut self, count: usize, cx: &mut Context<Self>) {
         if let Some(document) = &self.document {
-            let hour = Record::hour_of(&Zoned::now());
+            let hour = Record::hour_of(&ZonedDateTime::now());
             document.update(cx, |document, _| document.count(hour, count));
         }
     }
@@ -687,7 +687,13 @@ impl Library {
         }
     }
 
-    fn folder(&self, work: &Work, width: f32, now: &Zoned, cx: &mut Context<Self>) -> AnyElement {
+    fn folder(
+        &self,
+        work: &Work,
+        width: f32,
+        now: &ZonedDateTime,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = work.id;
         let small = width < 200.;
         let (count, opening) = (work.summary.count, work.summary.opening.clone());
@@ -728,7 +734,13 @@ impl Library {
         self.with_field(id, folder)
     }
 
-    fn row(&self, work: &Work, now: &Zoned, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn row(
+        &self,
+        work: &Work,
+        now: &ZonedDateTime,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let id = work.id;
         let theme = cx.theme().clone();
         let count = work.summary.count;
@@ -1034,7 +1046,7 @@ impl Render for Library {
         self.summarize(cx);
         let theme = cx.theme().clone();
         let compact = is_compact(window);
-        let now = Zoned::now();
+        let now = ZonedDateTime::now();
         let shown = self.shown(cx);
         let count = shown.len();
         // 読み終わるまでは、空の本棚と見分けられない。

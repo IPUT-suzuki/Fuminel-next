@@ -11,14 +11,14 @@ pub(crate) fn stop_at_ends(scroll: &ScrollHandle) -> impl IntoElement + use<> {
     canvas(
         |_, _, _| (),
         move |_, _, window, _| {
-            window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                 if !phase.bubble()
                     || event.source != ScrollSource::Touch
                     || !scroll.bounds().contains(&event.position)
                 {
                     return;
                 }
-                let by = event.delta.pixel_delta(px(1.)).y;
+                let by = event.delta.pixel_delta(px(1.), window.viewport_size()).y;
                 let at = scroll.offset().y;
                 if by > px(0.) && at >= px(0.) || by < px(0.) && at <= -scroll.max_offset().y {
                     cx.stop_propagation();

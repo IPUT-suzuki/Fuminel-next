@@ -8,7 +8,7 @@ use gpui::{
     AnyElement, Context, Div, Entity, FontWeight, SharedString, Subscription, Window, div,
     prelude::*, px,
 };
-use jiff::{Timestamp, Zoned, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 
 use super::Settings;
 use crate::{
@@ -56,9 +56,9 @@ fn megabytes(bytes: u64) -> String {
 }
 
 /// 最後に使った日。
-fn seen(seconds: u64, now: &Zoned) -> String {
+fn seen(seconds: u64, now: &ZonedDateTime) -> String {
     let at = Timestamp::from_second(seconds as i64).unwrap_or_default();
-    let at = at.to_zoned(TimeZone::system()).date();
+    let at = at.to_zoned_datetime(TimeZone::system()).date();
     match (now.date() - at).get_days() {
         0 if now.date() == at => "最後に使った日：今日".into(),
         1 => "最後に使った日：昨日".into(),
@@ -86,7 +86,7 @@ impl Settings {
         // つながっていないときは、端末や鍵を変えさせない。
         let online = state.is_connected();
         let unknown = state.halt() == Some(Halt::Unknown);
-        let (me, now) = (state.me(), Zoned::now());
+        let (me, now) = (state.me(), ZonedDateTime::now());
         let sync = match (state.halt(), state.is_full(), state.trouble()) {
             (Some(Halt::Login), ..) => "ログインが切れています。".into(),
             (Some(Halt::Outdated), ..) => {

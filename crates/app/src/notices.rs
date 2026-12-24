@@ -15,7 +15,7 @@ use gpui::{
     AnimationExt, AnyElement, AnyView, App, Context, Entity, EventEmitter, FontWeight, Hsla,
     SharedString, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
-use jiff::{Timestamp, Zoned, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use serde_json::{Value, json};
 
 use crate::{
@@ -707,12 +707,12 @@ pub(crate) fn panel(
 ) -> impl IntoElement + use<> {
     notices.update(cx, |notices, cx| {
         let theme = cx.theme().clone();
-        let today = Zoned::now();
+        let today = ZonedDateTime::now();
         let mut rows = [Vec::new(), Vec::new()];
         for (at, notice) in &notices.past {
             let current = notices.current.iter().find(|each| each.id == notice.id);
             let at = Timestamp::from_millisecond(*at as i64).unwrap_or_default();
-            let at = date_label(&at.to_zoned(TimeZone::system()), &today);
+            let at = date_label(&at.to_zoned_datetime(TimeZone::system()), &today);
             let color = match current {
                 Some(_) => tint(notice.tone, cx),
                 None => theme.text_secondary,

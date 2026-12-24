@@ -9,10 +9,10 @@ use egpui::{
 };
 use fuminel_crypto::{BadWords, Recovery, random};
 use gpui::{
-    App, ClipboardItem, Context, Div, Entity, EventEmitter, SharedString, Subscription, Window,
-    div, prelude::*, px, relative,
+    App, ClipboardItem, ClipboardKind, Context, Div, Entity, EventEmitter, SharedString,
+    Subscription, Window, div, prelude::*, px, relative,
 };
-use jiff::{Zoned, civil::Date};
+use jiff::{ZonedDateTime, civil::Date};
 
 use crate::{frame::is_compact, host};
 
@@ -40,7 +40,7 @@ impl NewWords {
     pub fn new() -> Self {
         Self {
             recovery: Recovery::new(),
-            made: Zoned::now().date(),
+            made: ZonedDateTime::now().date(),
             checks: Vec::new(),
             wrong: false,
             copied: false,
@@ -136,7 +136,7 @@ impl NewWords {
 
     fn copy(&mut self, cx: &mut Context<Self>) {
         let record = record(&self.recovery, self.made);
-        cx.write_to_clipboard(ClipboardItem::new_string(record));
+        cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(record));
         self.copied = true;
         cx.notify();
     }

@@ -4,7 +4,7 @@ use egpui::PaperFolderTone;
 use fuminel_core::Id;
 use fuminel_plugin::WorkId;
 use gpui::{Entity, SharedString, Subscription};
-use jiff::{Timestamp, ToSpan, Zoned, tz::TimeZone};
+use jiff::{Timestamp, ToSpan, ZonedDateTime, tz::TimeZone};
 
 use crate::{contents::Contents, outline::Outline};
 
@@ -103,9 +103,9 @@ impl Work {
         }
     }
 
-    pub fn edited(&self) -> Zoned {
+    pub fn edited(&self) -> ZonedDateTime {
         let at = Timestamp::from_millisecond(self.edited as i64).unwrap_or_default();
-        at.to_zoned(TimeZone::system())
+        at.to_zoned_datetime(TimeZone::system())
     }
 
     pub fn tone(&self) -> PaperFolderTone {
@@ -151,7 +151,7 @@ impl Sort {
 }
 
 /// 「今日 9:05」「昨日 23:40」「12/18」「2025/12/31」。
-pub(crate) fn date_label(at: &Zoned, now: &Zoned) -> SharedString {
+pub(crate) fn date_label(at: &ZonedDateTime, now: &ZonedDateTime) -> SharedString {
     let time = format!("{}:{:02}", at.hour(), at.minute());
     let (day, today) = (at.date(), now.date());
     let label = if day == today {

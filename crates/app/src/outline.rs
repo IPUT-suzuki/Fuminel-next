@@ -9,9 +9,9 @@ use egpui::{
 use fuminel_core::{Field, Id, Mirror, Parent, Value};
 use fuminel_plugin::fold;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, EventEmitter, Focusable,
-    FontWeight, HitboxBehavior, LongPressEvent, MouseDownEvent, Pixels, Point, ScrollHandle,
-    SharedString, Subscription, TouchPhase, Window, canvas, div, prelude::*, px,
+    AnyElement, App, ClickEvent, ClipboardItem, ClipboardKind, Context, Entity, EventEmitter,
+    Focusable, FontWeight, HitboxBehavior, LongPressEvent, MouseDownEvent, Pixels, Point,
+    ScrollHandle, SharedString, Subscription, TouchPhase, Window, canvas, div, prelude::*, px,
 };
 
 use crate::{
@@ -901,7 +901,10 @@ pub(crate) fn trash(outline: &Entity<Outline>, cx: &App) -> impl IntoElement + u
                         "コピー",
                     )
                     .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
+                        cx.write_clipboard(
+                            ClipboardKind::Standard,
+                            ClipboardItem::new_string(text.to_string()),
+                        )
                     }),
                 )
                 .trailing(erase_button(outline, AskErase::Scrap(id, seq))),

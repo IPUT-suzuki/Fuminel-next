@@ -17,8 +17,8 @@ fuminel-protocol.workspace = true
 fuminel-sticky-notes.workspace = true
 fuminel-sync.workspace = true
 gpui.workspace = true
-# gpui が使っているものと同じ版。Web 版では、時刻と時間帯をブラウザから取る
-jiff = "0.2"
+# gpui が使っているものと同じ版。Web 版では、`js` で時刻と時間帯をブラウザから取る
+jiff = { version = "1", features = ["js"] }
 qrcodegen = "1.8"
 serde_json = "1"
 web-time = "1.1"

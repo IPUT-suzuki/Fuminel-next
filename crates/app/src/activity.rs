@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, FontWeight, IntoElement, ParentElement, Rgba, SharedString, Styled, Window,
     div, prelude::*, px, rgb,
 };
-use jiff::{ToSpan, Zoned, civil::Date};
+use jiff::{ToSpan, ZonedDateTime, civil::Date};
 
 /// ヒートマップとグラフの高さ。見る長さを替えても、札の高さを変えない。
 const HEIGHT: f32 = 132.;
@@ -48,7 +48,7 @@ impl Record {
     }
 
     /// 1時間を表す、`年月日時` を並べた10桁の数。
-    pub fn hour_of(at: &Zoned) -> u32 {
+    pub fn hour_of(at: &ZonedDateTime) -> u32 {
         let date = at.year() as u32 * 10_000 + at.month() as u32 * 100 + at.day() as u32;
         date * 100 + at.hour() as u32
     }
@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn the_same_hour_of_two_devices_is_added_up() {
-        let at: Zoned = "2026-12-22T23:05[Asia/Tokyo]".parse().unwrap();
+        let at: ZonedDateTime = "2026-12-22T23:05[Asia/Tokyo]".parse().unwrap();
         let hour = Record::hour_of(&at);
         assert_eq!(hour, 2026122223);
         let record = Record::new([(hour, 3), (hour, 4), (hour - 1, 5)].into_iter());

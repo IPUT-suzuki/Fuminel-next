@@ -10,11 +10,12 @@ use egpui::{
     scrollbar::{self, Scrollbar},
 };
 use gpui::{
-    App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, ElementInputHandler,
-    EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlyphId, Hitbox, HitboxBehavior,
-    Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollEvent, ScrollHandle, ScrollSource, SharedString, Subscription, Task, TextAlign, TextRun,
-    UTF16Selection, Window, canvas, div, fill, font, point, prelude::*, px, radians, size,
+    App, Bounds, ClipboardItem, ClipboardKind, ContentMask, Context, CursorStyle,
+    ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlyphId, Hitbox,
+    HitboxBehavior, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource, SharedString, Subscription, Task,
+    TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, font, point, prelude::*, px,
+    radians, size,
 };
 use web_time::Instant;
 
@@ -618,7 +619,7 @@ impl VerticalText {
             "c" | "x" if secondary => {
                 if !self.selection.is_empty() && !(key == "x" && self.read_only) {
                     let text = self.text[self.selection.clone()].to_owned();
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
                     if key == "x" {
                         self.insert("", cx);
                     }
@@ -626,7 +627,10 @@ impl VerticalText {
             }
             "v" if secondary => {
                 // ブラウザではここで読めない。キーを止めずに任せると、`replace_text_in_range` で届く。
-                let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+                let Some(text) = cx
+                    .read_clipboard(ClipboardKind::Standard)
+                    .and_then(|item| item.text())
+                else {
                     return;
                 };
                 self.insert(&text, cx);
@@ -673,7 +677,9 @@ impl VerticalText {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let delta = event.delta.pixel_delta(px(self.pitch));
+        let delta = event
+            .delta
+            .pixel_delta(px(self.pitch), window.viewport_size());
         let forward = if event.source == ScrollSource::Touch {
             // 勢いを指で止めただけのときに、押したことにしない。
             window.prevent_default();
