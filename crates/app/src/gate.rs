@@ -208,6 +208,7 @@ impl Gate {
             let again = this.clone();
             OTPCard::new()
                 .length(DIGITS)
+                .submit("次へ")
                 .texts(|texts| {
                     texts.title = "番号を入力".into();
                     texts.verifying = "番号を確かめています".into();

@@ -95,7 +95,7 @@ flowchart TD
 |---|---|
 | <img src="screens/login-start.png" width="420" alt="初めの画面"> | **初めの画面**（`login-start`）<br>コード：`gate.rs` `Step::Email`<br><br>Google の画面へ、またはメールの番号へ。 |
 | <img src="screens/login-busy.png" width="420" alt="待っています"> | **待っています**（`login-busy`）<br>コード：`gate.rs` `Step::Busy`<br><br>文は「番号を送っています」「Google に移っています」「ログインしています」「確かめています」「アカウントを作っています」「頼んでいます」「鍵を受け取っています」「消しています」「開いています」のどれか。終わると次へ、失敗すると元の画面に戻ってわけを出す。 |
-| <img src="screens/login-code.png" width="420" alt="番号を入力"> | **番号を入力**（`login-code`）<br>コード：`gate.rs` `Step::Code`<br><br>6桁を入力すると、そのまま確かめる。「もう一度送る」は60秒たつと押せる。「メールアドレスを変える」で初めの画面へ。 |
+| <img src="screens/login-code.png" width="420" alt="番号を入力"> | **番号を入力**（`login-code`）<br>コード：`gate.rs` `Step::Code`<br><br>6桁を入力して「次へ」か Enter を押すと、確かめる。「もう一度送る」は60秒たつと押せる。「メールアドレスを変える」で初めの画面へ。 |
 | <img src="screens/login-code-wrong.png" width="420" alt="番号が違う"> | **番号が違う**（`login-code-wrong`）<br>コード：`gate.rs` `enter_code`<br><br>同じ札が赤くなり、もう一度入力できる。 |
 | <img src="screens/login-retry.png" width="420" alt="つながらなかった"> | **つながらなかった**（`login-retry`）<br>コード：`gate.rs` `Step::Retry`<br><br>ログインは済んだが、同期のサーバーにつながらない。加わったあとでログインを端末に残せなかったときと、前のアカウントのものを調べられなかったときも、ここに戻ってわけを出す。「もう一度試す」。 |
 | <img src="screens/login-words.png" width="420" alt="24語を控える"> | **24語を控える**（`login-words`）<br>コード：`gate.rs` `Step::Create`、`recovery.rs` `NewWords`<br><br>コピーかダウンロードをすると「控えました」を押せる。 |
@@ -274,7 +274,7 @@ sequenceDiagram
 | 写真 | 画面と、そこからの行き先 |
 |---|---|
 | <img src="screens/notice-ask.png" width="420" alt="ログインの頼み"> | **ログインの頼み**（`notice-ask`）<br>コード：`notices.rs` `cloud_alerts`<br><br>「確かめる」で承認の窓へ。 |
-| <img src="screens/notice-approve-code.png" width="420" alt="番号で承認する窓"> | **番号で承認する窓**（`notice-approve-code`）<br>コード：`notices.rs` `approval` `Stage::Enter`<br><br>正しい番号で `notice-approved`、「承認しない」で断る。 |
+| <img src="screens/notice-approve-code.png" width="420" alt="番号で承認する窓"> | **番号で承認する窓**（`notice-approve-code`）<br>コード：`notices.rs` `approval` `Stage::Enter`<br><br>6桁を入力して「承認する」か Enter を押す。正しい番号で `notice-approved`、「承認しない」で断る。 |
 | <img src="screens/notice-approve-wrong.png" width="420" alt="番号が違う"> | **番号が違う**（`notice-approve-wrong`）<br>コード：`Stage::Enter`<br><br>残りの回数が出る。無くなると `notice-approve-failed`。 |
 | <img src="screens/notice-approve-scan.png" width="420" alt="QR を待っている頼みの窓"> | **QR を待っている頼みの窓**（`notice-approve-scan`）<br>コード：`Stage::Scan`<br><br>新しい端末が QR を選んでいるとき。スマホで読むように案内する。 |
 | <img src="screens/notice-approve-qr.png" width="420" alt="QR を読んだ端末の窓"> | **QR を読んだ端末の窓**（`notice-approve-qr`）<br>コード：`Stage::Confirm`<br><br>「承認する」で `notice-approved`。 |

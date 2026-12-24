@@ -94,5 +94,6 @@ export async function logIn(page, address, nth) {
   await page.waitForTimeout(1000)
   if (nth > 1) await paste(page, code)
   else for (const digit of code) await page.keyboard.press(digit, { delay: 50 })
+  await page.keyboard.press('Enter')
   await page.waitForTimeout(3000)
 }

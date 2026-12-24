@@ -473,8 +473,9 @@ impl Notices {
                 .child(actions().child(deny())),
             Stage::Enter(left) => {
                 let code = self.code_input(stage, cloud, window, cx);
+                let approve = enter(cloud);
                 body.child(note("新しい端末に出ている、6桁の番号を入力してください。", cx))
-                    .child(div().py(px(4.)).flex().justify_center().child(code))
+                    .child(div().py(px(4.)).flex().justify_center().child(code.clone()))
                     .children(left.map(|left| {
                         message(
                             "wrong-code",
@@ -482,7 +483,15 @@ impl Notices {
                         )
                     }))
                     .child(note(caution, cx))
-                    .child(actions().child(deny()))
+                    .child(
+                        actions().child(deny()).child(
+                            Button::new("approve-code")
+                                .label("承認する")
+                                .size(ButtonSize::Sm)
+                                .disabled(code.read(cx).code().len() < DIGITS)
+                                .on_click(move |_, _, cx| approve(&code.read(cx).code(), cx)),
+                        ),
+                    )
             }
             Stage::Confirm => body
                 .child(note(
@@ -527,18 +536,27 @@ impl Notices {
         {
             return input.clone();
         }
-        let cloud = cloud.clone();
+        let approve = enter(cloud);
         let input = cx.new(|cx| {
             OTPInput::new(window, cx)
                 .length(DIGITS)
                 .auto_focus(true)
-                .on_complete(move |code, _, cx| {
-                    let code = code.to_owned();
-                    cloud.update(cx, |cloud, cx| cloud.confirm(Some(&code), cx));
-                })
+                .on_submit(move |code, _, cx| approve(code, cx))
         });
+        // 番号がそろったら、「承認する」を押せるようにする。
+        cx.observe(&input, |_, _, cx| cx.notify()).detach();
         self.code = Some((stage, input.clone()));
         input
+    }
+}
+
+/// 番号がそろっていれば、その番号で承認する。
+fn enter(cloud: &Entity<Cloud>) -> impl Fn(&str, &mut App) + 'static {
+    let cloud = cloud.clone();
+    move |code, cx| {
+        if code.len() == DIGITS {
+            cloud.update(cx, |cloud, cx| cloud.confirm(Some(code), cx));
+        }
     }
 }
 
