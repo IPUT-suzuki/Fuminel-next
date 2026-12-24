@@ -36,6 +36,8 @@ pub enum Field {
     Wrote(u32),
     /// 完全に消した。ほかの端末から遅れて届いた変更で戻らないように、これだけを残す。
     Erased,
+    /// 資料をまとめるカテゴリの名前。無ければ、どこにも入っていない。
+    Category,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,12 +57,14 @@ pub enum Parent {
     Node(Id),
     /// プラグインのもの。中身はプラグインの id。
     Plugin(Arc<str>),
+    /// 作品の資料。
+    Materials,
 }
 
 /// 段落。同じ段落を2か所で書いて、まだどちらを残すか選んでいなければ、版がいくつもある。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Paragraph {
-    /// この段落のある話や付箋。
+    /// この段落のある話、資料、付箋。
     pub of: Id,
     pub order: Order,
     /// 初めのものが元からあった版で、後ろがぶつかって足された版。空にはしない。

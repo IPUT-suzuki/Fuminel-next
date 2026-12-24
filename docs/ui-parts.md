@@ -93,11 +93,22 @@
 | 行の「・・・」と右クリックのメニュー | `menu_button`・`menu` | 対応済み | `IconButton`・`PopupMenu`。話の行では、選んでいる話と狭い窓のほかは `ListRow` の `trailing_on_hover` で出す。右クリックは `ListRow` の `on_menu`、「分割して移動」の左右は `PopupMenuItem` の `submenu` |
 | ピン留め・ロック・非表示の印 | `marks` | 対応済み | `IconButton`（`IconButtonSize::Sm`） |
 | 「ピン留め済み」の見出しと行 | `render`・`pinned_rows` | 対応済み | `PanelHeading`・`ListRow` |
-| ゴミ箱の章と話の行と、戻す・完全に消すボタン、空のときの文 | `trash` | 対応済み | `ListRow`・`IconButton`・`PanelNote` |
+| ゴミ箱の章・話・資料の行と、戻す・完全に消すボタン、空のときの文 | `trash` | 対応済み | `ListRow`・`IconButton`・`PanelNote` |
 | ゴミ箱の、選ばなかった段落の行と、写す・完全に消すボタン | `trash` | 対応済み | `ListRow`・`IconButton` |
 | 名前を変える欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
 | 「目次」の見出しと、章・話を足すボタン | `render` | 対応済み | `PanelHeading`・`IconButton` |
 | 当たりが無いとき・章が無いときの文 | `render` | 対応済み | `PanelNote` |
+
+## 資料（`crates/app/src/materials.rs`）
+
+| 場所 | コード | 状態 | egpui の部品・理由 |
+|---|---|---|---|
+| 検索欄 | `render` | 対応済み | `SearchField` |
+| 「新しい資料」 | `render` | 対応済み | `ListRow` |
+| カテゴリと資料の行、行のボタン | `category_row`・`material_row` | 対応済み | `ListRow`・`IconButton` |
+| 行の「・・・」と右クリックのメニュー | `menu_button`・`menu` | 対応済み | `IconButton`・`PopupMenu` |
+| 名前とカテゴリを入力する欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
+| 資料が無いとき・当たりが無いときの文 | `render` | 対応済み | `PanelNote` |
 
 ## 執筆面（`crates/app`）
 

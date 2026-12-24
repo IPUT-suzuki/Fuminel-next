@@ -1,11 +1,11 @@
-//! 作品の章と話。文書の中身から、画面に出す形を作る。
+//! 作品の章と話と資料。文書の中身から、画面に出す形を作る。
 
 use std::{cell::OnceCell, collections::HashMap};
 
 use fuminel_core::{Field, Id, Parent, Replica, State};
 use gpui::SharedString;
 
-/// 章と話に共通のもの。
+/// 章と話と資料に共通のもの。
 #[derive(PartialEq)]
 pub(crate) struct Entry {
     pub id: Id,
@@ -69,6 +69,24 @@ impl Episode {
     }
 }
 
+/// 題と本文だけの、自由に書けるもの。本文は、開いた欄が文書から読む。
+#[derive(PartialEq)]
+pub(crate) struct Material {
+    pub entry: Entry,
+    /// 入っているカテゴリ。空なら、どこにも入っていない。
+    pub category: SharedString,
+}
+
+impl Material {
+    pub fn name(&self) -> SharedString {
+        if self.entry.title.is_empty() {
+            "無題の資料".into()
+        } else {
+            self.entry.title.clone()
+        }
+    }
+}
+
 /// 名前を付けていなければ、並び順の番号で呼ぶ。
 pub(crate) fn chapter_name(index: usize, chapter: &Chapter) -> SharedString {
     name(&chapter.entry.title, index, "章")
@@ -90,6 +108,8 @@ fn name(title: &SharedString, index: usize, unit: &str) -> SharedString {
 #[derive(Default)]
 pub(crate) struct Contents {
     pub chapters: Vec<Chapter>,
+    /// 足した順に並べる。
+    pub materials: Vec<Material>,
 }
 
 impl Contents {
@@ -135,7 +155,16 @@ impl Contents {
                 episodes: of(Parent::Node(id)).map(&mut episode).collect(),
             })
             .collect();
-        !self.entries().eq(&entries)
+        let materials = of(Parent::Materials).map(|id| {
+            let category = state.text(id, Field::Category).cloned();
+            Material {
+                entry: Entry::new(id, state),
+                category: category.map(SharedString::from).unwrap_or_default(),
+            }
+        });
+        let materials = materials.collect();
+        let before = std::mem::replace(&mut self.materials, materials);
+        !self.entries().eq(&entries) || self.materials != before
     }
 
     /// すべての章と話を、上から順に。
@@ -167,7 +196,18 @@ impl Contents {
     }
 
     pub fn entry(&self, id: Id) -> Option<&Entry> {
-        self.entries().find(|entry| entry.id == id)
+        let materials = self.materials.iter().map(|material| &material.entry);
+        self.entries().chain(materials).find(|entry| entry.id == id)
+    }
+
+    /// ゴミ箱に入れていない資料。
+    pub fn listed_materials(&self) -> impl Iterator<Item = &Material> {
+        self.materials.iter().filter(|m| m.entry.listed())
+    }
+
+    /// 資料か。ゴミ箱に入れたものも含む。
+    pub fn is_material(&self, id: Id) -> bool {
+        self.materials.iter().any(|m| m.entry.id == id)
     }
 
     /// 一覧に出す名前。
@@ -182,7 +222,14 @@ impl Contents {
                 .find(|(episode, ..)| *episode == id)
                 .map(|(_, name, _)| name)
         };
-        chapter.or_else(episode).unwrap_or_default()
+        let material = || {
+            let mut materials = self.listed_materials();
+            materials.find(|m| m.entry.id == id).map(Material::name)
+        };
+        chapter
+            .or_else(episode)
+            .or_else(material)
+            .unwrap_or_default()
     }
 
     /// 話の本文。
@@ -204,7 +251,12 @@ impl Contents {
     }
 
     /// 話が、ゴミ箱に入らずに一覧にある。
-    pub fn has(&self, id: Id) -> bool {
+    pub fn has_episode(&self, id: Id) -> bool {
         self.episodes().any(|(episode, ..)| episode == id)
+    }
+
+    /// 話か資料が、ゴミ箱に入らずに一覧にある。
+    pub fn has(&self, id: Id) -> bool {
+        self.has_episode(id) || self.listed_materials().any(|m| m.entry.id == id)
     }
 }

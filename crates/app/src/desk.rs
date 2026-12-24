@@ -2,7 +2,7 @@
 //!
 //! 面ごとにタブの段を持ち、選んだタブの中身を出す。どちらの面にも、同じ種類の中身を開ける。
 //! タブを執筆面の左右の端へ引くと、そこに面を作って左右に分ける。タブが無くなった面は閉じる。
-//! 目次の話も、同じように引いて置ける。
+//! 目次の話と、一覧の資料も、同じように引いて置ける。
 
 use egpui::{
     ActiveTheme, DragChip, DropHighlight, Icon, IconButton, IconName, PanelEmpty, PopupMenu,
@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use crate::{
-    assets::{PANEL_RIGHT, REDO, TEXT_HORIZONTAL, TEXT_VERTICAL},
+    assets::{NOTEBOOK, PANEL_RIGHT, REDO, TEXT_HORIZONTAL, TEXT_VERTICAL},
     display::Display,
     editor::Editor,
     frame::{TOP_HEIGHT, is_compact},
@@ -30,28 +30,36 @@ const MIN_WIDTH: Pixels = px(200.);
 /// これより動いたら、タブを押しただけではなく引いた。
 const THRESHOLD: f64 = 6.;
 
-/// 面に開くもの。資料は、作るときにここへ足す。
+/// 面に開くもの。話と資料は、同じ欄で開く。
 #[derive(Clone)]
 enum Page {
-    Episode(Entity<Editor>),
+    Text(Entity<Editor>),
+}
+
+/// 話か資料の印。
+fn icon(id: Id, outline: &Outline) -> Icon {
+    match outline.contents().is_material(id) {
+        true => Icon::path(NOTEBOOK),
+        false => Icon::new(IconName::FileText),
+    }
 }
 
 impl Page {
-    fn icon(&self) -> IconName {
+    fn icon(&self, outline: &Outline, cx: &App) -> Icon {
         match self {
-            Page::Episode(_) => IconName::FileText,
+            Page::Text(editor) => icon(editor.read(cx).id(), outline),
         }
     }
 
     fn name(&self, outline: &Outline, cx: &App) -> SharedString {
         match self {
-            Page::Episode(editor) => outline.name(editor.read(cx).episode()),
+            Page::Text(editor) => outline.name(editor.read(cx).id()),
         }
     }
 
     fn view(&self) -> AnyView {
         match self {
-            Page::Episode(editor) => editor.clone().into(),
+            Page::Text(editor) => editor.clone().into(),
         }
     }
 }
@@ -100,8 +108,8 @@ impl Pane {
 
     fn find(&self, id: Id, cx: &App) -> Option<usize> {
         self.tabs.iter().position(|tab| {
-            let Page::Episode(editor) = &tab.page;
-            editor.read(cx).episode() == id
+            let Page::Text(editor) = &tab.page;
+            editor.read(cx).id() == id
         })
     }
 }
@@ -112,8 +120,8 @@ enum Held {
         pane: usize,
         tab: usize,
     },
-    /// 目次の話。
-    Episode(Id),
+    /// 目次の話か、一覧の資料。
+    Listed(Id),
 }
 
 /// つかんでいるもの。
@@ -206,7 +214,7 @@ impl Desk {
                 desk.send(sent.id, sent.left, window, cx);
             }),
             cx.subscribe(&outline, |desk, _, grabbed: &Grabbed, cx| {
-                let held = Held::Episode(grabbed.id);
+                let held = Held::Listed(grabbed.id);
                 desk.grab(held, grabbed.position, grabbed.moved, cx);
             }),
         ];
@@ -235,8 +243,8 @@ impl Desk {
 
     pub fn kept_tabs(&self, cx: &App) -> Tabs {
         let episode = |page: &Page| {
-            let Page::Episode(editor) = page;
-            editor.read(cx).episode()
+            let Page::Text(editor) = page;
+            editor.read(cx).id()
         };
         let panes = self.panes.iter().map(|pane| PaneTabs {
             episodes: pane.tabs.iter().map(|tab| episode(&tab.page)).collect(),
@@ -292,14 +300,14 @@ impl Desk {
         let editor = cx.new(|cx| Editor::new(id, outline, vertical, window, cx));
         let focused = cx.subscribe(&editor, |desk, editor, _: &Focused, cx| {
             let pane = desk.panes.iter().position(
-                |pane| matches!(pane.page(), Some(Page::Episode(shown)) if *shown == editor),
+                |pane| matches!(pane.page(), Some(Page::Text(shown)) if *shown == editor),
             );
             if let Some(pane) = pane {
                 desk.activate(pane, cx);
             }
         });
         Tab {
-            page: Page::Episode(editor),
+            page: Page::Text(editor),
             _focused: focused,
         }
     }
@@ -322,8 +330,8 @@ impl Desk {
     fn activate(&mut self, pane: usize, cx: &mut Context<Self>) {
         self.active = pane;
         let id = self.panes[pane].page().map(|page| {
-            let Page::Episode(editor) = page;
-            editor.read(cx).episode()
+            let Page::Text(editor) = page;
+            editor.read(cx).id()
         });
         self.outline.update(cx, |outline, cx| outline.show(id, cx));
         cx.notify();
@@ -361,12 +369,12 @@ impl Desk {
         let outline = self.outline.read(cx);
         let trashed = self.panes.iter().enumerate().find_map(|(index, pane)| {
             let tab = pane.tabs.iter().position(|tab| {
-                let Page::Episode(editor) = &tab.page;
-                !outline.has(editor.read(cx).episode())
+                let Page::Text(editor) = &tab.page;
+                !outline.has(editor.read(cx).id())
             })?;
             Some((index, tab))
         });
-        let gone = |held: Held| matches!(held, Held::Episode(id) if !outline.has(id));
+        let gone = |held: Held| matches!(held, Held::Listed(id) if !outline.has(id));
         if trashed.is_some() || self.drag.as_ref().is_some_and(|drag| gone(drag.held)) {
             self.let_go(cx);
         }
@@ -384,7 +392,7 @@ impl Desk {
         let vertical = !self.panes[pane].vertical;
         self.panes[pane].vertical = vertical;
         for tab in &self.panes[pane].tabs {
-            let Page::Episode(editor) = &tab.page;
+            let Page::Text(editor) = &tab.page;
             editor.update(cx, |editor, cx| editor.set_vertical(vertical, window, cx));
         }
         self.write_shown(pane, window, cx);
@@ -406,8 +414,8 @@ impl Desk {
             .map(|episode| episode.0)
             .collect();
         let shown = self.panes[self.active].page().map(|page| {
-            let Page::Episode(editor) = page;
-            editor.read(cx).episode()
+            let Page::Text(editor) = page;
+            editor.read(cx).id()
         });
         let at = ids.iter().position(|id| Some(*id) == shown);
         let next = match (at, forward) {
@@ -520,7 +528,7 @@ impl Desk {
             (Some(Drop::Tab { pane, before }), Held::Tab { pane: from, tab }) => {
                 self.move_tab((from, tab), pane, before, window, cx);
             }
-            (Some(Drop::Tab { pane, before }), Held::Episode(id)) => {
+            (Some(Drop::Tab { pane, before }), Held::Listed(id)) => {
                 let tab = self.new_tab(id, self.panes[pane].vertical, window, cx);
                 self.place(tab, pane, before, cx);
                 self.activate(pane, cx);
@@ -532,9 +540,9 @@ impl Desk {
 
     /// タブを面に入れて出す。同じ話のタブがあれば、1つにまとめる。
     fn place(&mut self, tab: Tab, pane: usize, before: usize, cx: &mut Context<Self>) {
-        let Page::Episode(editor) = &tab.page;
+        let Page::Text(editor) = &tab.page;
         let pane = &mut self.panes[pane];
-        let at = pane.find(editor.read(cx).episode(), cx).unwrap_or_else(|| {
+        let at = pane.find(editor.read(cx).id(), cx).unwrap_or_else(|| {
             pane.tabs.insert(before, tab);
             before
         });
@@ -555,7 +563,7 @@ impl Desk {
             self.panes[to].tabs.insert(at, taken);
             return self.show_tab(to, at, cx);
         }
-        let Page::Episode(editor) = &taken.page;
+        let Page::Text(editor) = &taken.page;
         let vertical = self.panes[to].vertical;
         editor.update(cx, |editor, cx| editor.set_vertical(vertical, window, cx));
         self.place(taken, to, before, cx);
@@ -575,11 +583,11 @@ impl Desk {
                 self.panes[pane].take(tab)
             }
             Held::Tab { pane, tab } => {
-                let Page::Episode(editor) = &self.panes[pane].tabs[tab].page;
-                let id = editor.read(cx).episode();
+                let Page::Text(editor) = &self.panes[pane].tabs[tab].page;
+                let id = editor.read(cx).id();
                 self.new_tab(id, vertical, window, cx)
             }
-            Held::Episode(id) => self.new_tab(id, vertical, window, cx),
+            Held::Listed(id) => self.new_tab(id, vertical, window, cx),
         };
         let at = usize::from(!left);
         self.panes.insert(at, Pane::new(tab, vertical));
@@ -599,7 +607,7 @@ impl Desk {
             (false, ..) => {
                 let held = match self.panes[0].find(id, cx) {
                     Some(tab) => Held::Tab { pane: 0, tab },
-                    None => Held::Episode(id),
+                    None => Held::Listed(id),
                 };
                 self.split(held, left, window, cx);
             }
@@ -630,10 +638,10 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Page::Episode(editor) = &self.panes[from].tabs[tab].page;
-        let id = editor.read(cx).episode();
+        let Page::Text(editor) = &self.panes[from].tabs[tab].page;
+        let id = editor.read(cx).id();
         if self.panes.len() == 1 {
-            return self.split(Held::Episode(id), false, window, cx);
+            return self.split(Held::Listed(id), false, window, cx);
         }
         let to = 1 - from;
         let copy = self.new_tab(id, self.panes[to].vertical, window, cx);
@@ -669,7 +677,7 @@ impl Desk {
     /// 出している話を、すぐ書けるようにする。指では、書き始めるまでキーボードを出さない。
     fn write_shown(&self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
         if !window.last_input_was_touch()
-            && let Some(Page::Episode(editor)) = self.panes[pane].page()
+            && let Some(Page::Text(editor)) = self.panes[pane].page()
         {
             editor
                 .clone()
@@ -807,7 +815,7 @@ impl Desk {
         let tabs = pane.tabs.iter().map(|tab| {
             let id = tab.page.view().entity_id();
             TabStripItem::new(("tab", id), tab.page.name(outline, cx))
-                .icon(Icon::new(tab.page.icon()))
+                .icon(tab.page.icon(outline, cx))
         });
         TabStrip::new(("tabs", index), &pane.strip)
             .tabs(tabs)
@@ -864,14 +872,14 @@ impl Desk {
                         .keep_focus(true)
                         .on_click(cx.listener(move |desk, _, _, cx| {
                             let page = desk.panes.get(index).and_then(Pane::page).cloned();
-                            if let Some(Page::Episode(editor)) = page {
+                            if let Some(Page::Text(editor)) = page {
                                 editor.update(cx, |editor, cx| editor.undo(redo, cx));
                             }
                         }))
                 };
                 let strip = match pane.page() {
                     None => strip,
-                    Some(Page::Episode(editor)) => {
+                    Some(Page::Text(editor)) => {
                         let (can_undo, can_redo) = editor.read(cx).can_undo(cx);
                         strip
                             .trailing(undo(
@@ -913,13 +921,13 @@ impl Desk {
         let (icon, name) = match drag.held {
             Held::Tab { pane, tab } => {
                 let page = &self.panes[pane].tabs[tab].page;
-                (page.icon(), page.name(outline, cx))
+                (page.icon(outline, cx), page.name(outline, cx))
             }
-            Held::Episode(id) => (IconName::FileText, outline.name(id)),
+            Held::Listed(id) => (icon(id, outline), outline.name(id)),
         };
         let at = drag.pointer - self.area.origin;
         DragChip::new(name)
-            .icon(Icon::new(icon))
+            .icon(icon)
             .absolute()
             .left(at.x + px(10.))
             .top(at.y + px(TOP_HEIGHT) + px(10.))

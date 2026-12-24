@@ -17,12 +17,13 @@ use gpui::{
 };
 
 use crate::{
-    assets::PANEL_RIGHT,
+    assets::{NOTEBOOK, PANEL_RIGHT},
     cloud::{self, LogInAgain},
     desk::{Desk, OpenRight, Tabs},
     frame::{RAIL_WIDTH, STATUS_HEIGHT, TOP_HEIGHT, is_compact, kept, side_panel},
     library::{self, Erased, Library, OpenWork},
     logo,
+    materials::Materials,
     notices::{self, Notices},
     outline::{self, Grabbed, Outline, Revised, Selected},
     plugins::{Entry, Plugins},
@@ -46,6 +47,7 @@ const LINGER: Duration = Duration::from_secs(5);
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Panel {
     Notices,
+    Materials,
     Trash,
     /// プラグインが帯に足したボタンの面。
     Plugin {
@@ -79,6 +81,7 @@ struct Widths {
 struct Writing {
     work: WorkId,
     outline: Entity<Outline>,
+    materials: Entity<Materials>,
     desk: Entity<Desk>,
     /// プラグインが差し込むものと、作ったときに許されていたこと。`Plugins::entries` と同じ順に並べる。
     contributions: Vec<(Access, Contributions)>,
@@ -284,6 +287,7 @@ impl Shell {
             shell.erasing = Some(Erasing::Inside(outline, *ask));
             cx.notify();
         });
+        let materials = cx.new(|cx| Materials::new(outline.clone(), window, cx));
         let desk = cx.new(|cx| Desk::new(outline.clone(), window, cx));
         let open_right = cx.subscribe(&desk, |shell, _, _: &OpenRight, cx| {
             shell.set_right_open(true, cx);
@@ -293,6 +297,7 @@ impl Shell {
         Writing {
             work,
             outline,
+            materials,
             desk,
             contributions: entries
                 .iter()
@@ -390,7 +395,9 @@ impl Shell {
             .update(cx, |library, cx| library.close_menu(cx));
         if let Some(writing) = self.writing() {
             let (outline, desk) = (writing.outline.clone(), writing.desk.clone());
+            let materials = writing.materials.clone();
             outline.update(cx, |outline, cx| outline.close_menu(cx));
+            materials.update(cx, |materials, cx| materials.close_menu(cx));
             desk.update(cx, |desk, cx| desk.let_go(cx));
         }
         match command {
@@ -633,7 +640,7 @@ impl Shell {
             .child(
                 rail_button(
                     "side",
-                    IconName::PanelLeft,
+                    Icon::new(IconName::PanelLeft),
                     if open {
                         "サイドバーを閉じる"
                     } else {
@@ -674,7 +681,7 @@ impl Shell {
                     item: item.id,
                 };
                 let id = SharedString::from(format!("{plugin}/{}", item.id));
-                rail_button(id, item.icon, item.label.clone())
+                rail_button(id, Icon::new(item.icon), item.label.clone())
                     .selected(self.panel == Some(panel))
                     .on_click(move |_, _, cx| {
                         shell.update(cx, |shell, cx| shell.toggle_panel(panel, cx))
@@ -684,6 +691,7 @@ impl Shell {
         let notices = shell.clone();
         let library = shell.clone();
         let sidebar = shell.clone();
+        let materials = shell.clone();
         let trash = shell.clone();
         let settings = shell.clone();
         div()
@@ -697,7 +705,7 @@ impl Shell {
             .gap(px(4.))
             .when(writing, |rail| {
                 rail.child(
-                    rail_button("writing", IconName::BookOpen, "執筆")
+                    rail_button("writing", Icon::new(IconName::BookOpen), "執筆")
                         .selected(
                             self.writing_shown()
                                 && self.sidebar_open(compact)
@@ -705,6 +713,14 @@ impl Shell {
                         )
                         .on_click(move |_, _, cx| {
                             sidebar.update(cx, |shell, cx| shell.show_sidebar(cx))
+                        }),
+                )
+                .child(
+                    rail_button("materials", Icon::path(NOTEBOOK), "資料")
+                        .selected(self.panel == Some(Panel::Materials))
+                        .on_click(move |_, _, cx| {
+                            materials
+                                .update(cx, |shell, cx| shell.toggle_panel(Panel::Materials, cx))
                         }),
                 )
             })
@@ -726,7 +742,7 @@ impl Shell {
                 div()
                     .relative()
                     .child(
-                        rail_button("notices", IconName::Bell, "お知らせ")
+                        rail_button("notices", Icon::new(IconName::Bell), "お知らせ")
                             .selected(self.panel == Some(Panel::Notices))
                             .on_click(move |_, _, cx| {
                                 notices
@@ -736,21 +752,21 @@ impl Shell {
                     .children(notices::dot(&self.notices, cx)),
             )
             .child(
-                rail_button("library", IconName::Library, "本棚")
+                rail_button("library", Icon::new(IconName::Library), "本棚")
                     .selected(!writing && self.panel.is_none() && !self.settings_open)
                     .on_click(move |_, window, cx| {
                         library.update(cx, |shell, cx| shell.show_library(window, cx))
                     }),
             )
             .child(
-                rail_button("trash", IconName::Trash2, "ゴミ箱")
+                rail_button("trash", Icon::new(IconName::Trash2), "ゴミ箱")
                     .selected(self.panel == Some(Panel::Trash))
                     .on_click(move |_, _, cx| {
                         trash.update(cx, |shell, cx| shell.toggle_panel(Panel::Trash, cx))
                     }),
             )
             .child(
-                rail_button("settings", IconName::Settings, "設定")
+                rail_button("settings", Icon::new(IconName::Settings), "設定")
                     .selected(self.settings_open)
                     .on_click(move |_, window, cx| {
                         settings.update(cx, |shell, cx| shell.toggle_settings(window, cx))
@@ -758,7 +774,7 @@ impl Shell {
             )
     }
 
-    /// ゴミ箱。本棚では作品を、執筆画面では章と話を並べる。
+    /// ゴミ箱。本棚では作品を、執筆画面では章と話と資料を並べる。
     fn trash(&self, cx: &App) -> impl IntoElement + use<> {
         let (name, list) = match self.writing() {
             None => ("作品", library::trash(&self.library, cx).into_any_element()),
@@ -785,7 +801,7 @@ impl Shell {
                 let name = self.library.read(cx).trashed_name(*id)?;
                 Some((
                     format!("「{name}」を完全に消しますか"),
-                    "章と話、付箋など、作品の中身がすべて消えます。作品の中のゴミ箱にあるものも消えます。\
+                    "章と話、資料、付箋など、作品の中身がすべて消えます。作品の中のゴミ箱にあるものも消えます。\
                      元に戻せません。"
                         .to_owned(),
                 ))
@@ -921,6 +937,9 @@ impl Render for Shell {
                 let removed = removed.collect();
                 Some(notices::panel(&self.notices, removed, cx).into_any_element())
             }
+            Some(Panel::Materials) => self
+                .writing()
+                .map(|writing| writing.materials.clone().cached(kept()).into_any_element()),
             Some(Panel::Trash) => Some(self.trash(cx).into_any_element()),
             Some(Panel::Plugin { plugin, item }) => self.plugin_panel(plugin, item, cx),
             None => self.sidebar_open(compact).then(|| match self.writing() {
@@ -1062,12 +1081,8 @@ impl Render for Shell {
 }
 
 /// 左の帯と、その上に置くボタン。
-fn rail_button(
-    id: impl Into<ElementId>,
-    icon: IconName,
-    label: impl Into<SharedString>,
-) -> IconButton {
-    IconButton::new(id, Icon::new(icon), label)
+fn rail_button(id: impl Into<ElementId>, icon: Icon, label: impl Into<SharedString>) -> IconButton {
+    IconButton::new(id, icon, label)
         .size(IconButtonSize::Lg)
         .tooltip_side(TooltipSide::Right)
 }

@@ -72,7 +72,8 @@ async function escape(page) {
 
 const RAIL = {
   desk: [19, 58],
-  sticky: [19, 97],
+  materials: [19, 97],
+  sticky: [19, 137],
   notices: [19, 537],
   shelf: [19, 577],
   trash: [19, 618],
@@ -210,6 +211,28 @@ const scenes = {
     await shoot(page, 'desk-sticky-removed')
     await press(page, RAIL.notices)
     await shoot(page, 'desk-sticky-restore')
+
+    // 話の隣に、資料を開く。
+    await press(page, RAIL.materials)
+    await press(page, [120, 98])
+    await page.keyboard.insertText('ハル')
+    await page.keyboard.press('Enter')
+    await pause(700)
+    await page.keyboard.insertText('港町の灯台守。十七歳。\n左利き。')
+    await press(page, [150, 140], { button: 'right' })
+    await page.mouse.move(200, 229)
+    await pause(700)
+    await press(page, [400, 259])
+    await page.keyboard.insertText('人物')
+    await page.keyboard.press('Enter')
+    await pause(700)
+    await shoot(page, 'desk-materials')
+    await press(page, [150, 172], { button: 'right' })
+    await page.mouse.move(200, 261)
+    await shoot(page, 'desk-material-menu', null)
+    await page.mouse.move(200, 300)
+    await press(page, [200, 300])
+
     await press(page, RAIL.desk)
     // 話を1つ消してから、残りの話ごと章を消す。
     await press(page, [150, 205], { button: 'right' })

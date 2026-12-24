@@ -1,4 +1,4 @@
-//! 話の本文を、横書きか縦書きで書く欄。
+//! 話か資料の本文を、横書きか縦書きで書く欄。
 
 use egpui::{
     ActiveTheme, TextHistory, TextInput, TextInputEvent,
@@ -20,7 +20,7 @@ use crate::{
 };
 
 pub(crate) struct Editor {
-    episode: Id,
+    id: Id,
     outline: Entity<Outline>,
     /// 欄が見せている文。
     mirror: Mirror,
@@ -48,14 +48,14 @@ impl EventEmitter<Focused> for Editor {}
 
 impl Editor {
     pub fn new(
-        episode: Id,
+        id: Id,
         outline: Entity<Outline>,
         vertical: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let document = outline.read(cx).document().read(cx);
-        let mirror = Mirror::new(episode, document.replica());
+        let mirror = Mirror::new(id, document.replica());
         let text = mirror.text().to_owned();
         // 同じ話を左右に開いているときのもう片方や、ほかの端末で書いた文を写す。
         let changed = cx.subscribe(&outline, |editor, _, _: &Revised, cx| {
@@ -63,7 +63,7 @@ impl Editor {
             editor.sync(cx);
         });
         let editor = Self {
-            episode,
+            id,
             outline,
             mirror,
             body: if vertical {
@@ -80,7 +80,7 @@ impl Editor {
 
     /// 目次でロックを掛けた話は、読むだけにする。
     fn follow_lock(&self, cx: &mut Context<Self>) {
-        let locked = self.outline.read(cx).locked(self.episode);
+        let locked = self.outline.read(cx).locked(self.id);
         match &self.body {
             Body::Horizontal(body) => {
                 body.input
@@ -160,9 +160,9 @@ impl Editor {
             let text = self.value(cx).to_owned();
             // 元に戻した文とやり直した文は、書いたときに数えてある。
             let typed = !self.history(cx).is_restored();
-            let (episode, mirror) = (self.episode, &mut self.mirror);
+            let (id, mirror) = (self.id, &mut self.mirror);
             self.outline.update(cx, |outline, cx| {
-                outline.write(episode, mirror, &text, typed, cx)
+                outline.write(id, mirror, &text, typed, cx)
             });
         }
         let document = self.outline.read(cx).document().read(cx);
@@ -191,7 +191,7 @@ impl Editor {
 
     /// 元に戻すものと、やり直すものがあるか。
     pub fn can_undo(&self, cx: &App) -> (bool, bool) {
-        if self.outline.read(cx).locked(self.episode) {
+        if self.outline.read(cx).locked(self.id) {
             return (false, false);
         }
         let history = self.history(cx);
@@ -249,8 +249,9 @@ impl Editor {
         window.focus(&focus, cx);
     }
 
-    pub fn episode(&self) -> Id {
-        self.episode
+    /// 開いている話か資料。
+    pub fn id(&self) -> Id {
+        self.id
     }
 }
 

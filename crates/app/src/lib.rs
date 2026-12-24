@@ -19,6 +19,7 @@ mod library;
 mod login;
 mod logo;
 mod look;
+mod materials;
 mod notices;
 mod openings;
 mod outline;

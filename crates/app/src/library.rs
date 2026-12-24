@@ -491,7 +491,7 @@ impl Library {
         for work in &mut self.works {
             if let Some(outline) = &work.outline {
                 let outline = outline.read(cx);
-                work.summary = Summary::new(outline.contents(), outline.selected());
+                work.summary = Summary::new(outline.contents(), outline.document().read(cx).here());
             }
         }
     }

@@ -125,7 +125,7 @@ flowchart TD
 
 ## 本棚・執筆面・設定
 
-枠は `crates/app/src/shell.rs`。左の帯は、上が作品の中（執筆、プラグイン）、下が作品の外（お知らせ、本棚、ゴミ箱、設定）。
+枠は `crates/app/src/shell.rs`。左の帯は、上が作品の中（執筆、資料、プラグイン）、下が作品の外（お知らせ、本棚、ゴミ箱、設定）。
 
 ```mermaid
 flowchart LR
@@ -141,11 +141,14 @@ flowchart LR
     text[本文と目次] <-->|縦書きと横書き| vertical[縦書き]
     text <-->|左右に分割| split[分割]
     text -->|右クリック・…| menus[章・話・タブのメニュー]
-    menus -->|削除| desktrash[ゴミ箱：章と話]
+    menus -->|削除| desktrash[ゴミ箱：章と話と資料]
     desktrash -->|戻す| text
     desktrash -->|完全に消す| deskerase[確かめる窓]
     text -->|付箋の×| removed[付箋を消したお知らせ]
     removed -->|元に戻す| text
+    text <-->|帯の資料| materials[資料の一覧]
+    materials -->|資料を選ぶ・足す| text
+    materials -->|削除| desktrash
     text <-->|帯の付箋| notes[付箋の一覧]
     text <-->|右上のボタン| right[右のサイドバー]
   end
@@ -189,8 +192,10 @@ flowchart LR
 | <img src="screens/desk-tab-menu.png" width="420" alt="タブのメニュー"> | **タブのメニュー**（`desk-tab-menu`）<br>コード：`desk.rs`<br><br>右に分割して移動・コピー、閉じる。 |
 | <img src="screens/desk-split.png" width="420" alt="分割"> | **分割**（`desk-split`）<br>コード：`desk.rs`<br><br>左右に別の話を並べる。 |
 | <img src="screens/desk-right.png" width="420" alt="右のサイドバー"> | **右のサイドバー**（`desk-right`）<br>コード：`shell.rs` `right`<br><br>いまは中身が無い。 |
-| <img src="screens/desk-trash.png" width="420" alt="ゴミ箱（章と話）"> | **ゴミ箱（章と話）**（`desk-trash`）<br>コード：`shell.rs` `trash`<br><br>作品を開いているときは、その作品の章と話、ぶつかった段落で選ばなかった文が並ぶ。章の行には、一緒に戻る話の数が出る。先に消した話は、別の行に出る。 |
+| <img src="screens/desk-trash.png" width="420" alt="ゴミ箱（章と話）"> | **ゴミ箱（章と話）**（`desk-trash`）<br>コード：`shell.rs` `trash`<br><br>作品を開いているときは、その作品の章と話、ぶつかった段落で選ばなかった文、資料が並ぶ。章の行には、一緒に戻る話の数が出る。先に消した話は、別の行に出る。 |
 | <img src="screens/desk-erase.png" width="420" alt="章を完全に消す窓"> | **章を完全に消す窓**（`desk-erase`）<br>コード：`shell.rs` `erase_dialog`<br><br>章は、先にゴミ箱に入れた話も含めて、中の話ごと消える。 |
+| <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`<br><br>帯の資料のボタンで開け閉めする。押した資料は、話と同じようにタブに開き、左右にも並べられる。「新しい資料」で足すと、名前を付けてから本文を書ける。 |
+| <img src="screens/desk-material-menu.png" width="420" alt="資料のメニュー"> | **資料のメニュー**（`desk-material-menu`）<br>コード：`materials.rs` `menu`<br><br>分割して移動、名前を変更、カテゴリ、削除。カテゴリは「新しいカテゴリ」で作り、入っている資料が無くなると消える。 |
 | <img src="screens/desk-sticky.png" width="420" alt="付箋"> | **付箋**（`desk-sticky`）<br>コード：`plugins/sticky-notes`<br><br>プラグインをオンにすると、右端の束から引き出せる。 |
 | <img src="screens/desk-sticky-list.png" width="420" alt="付箋の一覧"> | **付箋の一覧**（`desk-sticky-list`）<br>コード：`plugins/sticky-notes`<br><br>帯の付箋のボタンで開く。 |
 | <img src="screens/desk-sticky-removed.png" width="420" alt="付箋を消したお知らせ"> | **付箋を消したお知らせ**（`desk-sticky-removed`）<br>コード：`notices.rs` `offer_back`<br><br>付箋の×で消すと、8秒だけ出る。「元に戻す」で、消す前の場所に戻る。 |
