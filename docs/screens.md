@@ -134,12 +134,18 @@ flowchart LR
     works[作品の並び] <-->|表示の切り替え| list[一覧]
     works -->|右クリック・…| workmenu[作品のメニュー]
     workmenu -->|削除| shelftrash[ゴミ箱：作品]
+    shelftrash -->|戻す| works
+    shelftrash -->|完全に消す| shelferase[確かめる窓]
   end
   subgraph desk[執筆面]
     text[本文と目次] <-->|縦書きと横書き| vertical[縦書き]
     text <-->|左右に分割| split[分割]
     text -->|右クリック・…| menus[章・話・タブのメニュー]
-    menus -->|削除| desktrash[ゴミ箱：章と話、付箋]
+    menus -->|削除| desktrash[ゴミ箱：章と話]
+    desktrash -->|戻す| text
+    desktrash -->|完全に消す| deskerase[確かめる窓]
+    text -->|付箋の×| removed[付箋を消したお知らせ]
+    removed -->|元に戻す| text
     text <-->|帯の付箋| notes[付箋の一覧]
     text <-->|右上のボタン| right[右のサイドバー]
   end
@@ -169,7 +175,8 @@ flowchart LR
 | <img src="screens/shelf-work-menu.png" width="420" alt="作品のメニュー"> | **作品のメニュー**（`shelf-work-menu`）<br>コード：`library.rs`<br><br>題名を変更、完結にする、削除（ゴミ箱へ）。 |
 | <img src="screens/shelf-sort-menu.png" width="420" alt="並べ替え"> | **並べ替え**（`shelf-sort-menu`）<br>コード：`library.rs`<br><br>更新日時、題名、文字数。 |
 | <img src="screens/shelf-list.png" width="420" alt="一覧"> | **一覧**（`shelf-list`）<br>コード：`library.rs`<br><br>フォルダの表示と切り替える。 |
-| <img src="screens/shelf-trash.png" width="420" alt="ゴミ箱（作品）"> | **ゴミ箱（作品）**（`shelf-trash`）<br>コード：`shell.rs` `trash`<br><br>本棚から開くと、作品が並ぶ。もう一度押すと閉じる。 |
+| <img src="screens/shelf-trash.png" width="420" alt="ゴミ箱（作品）"> | **ゴミ箱（作品）**（`shelf-trash`）<br>コード：`shell.rs` `trash`<br><br>本棚から開くと、作品が並ぶ。もう一度押すと閉じる。行のボタンで、戻すか、完全に消す（`shelf-erase` へ）。 |
+| <img src="screens/shelf-erase.png" width="420" alt="作品を完全に消す窓"> | **作品を完全に消す窓**（`shelf-erase`）<br>コード：`shell.rs` `erase_dialog`<br><br>「完全に消す」で、作品の中のゴミ箱にあるものも含めて、端末とクラウドから消える。 |
 
 ### 執筆面
 
@@ -182,9 +189,12 @@ flowchart LR
 | <img src="screens/desk-tab-menu.png" width="420" alt="タブのメニュー"> | **タブのメニュー**（`desk-tab-menu`）<br>コード：`desk.rs`<br><br>右に分割して移動・コピー、閉じる。 |
 | <img src="screens/desk-split.png" width="420" alt="分割"> | **分割**（`desk-split`）<br>コード：`desk.rs`<br><br>左右に別の話を並べる。 |
 | <img src="screens/desk-right.png" width="420" alt="右のサイドバー"> | **右のサイドバー**（`desk-right`）<br>コード：`shell.rs` `right`<br><br>いまは中身が無い。 |
-| <img src="screens/desk-trash.png" width="420" alt="ゴミ箱（章と話）"> | **ゴミ箱（章と話）**（`desk-trash`）<br>コード：`shell.rs` `trash`<br><br>作品を開いているときは、その作品の章と話、プラグインの中身が並ぶ。 |
+| <img src="screens/desk-trash.png" width="420" alt="ゴミ箱（章と話）"> | **ゴミ箱（章と話）**（`desk-trash`）<br>コード：`shell.rs` `trash`<br><br>作品を開いているときは、その作品の章と話、ぶつかった段落で選ばなかった文が並ぶ。章の行には、一緒に戻る話の数が出る。先に消した話は、別の行に出る。 |
+| <img src="screens/desk-erase.png" width="420" alt="章を完全に消す窓"> | **章を完全に消す窓**（`desk-erase`）<br>コード：`shell.rs` `erase_dialog`<br><br>章は、先にゴミ箱に入れた話も含めて、中の話ごと消える。 |
 | <img src="screens/desk-sticky.png" width="420" alt="付箋"> | **付箋**（`desk-sticky`）<br>コード：`plugins/sticky-notes`<br><br>プラグインをオンにすると、右端の束から引き出せる。 |
 | <img src="screens/desk-sticky-list.png" width="420" alt="付箋の一覧"> | **付箋の一覧**（`desk-sticky-list`）<br>コード：`plugins/sticky-notes`<br><br>帯の付箋のボタンで開く。 |
+| <img src="screens/desk-sticky-removed.png" width="420" alt="付箋を消したお知らせ"> | **付箋を消したお知らせ**（`desk-sticky-removed`）<br>コード：`notices.rs` `offer_back`<br><br>付箋の×で消すと、8秒だけ出る。「元に戻す」で、消す前の場所に戻る。 |
+| <img src="screens/desk-sticky-restore.png" width="420" alt="消した付箋の一覧"> | **消した付箋の一覧**（`desk-sticky-restore`）<br>コード：`plugins/sticky-notes/src/bin.rs`<br><br>帯のベルで開くお知らせの一覧の終わりに並ぶ。お知らせが消えたあとも、ここから戻せる。 |
 
 ### 設定
 

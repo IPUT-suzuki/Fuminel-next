@@ -6,8 +6,8 @@
 use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use egpui::{
-    ActiveTheme, Icon, IconButton, IconButtonSize, IconName, PanelHeading, PanelNote, ResizeHandle,
-    TooltipSide,
+    ActiveTheme, Button, ButtonSize, ButtonVariant, Icon, IconButton, IconButtonSize, IconName,
+    PanelHeading, PanelNote, ResizeHandle, TooltipSide,
 };
 use fuminel_plugin::{Access, Contributions, Frame, Manifest, Plugin, ShowDesk, WorkId};
 use gpui::{
@@ -26,6 +26,7 @@ use crate::{
     notices::{self, Notices},
     outline::{self, Grabbed, Outline, Revised, Selected},
     plugins::{Entry, Plugins},
+    recovery::{actions, note},
     settings::{self, Chosen, Settings},
     shortcuts::{Command, Keys, Shortcuts},
     status::{Online, Status},
@@ -53,6 +54,13 @@ pub(crate) enum Panel {
     },
 }
 
+/// 完全に消してよいか、確かめているもの。
+enum Erasing {
+    Work(WorkId),
+    /// 作品の中のもの。
+    Inside(Entity<Outline>, outline::AskErase),
+}
+
 /// 幅を変えられるサイドバー。
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
@@ -74,7 +82,7 @@ struct Writing {
     desk: Entity<Desk>,
     /// プラグインが差し込むものと、作ったときに許されていたこと。`Plugins::entries` と同じ順に並べる。
     contributions: Vec<(Access, Contributions)>,
-    _events: [Subscription; 5],
+    _events: [Subscription; 6],
 }
 
 pub(crate) struct Shell {
@@ -84,12 +92,13 @@ pub(crate) struct Shell {
     sidebar_open: Option<bool>,
     /// サイドバーと同じ場所に出し、閉じるとサイドバーに戻す。
     panel: Option<Panel>,
+    erasing: Option<Erasing>,
     right_open: bool,
     /// 利用者が決めた幅。窓が狭ければ、これより狭く出す。
     left_width: f32,
     right_width: f32,
     library: Entity<Library>,
-    _library: [Subscription; 3],
+    _library: [Subscription; 4],
     writings: Vec<Writing>,
     /// 手放した作品で開いていたタブ。
     tabs: HashMap<WorkId, Tabs>,
@@ -143,6 +152,10 @@ impl Shell {
             }
             cx.notify();
         });
+        let ask_erase = cx.subscribe(&library, |shell, _, work: &library::AskErase, cx| {
+            shell.erasing = Some(Erasing::Work(work.0));
+            cx.notify();
+        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let settings = cx.new(|cx| Settings::new(plugins.clone(), focus.clone(), window, cx));
@@ -167,11 +180,12 @@ impl Shell {
             _plugins: switched,
             sidebar_open: None,
             panel: None,
+            erasing: None,
             right_open: false,
             left_width: PANEL_WIDTH,
             right_width: RIGHT_WIDTH,
             library,
-            _library: [changed, opened, erased],
+            _library: [changed, opened, erased, ask_erase],
             writings: Vec::new(),
             tabs: HashMap::new(),
             releasing: None,
@@ -266,6 +280,10 @@ impl Shell {
                 cx.notify();
             }
         });
+        let ask_erase = cx.subscribe(&outline, |shell, outline, ask: &outline::AskErase, cx| {
+            shell.erasing = Some(Erasing::Inside(outline, *ask));
+            cx.notify();
+        });
         let desk = cx.new(|cx| Desk::new(outline.clone(), window, cx));
         let open_right = cx.subscribe(&desk, |shell, _, _: &OpenRight, cx| {
             shell.set_right_open(true, cx);
@@ -280,7 +298,7 @@ impl Shell {
                 .iter()
                 .map(|entry| (entry.access, entry.contribute(&document, window, cx)))
                 .collect(),
-            _events: [selected, grabbed, changed, revised, open_right],
+            _events: [selected, grabbed, changed, revised, ask_erase, open_right],
         }
     }
 
@@ -363,7 +381,7 @@ impl Shell {
     /// 確かめる窓が開いている。
     fn is_asking(&self, cx: &App) -> bool {
         let settings = self.settings_open && self.settings.read(cx).is_asking();
-        settings || self.notices.read(cx).is_asking(cx)
+        settings || self.erasing.is_some() || self.notices.read(cx).is_asking(cx)
     }
 
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -740,39 +758,95 @@ impl Shell {
             )
     }
 
-    /// ゴミ箱。本棚では作品を、執筆画面では章と話のあとにプラグインの中身を並べる。
+    /// ゴミ箱。本棚では作品を、執筆画面では章と話を並べる。
     fn trash(&self, cx: &App) -> impl IntoElement + use<> {
-        let lists = match self.writing() {
-            None => vec![("作品", library::trash(&self.library, cx).into_any_element())],
-            Some(writing) => {
-                let outline = outline::trash(&writing.outline, cx).into_any_element();
-                let plugins = self
-                    .contributed(cx)
-                    .filter_map(|(manifest, contributions)| {
-                        let list = contributions.trash.clone()?;
-                        Some((manifest.name, list.into_any_element()))
-                    });
-                std::iter::once(("章と話", outline))
-                    .chain(plugins)
-                    .collect()
-            }
+        let (name, list) = match self.writing() {
+            None => ("作品", library::trash(&self.library, cx).into_any_element()),
+            Some(writing) => (
+                "章と話",
+                outline::trash(&writing.outline, cx).into_any_element(),
+            ),
         };
-        let sections = lists.into_iter().map(|(name, list)| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(PanelHeading::new(name))
-                .child(list)
-        });
         side_panel("trash-panel")
             .px(px(8.))
             .pt(px(4.))
             .pb(px(16.))
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .children(sections)
+            .gap(px(4.))
+            .child(PanelHeading::new(name))
+            .child(list)
+    }
+
+    /// ゴミ箱にあるものを、完全に消してよいか確かめる窓。
+    fn erase_dialog(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let question = self.erasing.as_ref().and_then(|erasing| match erasing {
+            Erasing::Work(id) => {
+                let name = self.library.read(cx).trashed_name(*id)?;
+                Some((
+                    format!("「{name}」を完全に消しますか"),
+                    "章と話、付箋など、作品の中身がすべて消えます。作品の中のゴミ箱にあるものも消えます。\
+                     元に戻せません。"
+                        .to_owned(),
+                ))
+            }
+            Erasing::Inside(outline, ask) => outline.read(cx).erase_question(*ask, cx),
+        });
+        // ほかの端末で戻したか、消した。
+        if question.is_none() {
+            self.erasing = None;
+        }
+        let button = |id, label, variant| {
+            Button::new(id)
+                .label(label)
+                .size(ButtonSize::Sm)
+                .variant(variant)
+        };
+        let body = question.map(|(title, text)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+                .child(note(text, cx))
+                .child(
+                    actions()
+                        .child(button("keep", "やめる", ButtonVariant::Outline).on_click(
+                            cx.listener(|shell, _, _, cx| {
+                                shell.erasing = None;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            button("erase-now", "完全に消す", ButtonVariant::Destructive)
+                                .on_click(cx.listener(|shell, _, _, cx| shell.erase(cx))),
+                        ),
+                )
+        });
+        notices::dialog("erase", body.is_some(), 420., cx)
+            .on_open_change(cx.listener(|shell, open: &bool, _, cx| {
+                if !open {
+                    shell.erasing = None;
+                    cx.notify();
+                }
+            }))
+            .children(body)
+    }
+
+    fn erase(&mut self, cx: &mut Context<Self>) {
+        match self.erasing.take() {
+            Some(Erasing::Work(id)) => self.library.update(cx, |library, cx| library.erase(id, cx)),
+            Some(Erasing::Inside(outline, ask)) => {
+                outline.update(cx, |outline, cx| outline.erase(ask, cx))
+            }
+            None => {}
+        }
+        cx.notify();
     }
 
     fn plugin_panel(&self, plugin: &str, item: &str, cx: &App) -> Option<AnyElement> {
@@ -841,7 +915,12 @@ impl Render for Shell {
         let theme = cx.theme().clone();
         let compact = is_compact(window);
         let side = match self.panel {
-            Some(Panel::Notices) => Some(notices::panel(&self.notices, cx).into_any_element()),
+            Some(Panel::Notices) => {
+                let contributed = self.contributed(cx);
+                let removed = contributed.filter_map(|(_, each)| each.removed.clone());
+                let removed = removed.collect();
+                Some(notices::panel(&self.notices, removed, cx).into_any_element())
+            }
             Some(Panel::Trash) => Some(self.trash(cx).into_any_element()),
             Some(Panel::Plugin { plugin, item }) => self.plugin_panel(plugin, item, cx),
             None => self.sidebar_open(compact).then(|| match self.writing() {
@@ -976,6 +1055,7 @@ impl Render for Shell {
             })
             // 狭い窓で目次が執筆面を隠している間は、出さない。
             .when(!covered, |root| root.children(overlays))
+            .child(self.erase_dialog(cx))
             .child(self.notices.clone());
         egpui::focus::root(root, &self.focus, cx)
     }

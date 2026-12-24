@@ -4,9 +4,18 @@ use std::{ops::Range, rc::Rc, sync::Arc};
 
 use fuminel_core::{Field, Id, Mirror, Order, Parent, Value};
 use fuminel_plugin::{Access, Item, ItemText, Items};
-use gpui::{App, Entity, Subscription};
+use gpui::{App, Entity, EventEmitter, Subscription};
 
 use crate::document::Document;
+
+/// 利用者が、プラグインのものを消した。[`crate::notices`] が、すぐ元に戻せる札を出す。
+pub(crate) struct Thrown {
+    pub id: Id,
+    /// プラグインの id。
+    pub plugin: Arc<str>,
+}
+
+impl EventEmitter<Thrown> for Document {}
 
 #[derive(Clone)]
 pub(crate) struct WorkItems {
@@ -76,6 +85,11 @@ impl Items for WorkItems {
     fn set_trashed(&self, id: Id, trashed: bool, cx: &mut App) {
         let value = trashed.then(|| Value::Text("".into()));
         self.set(id, Field::Trashed, value, cx);
+        if trashed && self.may_write(id, cx) {
+            let plugin = self.plugin.clone();
+            self.document
+                .update(cx, |_, cx| cx.emit(Thrown { id, plugin }));
+        }
     }
 
     fn erase(&self, id: Id, cx: &mut App) {

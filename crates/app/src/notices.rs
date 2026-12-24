@@ -1,6 +1,6 @@
 //! お知らせ：左下に浮かべる札と、帯のベルから開く一覧。そこから開く、新しい端末の承認と、ぶつかった段落の窓。
 
-use std::{cmp::Reverse, fmt::Display};
+use std::{cmp::Reverse, fmt::Display, time::Duration};
 
 use egpui::{
     ActiveTheme, Alert, AlertDescription, AlertTitle, AlertTone, Button, ButtonSize, ButtonVariant,
@@ -8,11 +8,12 @@ use egpui::{
     motion::Tween,
     tailwind::{AMBER_400, AMBER_600, RED_400, RED_600, SKY_400, SKY_600},
 };
+use fuminel_core::{Field, Id};
 use fuminel_crypto::pairing::DIGITS;
 use fuminel_plugin::WorkId;
 use gpui::{
-    AnimationExt, AnyElement, App, Context, Entity, EventEmitter, FontWeight, Hsla, SharedString,
-    Subscription, Task, Window, div, prelude::*, px, rgb,
+    AnimationExt, AnyElement, AnyView, App, Context, Entity, EventEmitter, FontWeight, Hsla,
+    SharedString, Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use jiff::{Timestamp, Zoned, tz::TimeZone};
 use serde_json::{Value, json};
@@ -22,6 +23,7 @@ use crate::{
     conflict, document,
     frame::{RAIL_WIDTH, STATUS_HEIGHT, is_compact, side_panel},
     host,
+    items::Thrown,
     library::{date_label, now},
     outline::{Outline, Revised},
     plugins::Plugins,
@@ -34,6 +36,8 @@ pub(crate) const PAST: &str = "notices";
 const MOST: usize = 50;
 /// 一度に浮かべる札の数。ほかは一覧で見る。
 const FLOATING: usize = 3;
+/// 消したものを元に戻す札を、浮かべておく間。
+const THROWN: Duration = Duration::from_secs(8);
 const WIDTH: f32 = 360.;
 /// 札と、窓の端や帯との間。
 const MARGIN: f32 = 12.;
@@ -88,6 +92,8 @@ enum Action {
     AcceptRecovery,
     LogIn,
     Choose,
+    /// プラグインの消したものを、元に戻す。
+    Restore(Id),
 }
 
 impl Action {
@@ -98,6 +104,7 @@ impl Action {
             Action::AcceptRecovery => "自分でした",
             Action::LogIn => "ログイン",
             Action::Choose => "くらべて選ぶ",
+            Action::Restore(_) => "元に戻す",
         }
     }
 }
@@ -109,7 +116,9 @@ pub(crate) struct Notices {
     plugins: Entity<Plugins>,
     /// 執筆画面に出ている作品と、その名前と目次。
     work: Option<(WorkId, SharedString, Entity<Outline>)>,
-    _outline: Option<Subscription>,
+    _outline: Option<[Subscription; 2]>,
+    /// 付箋などを消した直後の札と、しばらくして引っ込めるまでの待ち。覚えてはおかない。
+    thrown: Option<(Id, Notice, Task<()>)>,
     /// 承認する番号を入力する欄。前の番号が違っていれば、作り直す。
     code: Option<(Stage, Entity<OTPInput>)>,
     /// ぶつかった段落を選ぶ窓を開いている。
@@ -134,6 +143,7 @@ impl Notices {
             plugins,
             work: None,
             _outline: None,
+            thrown: None,
             code: None,
             choosing: false,
             listed: false,
@@ -157,12 +167,44 @@ impl Notices {
         let outline =
             |work: &Option<(_, _, Entity<Outline>)>| work.as_ref().map(|work| work.2.clone());
         if outline(&self.work) != outline(&work) {
-            self._outline = outline(&work)
-                .map(|outline| cx.subscribe(&outline, |_, _, _: &Revised, cx| cx.notify()));
+            self._outline = outline(&work).map(|outline| {
+                let document = outline.read(cx).document().clone();
+                [
+                    cx.subscribe(&outline, |_, _, _: &Revised, cx| cx.notify()),
+                    cx.subscribe(&document, |notices, _, thrown: &Thrown, cx| {
+                        notices.offer_back(thrown, cx)
+                    }),
+                ]
+            });
+            self.thrown = None;
             self.choosing = false;
             cx.notify();
         }
         self.work = work;
+    }
+
+    /// 消したものを、すぐ元に戻せる札を出す。前の札とは入れ替える。引っ込んだあとは、一覧から戻せる。
+    fn offer_back(&mut self, thrown: &Thrown, cx: &mut Context<Self>) {
+        let id = thrown.id;
+        let mut entries = self.plugins.read(cx).entries().iter();
+        let entry = entries.find(|entry| entry.manifest().id == &*thrown.plugin);
+        let name = entry.map_or("", |entry| entry.manifest().name);
+        let notice = Notice::new(
+            format!("thrown-{id}"),
+            AlertTone::Info,
+            format!("{name}を消しました"),
+            "ベルの一覧から、あとでも戻せます。",
+            Some(Action::Restore(id)),
+        );
+        let hide = cx.spawn(async move |notices, cx| {
+            cx.background_executor().timer(THROWN).await;
+            let _ = notices.update(cx, |notices, cx| {
+                notices.thrown = None;
+                cx.notify();
+            });
+        });
+        self.thrown = Some((id, notice, hide));
+        cx.notify();
     }
 
     /// 承認の窓か、ぶつかった段落を選ぶ窓を開いている。
@@ -304,6 +346,16 @@ impl Notices {
                 self.choosing = true;
                 cx.notify();
             }
+            Action::Restore(id) => {
+                if let Some((_, _, outline)) = &self.work {
+                    let document = outline.read(cx).document().clone();
+                    document.update(cx, |document, cx| {
+                        document.set(id, Field::Trashed, None, cx)
+                    });
+                }
+                self.thrown = None;
+                cx.notify();
+            }
         }
     }
 
@@ -314,7 +366,10 @@ impl Notices {
         let dismiss = cx.listener({
             let key = key.clone();
             move |notices: &mut Self, _: &(), _, cx| {
-                notices.dismissed.push(key.clone());
+                let thrown = notices.thrown.take_if(|(_, notice, _)| notice.key() == key);
+                if thrown.is_none() {
+                    notices.dismissed.push(key.clone());
+                }
                 cx.notify();
             }
         });
@@ -644,8 +699,12 @@ fn tint(tone: AlertTone, cx: &App) -> Hsla {
     rgb(if cx.theme().is_dark() { dark } else { light }).into()
 }
 
-/// 帯の隣に出す一覧。いま出ているものと、閉じたか済んだもの。
-pub(crate) fn panel(notices: &Entity<Notices>, cx: &mut App) -> impl IntoElement + use<> {
+/// 帯の隣に出す一覧。いま出ているものと、閉じたか済んだもの。終わりに、プラグインの消したものを並べる。
+pub(crate) fn panel(
+    notices: &Entity<Notices>,
+    removed: Vec<AnyView>,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
     notices.update(cx, |notices, cx| {
         let theme = cx.theme().clone();
         let today = Zoned::now();
@@ -725,17 +784,28 @@ pub(crate) fn panel(notices: &Entity<Notices>, cx: &mut App) -> impl IntoElement
             .when(empty, |panel| {
                 panel.child(PanelNote::new("お知らせはありません。"))
             })
+            .children(removed)
     })
 }
 
 impl Render for Notices {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow(cx);
+        // 一覧を開いていれば、そこから戻せる。ほかから戻っていたら、もう出さない。
+        if let (Some((id, ..)), Some((_, _, outline))) = (&self.thrown, &self.work)
+            && (self.listed || {
+                let state = outline.read(cx).document().read(cx).state();
+                state.text(*id, Field::Trashed).is_none()
+            })
+        {
+            self.thrown = None;
+        }
         let floating: Vec<_> = self
             .current
             .iter()
             .filter(|notice| !self.dismissed.contains(&notice.key()))
             .take(FLOATING)
+            .chain(self.thrown.as_ref().map(|(_, notice, _)| notice))
             .cloned()
             .collect();
         let floating: Vec<_> = floating

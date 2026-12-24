@@ -92,8 +92,8 @@ pub struct Contributions {
     pub rail: Vec<RailItem>,
     /// 窓の全体に重ねる層。何も無い所を押すと、下の画面に届くようにする。
     pub overlay: Option<AnyView>,
-    /// ゴミ箱を開いたときに出す、捨てたものの一覧。
-    pub trash: Option<AnyView>,
+    /// お知らせの一覧の終わりに出す、消したものの一覧。見出しも付ける。無ければ、何も出さない。
+    pub removed: Option<AnyView>,
 }
 
 /// 重ねる層の下にあるものの場所。窓の左上から測る。

@@ -74,7 +74,7 @@ impl Plugin for StickyNotes {
                 panel: shelf.into(),
             }],
             overlay: Some(board.into()),
-            trash: Some(bin.into()),
+            removed: Some(bin.into()),
         }
     }
 }

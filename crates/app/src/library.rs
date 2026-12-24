@@ -71,6 +71,10 @@ pub(crate) struct OpenWork {
 /// 開いていたかもしれない作品が、完全に消えた。
 pub(crate) struct Erased(pub WorkId);
 
+/// 利用者が、ゴミ箱にある作品を完全に消そうとしている。元に戻せないので、画面の枠が確かめてから
+/// [`Library::erase`] を呼ぶ。
+pub(crate) struct AskErase(pub WorkId);
+
 pub(crate) struct Library {
     /// 本棚の文書。読み終わるまでは `None`。
     document: Option<Entity<Document>>,
@@ -105,6 +109,7 @@ pub(crate) struct Library {
 
 impl EventEmitter<OpenWork> for Library {}
 impl EventEmitter<Erased> for Library {}
+impl EventEmitter<AskErase> for Library {}
 
 impl Library {
     pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
@@ -184,6 +189,11 @@ impl Library {
 
     pub fn name(&self, id: WorkId) -> SharedString {
         self.work(id).map(Work::name).unwrap_or_default()
+    }
+
+    /// ゴミ箱にある作品の名前。
+    pub fn trashed_name(&self, id: WorkId) -> Option<SharedString> {
+        self.work(id).filter(|work| work.trashed).map(Work::name)
     }
 
     /// 読み込んである作品の目次。
@@ -273,7 +283,6 @@ impl Library {
     }
 
     /// ゴミ箱にある作品を、完全に消す。元に戻せない。ゴミ箱に無ければ、何もしない。
-    #[expect(dead_code, reason = "ゴミ箱の画面を作るときに使う")]
     pub fn erase(&mut self, id: WorkId, cx: &mut Context<Self>) {
         if let Some(document) = self.document.clone() {
             document.update(cx, |document, cx| {
@@ -989,7 +998,7 @@ pub(crate) fn trash(library: &Entity<Library>, cx: &App) -> impl IntoElement + u
         .filter(|work| work.trashed)
         .map(|work| {
             let id = work.id;
-            let library = library.clone();
+            let (library, erase) = (library.clone(), library.clone());
             ListRow::new(("trashed", id))
                 .child(PaperFolderSwatch::new(work.tone()))
                 .child(div().flex_1().min_w_0().truncate().child(work.name()))
@@ -1000,6 +1009,10 @@ pub(crate) fn trash(library: &Entity<Library>, cx: &App) -> impl IntoElement + u
                                 .update(cx, |library, cx| library.set(id, Field::Trashed, None, cx))
                         },
                     ),
+                )
+                .trailing(
+                    IconButton::new(("erase", id), Icon::new(IconName::Trash2), "完全に消す")
+                        .on_click(move |_, _, cx| erase.update(cx, |_, cx| cx.emit(AskErase(id)))),
                 )
         })
         .collect();

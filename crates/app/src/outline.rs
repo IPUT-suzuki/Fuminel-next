@@ -87,6 +87,16 @@ pub(crate) struct Grabbed {
     pub moved: bool,
 }
 
+/// 利用者が、ゴミ箱にあるものを完全に消そうとしている。元に戻せないので、画面の枠が確かめてから
+/// [`Outline::erase`] を呼ぶ。
+#[derive(Clone, Copy)]
+pub(crate) enum AskErase {
+    /// 章か話。
+    Entry(Id),
+    /// ぶつかった段落で選ばなかった文。番号は [`fuminel_core::State::scraps`] のもの。
+    Scrap(Id, u64),
+}
+
 /// 文書が変わった。本文だけが変わったときは、目次を描き直さずに、これだけを知らせる。
 pub(crate) struct Revised;
 
@@ -122,6 +132,7 @@ impl EventEmitter<Grabbed> for Outline {}
 impl EventEmitter<Sent> for Outline {}
 impl EventEmitter<Wrote> for Outline {}
 impl EventEmitter<Revised> for Outline {}
+impl EventEmitter<AskErase> for Outline {}
 
 impl Outline {
     pub fn new(document: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -350,19 +361,41 @@ impl Outline {
         });
     }
 
-    /// ゴミ箱にある章か話を、完全に消す。章は、中の話ごと消す。元に戻せない。ゴミ箱に無ければ、何もしない。
-    #[expect(dead_code, reason = "ゴミ箱の画面を作るときに使う")]
-    pub fn erase(&mut self, id: Id, cx: &mut Context<Self>) {
-        self.change(cx, |document, cx| {
-            document.change(cx, |replica| replica.erase(id))
-        });
+    /// 完全に消す前に確かめる、題と文。もうゴミ箱に無ければ `None`。
+    pub fn erase_question(&self, ask: AskErase, cx: &App) -> Option<(String, String)> {
+        let id = match ask {
+            AskErase::Entry(id) => id,
+            AskErase::Scrap(id, seq) => {
+                let state = self.document.read(cx).state();
+                state.scraps().find(|(at, _)| *at == (id, seq))?;
+                return Some(("この文を完全に消しますか".into(), "元に戻せません。".into()));
+            }
+        };
+        let name = self.contents.entry(id)?.trashed.as_ref()?;
+        let chapter = self.contents.chapters.iter().find(|c| c.entry.id == id);
+        let episodes = chapter.map_or(&[][..], |chapter| &chapter.episodes);
+        let inside = match episodes.len() {
+            0 => String::new(),
+            count if episodes.iter().all(|e| e.entry.listed()) => {
+                format!("中の話{count}つも消えます。")
+            }
+            count => format!("先にゴミ箱に入れた話も含めて、中の話{count}つも消えます。"),
+        };
+        Some((
+            format!("「{name}」を完全に消しますか"),
+            format!("{inside}元に戻せません。"),
+        ))
     }
 
-    /// ぶつかった段落で選ばなかった文を、完全に消す。元に戻せない。番号は [`fuminel_core::State::scraps`] のもの。
-    #[expect(dead_code, reason = "ゴミ箱の画面を作るときに使う")]
-    pub fn drop_scrap(&mut self, scrap: (Id, u64), cx: &mut Context<Self>) {
+    /// ゴミ箱にあるものを、完全に消す。章は、中の話ごと消す。元に戻せない。ゴミ箱に無ければ、何もしない。
+    pub fn erase(&mut self, ask: AskErase, cx: &mut Context<Self>) {
         self.change(cx, |document, cx| {
-            document.change(cx, |replica| replica.drop_scrap(scrap))
+            document.change(cx, |replica| match ask {
+                AskErase::Entry(id) => {
+                    replica.erase(id);
+                }
+                AskErase::Scrap(id, seq) => replica.drop_scrap((id, seq)),
+            })
         });
     }
 
@@ -765,6 +798,16 @@ fn row_name(name: SharedString) -> impl IntoElement {
     div().flex_1().min_w_0().truncate().child(name)
 }
 
+fn erase_button(outline: &Entity<Outline>, ask: AskErase) -> IconButton {
+    let id = match ask {
+        AskErase::Entry(id) => ("erase", id),
+        AskErase::Scrap(id, seq) => ("erase-scrap", id ^ seq),
+    };
+    let outline = outline.clone();
+    IconButton::new(id, Icon::new(IconName::Trash2), "完全に消す")
+        .on_click(move |_, _, cx| outline.update(cx, |_, cx| cx.emit(ask)))
+}
+
 /// ゴミ箱に入れた章と話の一覧。
 pub(crate) fn trash(outline: &Entity<Outline>, cx: &App) -> impl IntoElement + use<> {
     let mut rows = Vec::new();
@@ -778,17 +821,28 @@ pub(crate) fn trash(outline: &Entity<Outline>, cx: &App) -> impl IntoElement + u
                 continue;
             };
             let id = entry.id;
-            let outline = outline.clone();
+            // 章と一緒に戻る話の数。先にゴミ箱に入れた話は、別の行に出る。
+            let inside = (id == chapter.entry.id).then(|| chapter.listed().count());
+            let inside = inside.filter(|count| *count > 0).map(|count| {
+                div()
+                    .flex_none()
+                    .text_size(px(12.))
+                    .text_color(cx.theme().text_muted)
+                    .child(format!("話{count}つ"))
+            });
+            let restore = outline.clone();
             rows.push(
                 ListRow::new(("trashed", id))
                     .child(Icon::new(icon).size(px(14.)).color(cx.theme().text_muted))
                     .child(row_name(name))
+                    .children(inside)
                     .trailing(
                         IconButton::new(("restore", id), Icon::new(IconName::Undo2), "戻す")
                             .on_click(move |_, _, cx| {
-                                outline.update(cx, |outline, cx| outline.restore(id, cx))
+                                restore.update(cx, |outline, cx| outline.restore(id, cx))
                             }),
-                    ),
+                    )
+                    .trailing(erase_button(outline, AskErase::Entry(id))),
             );
         }
     }
@@ -814,7 +868,8 @@ pub(crate) fn trash(outline: &Entity<Outline>, cx: &App) -> impl IntoElement + u
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
                     }),
-                ),
+                )
+                .trailing(erase_button(outline, AskErase::Scrap(id, seq))),
         );
     }
     let empty = rows.is_empty();

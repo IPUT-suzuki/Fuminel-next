@@ -214,7 +214,7 @@ impl Board {
         self.editable
     }
 
-    /// ゴミ箱に入れる。
+    /// 消す。元に戻せるように、中身は残す。
     fn throw(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.edit(id, |note| note.trashed = true, cx);
         self.items.set_trashed(id, true, cx);
@@ -222,7 +222,7 @@ impl Board {
         self.raise(id, cx);
     }
 
-    /// ゴミ箱から、入れる前の場所に戻す。
+    /// 消した付箋を、消す前の場所に戻す。
     pub fn restore(&mut self, id: u64, cx: &mut Context<Self>) {
         self.edit(id, |note| note.trashed = false, cx);
         self.items.set_trashed(id, false, cx);
@@ -602,7 +602,7 @@ impl Board {
                         div()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                IconButton::new("remove", Icon::new(IconName::X), "ゴミ箱に入れる")
+                                IconButton::new("remove", Icon::new(IconName::X), "消す")
                                     .color(StickyNoteTone::ink())
                                     .on_click(cx.listener(move |board, _, window, cx| {
                                         board.throw(id, window, cx)

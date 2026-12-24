@@ -11,7 +11,7 @@ pub struct Item {
     pub text: String,
     /// 位置や色など、文のほかの中身。形はプラグインが決める。前の版で残したものも読めるようにする。
     pub data: String,
-    /// ゴミ箱に入っている。
+    /// 消してある。まだ元に戻せる。
     pub trashed: bool,
 }
 
@@ -24,8 +24,9 @@ pub trait Items {
     /// 終わりに足し、その番号を返す。書けなければ `None`。
     fn add(&self, data: &str, cx: &mut App) -> Option<u64>;
     fn set_data(&self, id: u64, data: &str, cx: &mut App);
+    /// 消すか、元に戻す。消すと、画面の枠が、すぐ元に戻せるお知らせを出す。
     fn set_trashed(&self, id: u64, trashed: bool, cx: &mut App);
-    /// ゴミ箱に入っているものを、完全に消す。元に戻せない。ゴミ箱に無ければ、何もしない。
+    /// 消してあるものを、完全に消す。元に戻せない。消していなければ、何もしない。
     fn erase(&self, id: u64, cx: &mut App);
     /// 並びの終わりに移す。
     fn raise(&self, id: u64, cx: &mut App);

@@ -18,7 +18,7 @@ pub struct Note {
     /// しまっている間も、出したときに戻る場所として残す。
     pub position: Point<Pixels>,
     pub stowed: Option<Stowed>,
-    /// ゴミ箱に入っている。
+    /// 消してある。
     pub trashed: bool,
 }
 

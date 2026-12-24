@@ -78,6 +78,8 @@ const RAIL = {
   trash: [19, 618],
   settings: [19, 657],
 }
+/** ゴミ箱の初めの行の、「完全に消す」のボタン。 */
+const ERASE = [237, 78]
 /** いちばん下に浮かんだお知らせの、ボタン。 */
 const NOTICE = [130, 632]
 const SETTINGS = { account: [120, 124], plugins: [120, 158], display: [110, 224], shortcuts: [110, 258] }
@@ -142,8 +144,12 @@ const scenes = {
     await escape(page)
     await press(page, [537, 313])
     await shoot(page, 'shelf-list')
+    await press(page, [700, 428], { button: 'right' })
+    await press(page, [735, 517])
     await press(page, RAIL.trash)
     await shoot(page, 'shelf-trash')
+    await press(page, ERASE)
+    await shoot(page, 'shelf-erase')
   },
 
   async settings(url) {
@@ -174,8 +180,6 @@ const scenes = {
     await press(page, [1074, 17])
     await shoot(page, 'desk-right')
     await shortcut(page, 'Shift+b')
-    await press(page, RAIL.trash)
-    await shoot(page, 'desk-trash')
 
     // 付箋は、プラグインをオンにすると出る。
     await press(page, RAIL.settings)
@@ -201,6 +205,21 @@ const scenes = {
     await page.keyboard.insertText('　二日目、船は来なかった。')
     await shortcut(page, '\\')
     await shoot(page, 'desk-split')
+
+    await press(page, [1001, 301])
+    await shoot(page, 'desk-sticky-removed')
+    await press(page, RAIL.notices)
+    await shoot(page, 'desk-sticky-restore')
+    await press(page, RAIL.desk)
+    // 話を1つ消してから、残りの話ごと章を消す。
+    await press(page, [150, 205], { button: 'right' })
+    await press(page, [215, 393])
+    await press(page, [237, 137])
+    await press(page, [285, 325])
+    await press(page, RAIL.trash)
+    await shoot(page, 'desk-trash')
+    await press(page, ERASE)
+    await shoot(page, 'desk-erase')
   },
 
   async narrow(url) {

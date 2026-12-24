@@ -1,6 +1,6 @@
-//! ゴミ箱に入れた付箋の一覧。
+//! 消した付箋の一覧。お知らせの一覧の終わりに出す。
 
-use egpui::{Icon, IconButton, IconName, ListRow, PanelNote, StickyNoteSwatch};
+use egpui::{Icon, IconButton, IconName, ListRow, PanelHeading, StickyNoteSwatch};
 use gpui::{Context, Entity, Subscription, Window, div, prelude::*, px};
 
 use crate::board::{Board, title};
@@ -23,7 +23,7 @@ impl Render for Bin {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let board = self.board.read(cx);
         let notes = board.notes();
-        // あとから入れたものを上に出す。
+        // あとから消したものを上に出す。
         let rows: Vec<_> = notes
             .iter()
             .rev()
@@ -50,9 +50,8 @@ impl Render for Bin {
             .flex_col()
             .gap(px(2.))
             .text_size(px(13.))
-            .children(rows)
-            .when(empty, |list| {
-                list.child(PanelNote::new("何も入っていません。"))
+            .when(!empty, |list| {
+                list.child(PanelHeading::new("消した付箋")).children(rows)
             })
     }
 }
