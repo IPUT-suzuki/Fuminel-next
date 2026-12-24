@@ -1,8 +1,8 @@
 //! 明るさと左の帯、本文の見え方。端末ごとに覚える。
 
-use gpui::{App, BorrowAppContext, Global, Pixels, SharedString, WindowAppearance, px};
+use gpui::{App, BorrowAppContext, Global, Pixels, WindowAppearance, px};
 
-use crate::{host, typeset};
+use crate::{host, rare, typeset};
 
 pub(crate) const KEY: &str = "display";
 
@@ -127,14 +127,6 @@ impl Display {
         px(self.size * self.leading / 100.).round()
     }
 
-    /// 横書きの本文のフォント。`None` なら、画面のほかの字と同じ。
-    pub fn family(&self) -> Option<SharedString> {
-        match self.face() {
-            Face::Gothic => None,
-            Face::Mincho => Some(typeset::family(Face::Mincho).into()),
-        }
-    }
-
     pub fn appearance(&self, system: WindowAppearance) -> WindowAppearance {
         match self.brightness {
             Brightness::System => system,
@@ -225,6 +217,7 @@ pub(crate) fn load_fonts(cx: &mut App) {
     if Display::get(cx).chosen == Face::Mincho {
         load(Face::Mincho, cx);
     }
+    rare::load(cx);
 }
 
 fn load(face: Face, cx: &mut App) {
@@ -242,6 +235,7 @@ fn load(face: Face, cx: &mut App) {
             } else {
                 Loading::Failed
             };
+            rare::load(cx);
             cx.refresh_windows();
         });
     })

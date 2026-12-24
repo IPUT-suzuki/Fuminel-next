@@ -10,7 +10,10 @@ use egpui::{
 use gpui::{AnyElement, App, Context, Entity, Subscription, Window, div, prelude::*, px};
 
 use super::Settings;
-use crate::display::{self, Brightness, Display, Face, LEADINGS, Loading, MEASURES, SIZES};
+use crate::{
+    display::{self, Brightness, Display, Face, LEADINGS, Loading, MEASURES, SIZES},
+    rare,
+};
 
 /// 選べる値を並べた切り替え。
 fn choice<T: Copy + PartialEq + 'static>(
@@ -243,7 +246,7 @@ pub(super) fn page(fields: &Fields, compact: bool, cx: &Context<Settings>) -> An
         .border_color(theme.border)
         .text_size(display.text_size())
         .line_height(display.line_height())
-        .when_some(display.family(), |sample, family| sample.font_family(family))
+        .font(rare::full_font(display.face(), cx))
         .child(
             div()
                 .max_w(display.text_size() * display.measure + px(1.))

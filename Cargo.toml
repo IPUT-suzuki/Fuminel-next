@@ -27,10 +27,10 @@ gpui_platform_web = { version = "=0.3.0", default-features = false }
 
 # gpui の開発中の版に、縦書きに要る修正を足した写し（ブランチ fuminel）を使う。egpui も同じ写しの上で動く
 [patch.crates-io]
-gpui = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "8ca84518a74e9691ecf1f9899eb692894e4d5f45" }
-gpui_platform = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "8ca84518a74e9691ecf1f9899eb692894e4d5f45" }
-gpui_platform_web = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "8ca84518a74e9691ecf1f9899eb692894e4d5f45" }
-gpui_sum_tree = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "8ca84518a74e9691ecf1f9899eb692894e4d5f45" }
+gpui = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "0f496d44198a48e4ac2671ec3b84d24932c30bc9" }
+gpui_platform = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "0f496d44198a48e4ac2671ec3b84d24932c30bc9" }
+gpui_platform_web = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "0f496d44198a48e4ac2671ec3b84d24932c30bc9" }
+gpui_sum_tree = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "0f496d44198a48e4ac2671ec3b84d24932c30bc9" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

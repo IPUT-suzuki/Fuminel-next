@@ -21,6 +21,7 @@ use web_time::Instant;
 
 use crate::{
     display::{Display, Face, Loading},
+    rare,
     typeset::{Paragraph, family, typeset},
 };
 
@@ -898,7 +899,7 @@ impl VerticalText {
                 }
                 let run = TextRun {
                     len: text.len(),
-                    font: window.text_style().font(),
+                    font: rare::full_font(self.face, cx),
                     color,
                     ..TextRun::default()
                 };

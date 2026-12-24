@@ -15,7 +15,7 @@ wasm-bindgen --target web --no-typescript --remove-name-section --out-dir "$site
   "$target/wasm32-unknown-unknown/$profile/fuminel_web.wasm"
 cp apps/web/www/* "$site/"
 mv "$site"/{main,disk,keys,net,theme}.js "$site/app/"
-cp crates/app/assets/fonts/* "$site/fonts/"
+cp crates/app/assets/fonts/{LICENSE*,*.otf,more/*.otf} "$site/fonts/"
 
 # Wasm に入る依存のすべてのライセンスを並べる。同じ文は1度だけ書く。
 # Wasm には、panic したときに出すソースのパスが入る。作った機械のパスと、非公開の依存のファイル名は、同じ長さの

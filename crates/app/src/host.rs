@@ -49,7 +49,7 @@ pub trait Host {
     /// この端末に設定を残す。
     fn save(&self, key: &str, value: &str);
     /// 同梱の日本語フォントを読む。大きいので、画面を開くのと並べて読むか、使うときに読む。
-    fn font(&self, file: &'static str) -> FontRequest;
+    fn font(&self, file: &str) -> FontRequest;
 
     /// [`Host::keep`] で残した鍵やログインの印を、すべて読む。
     fn kept(&self) -> ReadRequest;

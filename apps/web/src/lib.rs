@@ -176,7 +176,7 @@ pub fn start(
     opened: js_sys::Function,
 ) {
     gpui_platform::web_init();
-    // 同梱の書体に無い漢字（鷗、髙など）は、ブラウザの書体で描く。
+    // 同梱の書体に無い漢字は、分けた書体（`fuminel_app` の rare.rs）が届くまで、ブラウザの書体で描く。
     let platform = WebPlatform::new_with_backend_and_font_fallback(
         false,
         WebBackendPreference::Auto,
@@ -326,7 +326,7 @@ impl Host for Browser {
         }
     }
 
-    fn font(&self, file: &'static str) -> FontRequest {
+    fn font(&self, file: &str) -> FontRequest {
         let started = file
             .starts_with("NotoSans")
             .then(|| self.gothic.take())

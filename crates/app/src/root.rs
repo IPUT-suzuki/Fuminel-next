@@ -14,12 +14,13 @@ use egpui::{ActiveTheme, Button, ButtonSize, ButtonVariant};
 
 use crate::{
     cloud::{self, Act, Cloud, CloudEvent, Deletion, Leaving, LogInAgain},
-    display::Display,
+    display::{Display, Face},
     document,
     gate::{Arrival, Entered, Gate},
     host,
     login::{self, Kept},
     look::paint,
+    rare,
     recovery::{actions, message, note},
     remains::{self, Remains},
     shell::Shell,
@@ -496,7 +497,7 @@ impl Render for Root {
             .size_full()
             .bg(theme.surface_raised)
             .text_color(theme.text_primary)
-            .font_family(theme.font_sans.clone())
+            .font(rare::full_font(Face::Gothic, cx))
             .text_size(px(14.))
             .line_height(relative(1.5))
             .children(gate);

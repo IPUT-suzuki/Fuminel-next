@@ -21,7 +21,7 @@ use crate::{
     assets::{NOTEBOOK, PANEL_RIGHT},
     cloud::{self, LogInAgain},
     desk::{Desk, OpenRight, Tabs},
-    display::Display,
+    display::{Display, Face},
     frame::{RAIL_WIDTH, STATUS_HEIGHT, TOP_HEIGHT, WIDE_RAIL_WIDTH, is_compact, kept, side_panel},
     library::{self, Erased, Library, OpenWork},
     logo,
@@ -29,6 +29,7 @@ use crate::{
     notices::{self, Notices},
     outline::{self, Grabbed, Outline, Revised, Selected},
     plugins::{Entry, Plugins},
+    rare,
     recovery::{actions, note},
     settings::{self, Chosen, Settings},
     shortcuts::{Command, Keys, Shortcuts},
@@ -1125,7 +1126,7 @@ impl Render for Shell {
             .flex_col()
             .bg(theme.surface_raised)
             .text_color(theme.text_primary)
-            .font_family(theme.font_sans.clone())
+            .font(rare::full_font(Face::Gothic, cx))
             .text_size(px(14.))
             .line_height(relative(1.5))
             .child(

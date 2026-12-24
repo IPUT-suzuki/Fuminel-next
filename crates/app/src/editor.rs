@@ -15,6 +15,7 @@ use crate::{
     display::Display,
     frame::is_compact,
     outline::{Outline, Revised},
+    rare,
     scroll::stop_at_ends,
     vertical::{Focused, VerticalText},
 };
@@ -98,7 +99,7 @@ impl Editor {
         match &self.body {
             Body::Horizontal(body) => body.input.update(cx, |input, cx| {
                 let (size, height) = (display.text_size(), display.line_height());
-                input.set_text_style(size, height, display.family(), cx);
+                input.set_text_style(size, height, None, cx);
             }),
             Body::Vertical(input, _) => {
                 input.update(cx, |input, cx| input.set_display(display, cx));
@@ -116,7 +117,7 @@ impl Editor {
                 .default_value(text)
                 .placeholder("本文を書く");
             let (size, height) = (display.text_size(), display.line_height());
-            input.set_text_style(size, height, display.family(), cx);
+            input.set_text_style(size, height, None, cx);
             input.move_to(cursor, cx);
             input
         });
@@ -317,6 +318,7 @@ impl Horizontal {
         div()
             .relative()
             .size_full()
+            .font(rare::full_font(display.face(), cx))
             .child(
                 div()
                     .id("text")

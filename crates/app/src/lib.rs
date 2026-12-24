@@ -25,6 +25,7 @@ mod openings;
 mod outline;
 mod plugins;
 mod qr;
+mod rare;
 mod recovery;
 mod remains;
 mod rename;
@@ -134,6 +135,7 @@ pub fn setting_changed(key: &str, cx: &mut App) {
 pub fn open(host: impl Host + 'static, cx: &mut App) -> Task<gpui::Result<()>> {
     egpui::init(cx);
     host::set(Rc::new(host), cx);
+    rare::init(cx);
     display::init(cx);
     shortcuts::init(cx);
     cx.spawn(async move |cx| {
