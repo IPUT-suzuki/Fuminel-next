@@ -420,6 +420,10 @@ impl VerticalText {
     fn range_bounds(&mut self, range: Range<usize>, cx: &mut App) -> Bounds<Pixels> {
         let end = range.is_empty() && self.at_end && range.start == self.cursor();
         let (line, from) = self.place(range.start, end, cx);
+        // 幅の無い範囲は、折り返した所でもカーソルの形で答える。形が変わると、変換を受ける欄の向きまで変わる。
+        if range.is_empty() {
+            return self.cell(line, from..from + 1., self.font_size);
+        }
         let (last, to) = self.place(range.end, true, cx);
         // いくつもの行にまたがるときは、はじめの行だけを答える。
         let to = if last == line {

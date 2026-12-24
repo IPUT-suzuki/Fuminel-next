@@ -17,7 +17,7 @@ fuminel-sync = { path = "crates/sync" }
 fuminel-sticky-notes = { path = "plugins/sticky-notes" }
 
 # 既定では、日本語と等幅の書体が Wasm に入る。日本語は本体と並べて読み、等幅は使わないので外す
-egpui = { git = "https://github.com/IPUT-suzuki/fuminel-egpui", rev = "37638e6cff4802c41719a6c17992deaec2f74fa6", default-features = false }
+egpui = { git = "https://github.com/IPUT-suzuki/fuminel-egpui", rev = "779a82ba42ffc77961b4cc9332c8b972a190fb5d", default-features = false }
 # 既定の dictionary は、日本語の折り返しに要らない数MB の辞書なので外す
 fuminel-jlreq = { package = "jlreq", git = "https://github.com/IPUT-suzuki/fuminel-jlreq", rev = "3b9d10d632ebc2d9fa92a69f06c146d0bfd54590", default-features = false }
 gpui = { version = "=0.3.0", default-features = false }
@@ -27,10 +27,10 @@ gpui_platform_web = { version = "=0.3.0", default-features = false }
 
 # gpui の開発中の版に、縦書きに要る修正を足した写し（ブランチ fuminel）を使う。egpui も同じ写しの上で動く
 [patch.crates-io]
-gpui = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "211b2f94aefc1b23318980ca3c40c44d11cf31cc" }
-gpui_platform = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "211b2f94aefc1b23318980ca3c40c44d11cf31cc" }
-gpui_platform_web = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "211b2f94aefc1b23318980ca3c40c44d11cf31cc" }
-gpui_sum_tree = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "211b2f94aefc1b23318980ca3c40c44d11cf31cc" }
+gpui = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "8ca84518a74e9691ecf1f9899eb692894e4d5f45" }
+gpui_platform = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "8ca84518a74e9691ecf1f9899eb692894e4d5f45" }
+gpui_platform_web = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "8ca84518a74e9691ecf1f9899eb692894e4d5f45" }
+gpui_sum_tree = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "8ca84518a74e9691ecf1f9899eb692894e4d5f45" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

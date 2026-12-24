@@ -32,6 +32,20 @@ async function shown(page) {
   return page.evaluate(() => globalThis.copied)
 }
 
+/**
+ * IME に伝わる、書いている所。ブラウザは、見えない `textarea` の中の字の場所から、変換の窓を出す所を決める。
+ * 隣の `div` には、行の中で書いている所より前の字が入っている。
+ */
+function writingAt(page) {
+  return page.evaluate(() => {
+    const input = document.querySelector('textarea')
+    const { height, width } = input.nextElementSibling.getBoundingClientRect()
+    const { left, top } = input.getBoundingClientRect()
+    const vertical = getComputedStyle(input).writingMode === 'vertical-rl'
+    return { vertical, x: vertical ? left : left + width, y: vertical ? top + height : top }
+  })
+}
+
 const tests = {
   async '書いたものが残り、元に戻せる'({ page, shot }) {
     await begin(page)
@@ -183,6 +197,58 @@ const tests = {
 
 /** Chromium でだけ動かせるもの。 */
 const chromiumTests = {
+  async '変換の窓が、どの欄でも書いている所に出る'({ page }) {
+    const input = await page.context().newCDPSession(page)
+    const compose = async (text) => {
+      await input.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+      await page.waitForTimeout(300)
+      return writingAt(page)
+    }
+    const commit = async (text) => {
+      await input.send('Input.insertText', { text })
+      await page.waitForTimeout(300)
+    }
+    const near = (at, want, what) => {
+      for (const axis of ['x', 'y']) {
+        const off = Math.abs(at[axis] - want[axis])
+        assert(off <= 2, `${what}：${JSON.stringify(at)} は ${JSON.stringify(want)} の近くでない`)
+      }
+    }
+    await begin(page)
+
+    // 横書き。字の大きさは17で、本文の1字目は (353, 92) の辺りにある。
+    const first = await compose('か')
+    assert(!first.vertical && first.x > 330 && first.x < 370 && first.y > 60 && first.y < 110, JSON.stringify(first))
+    await commit('かきくけこ')
+    near(await compose('さ'), { x: first.x + 17 * 5, y: first.y }, '横書き')
+    await commit('さ')
+
+    // 目次の検索。
+    await page.mouse.click(150, 58)
+    await page.waitForTimeout(300)
+    const search = await compose('か')
+    assert(!search.vertical && search.x > 60 && search.x < 100 && search.y > 40 && search.y < 75, JSON.stringify(search))
+    await commit('')
+
+    // 縦書き。
+    await page.mouse.click(700, 300)
+    await shortcut(page, 'a')
+    await shortcut(page, 'e')
+    await page.waitForTimeout(700)
+    const top = await compose('か')
+    assert(top.vertical, JSON.stringify(top))
+    await commit('か'.repeat(28))
+    let last = await compose('い')
+    near(last, { x: top.x, y: top.y + 17 * 28 }, '縦書き')
+    // 変換したまま次の行に入っても、欄は縦書きのまま。横書きに変わると、Windows の Chrome は変換を取り消す。
+    for (const text of ['いろ', 'いろは', 'いろはに', 'いろはにほ', 'いろはにほへ', 'いろはにほへと']) {
+      last = await compose(text)
+      assert(last.vertical, `${text}：${JSON.stringify(last)}`)
+    }
+    // 折り返したあとの窓は、書いている行の頭に出る。先に入れた6字の分だけ、`top` より上。
+    near(last, { x: top.x - 32, y: top.y - 17 * 6 }, '縦書きの次の行')
+  },
+
   async '変換している間に、ほかのタブが書いた文が残る'({ page, context, url }) {
     await begin(page)
     await page.keyboard.insertText('海')

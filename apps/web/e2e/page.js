@@ -76,13 +76,23 @@ export async function shortcut(page, key) {
   await page.keyboard.press(`${mac ? 'Meta' : 'Control'}+${key}`)
 }
 
-/** メールの番号でログインする。`nth` は、このアドレスでログインする回数。 */
+/** ブラウザのメニューから貼り付けたのと同じことをする。 */
+function paste(page, text) {
+  return page.evaluate((text) => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', text)
+    document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+  }, text)
+}
+
+/** メールの番号でログインする。`nth` は、このアドレスでログインする回数。2回目からは、番号を貼り付ける。 */
 export async function logIn(page, address, nth) {
   await type(page, 550, 445, address)
   await page.keyboard.press('Enter')
   let code
   await until('番号が届く', async () => (code = await cloud.code(address, nth)))
   await page.waitForTimeout(1000)
-  for (const digit of code) await page.keyboard.press(digit, { delay: 50 })
+  if (nth > 1) await paste(page, code)
+  else for (const digit of code) await page.keyboard.press(digit, { delay: 50 })
   await page.waitForTimeout(3000)
 }

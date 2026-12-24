@@ -92,6 +92,8 @@ cargo clippy -p fuminel-web --target wasm32-unknown-unknown
 
 ブラウザでの試験は、Chromium と WebKit（Safari の仕組み）の両方で行う。GitHub Actions（`.github/workflows/ci.yml`）でも、同じ検査と試験をする。
 
+字を打つ欄を足す・変えるときは、日本語入力の変換の窓が書いている所に出ることを、試験「変換の窓が、どの欄でも書いている所に出る」（`apps/web/e2e/test.js`）に足して確かめる。
+
 ```sh
 ./apps/web/e2e/services.sh    # 同期の試験に使う、使い捨てのサーバー（Docker）。止めるときは down を付ける
 export FUMINEL_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55439/postgres
