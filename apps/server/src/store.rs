@@ -10,8 +10,10 @@ use sqlx::{
 };
 use uuid::Uuid;
 
+use crate::saver::{Save, Saver};
+
 #[derive(Clone)]
-pub struct Store(PgPool);
+pub struct Store(PgPool, Saver);
 
 pub type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
 
@@ -137,7 +139,8 @@ impl Store {
             })
             .connect_with(options)
             .await?;
-        Ok(Self(pool))
+        let saver = Saver::new(pool.clone());
+        Ok(Self(pool, saver))
     }
 
     /// 端末の公開の鍵。外されていれば `None`。
@@ -532,17 +535,14 @@ impl Store {
         count: u64,
         bytes: &[u8],
     ) -> Result<Kept<(u64, u64)>> {
-        // アカウントが無ければ、使用量も無い。
-        let sql = "select new_seq, coalesce(now_used, 0) \
-                   from fuminel.push_counted($1, $2, $3, $4, $5)";
-        let (seq, used): (i64, i64) = sqlx::query_as(sql)
-            .bind(uuid(account))
-            .bind(to_db(doc))
-            .bind(to_db(device))
-            .bind(to_db(count))
-            .bind(bytes)
-            .fetch_one(&self.0)
-            .await?;
+        let save = Save {
+            account: uuid(account),
+            doc: to_db(doc),
+            device: to_db(device),
+            count: to_db(count),
+            bytes: bytes.to_vec(),
+        };
+        let (seq, used) = self.1.save(save).await?;
         Ok(Kept::new(seq, (from_db(seq), from_db(used))))
     }
 

@@ -92,6 +92,7 @@ fn main() {
         a_device_that_does_not_read_is_cut,
         unfinished_messages_have_a_limit,
         devices_that_do_not_read_share_what_is_sent,
+        many_accounts_are_saved_together,
     ];
     let trials = trials
         .into_iter()
@@ -1538,4 +1539,58 @@ async fn devices_that_do_not_read_share_what_is_sent(world: World) {
     wire.send(&world.proof(&mine.account, "otp", 0)).await;
     wire.send(&ToServer::RemoveDevice(99)).await;
     while !matches!(wire.next().await, Some(ToClient::Holders { .. })) {}
+}
+
+/// 何人もが同時に送っても、それぞれに残る。1人が残せなくても、ほかの人の分は残る。
+async fn many_accounts_are_saved_together(world: World) {
+    let pool = world.pool().await;
+    let mut wires = Vec::new();
+    for _ in 0..20 {
+        let (mine, _) = world.found().await;
+        let (wire, _) = world.known(&mine).await;
+        wires.push((uuid::Uuid::from_bytes(mine.account), wire));
+    }
+    // 1人は容量がいっぱいで、もう1人は、残そうとすると誤りになる。
+    let (full, broken) = (wires[3].0, wires[7].0);
+    let fill = sqlx::query("update fuminel.accounts set space = 0 where id = $1").bind(full);
+    fill.execute(&pool).await.unwrap();
+    let trap = format!(
+        "create function fuminel.trap() returns trigger language plpgsql as
+         $$ begin raise exception 'trap'; end $$;
+         create trigger trap before insert on fuminel.batches for each row
+         when (new.account = '{broken}') execute function fuminel.trap()"
+    );
+    pool.execute(sqlx::raw_sql(AssertSqlSafe(trap)))
+        .await
+        .unwrap();
+    let push = |count| ToServer::Push {
+        doc: WORK,
+        count,
+        bytes: random::<600>().to_vec(),
+    };
+    // 前の書き込みを待たせて、残りを1つにまとめさせる。
+    let mut hold = pool.begin().await.unwrap();
+    let lock = "select 1 from fuminel.accounts where id = $1 for update";
+    let lock = sqlx::query(lock).bind(wires[0].0);
+    lock.execute(&mut *hold).await.unwrap();
+    for (_, wire) in &mut wires {
+        wire.send(&push(1)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    hold.commit().await.unwrap();
+    for (account, wire) in &mut wires {
+        let answer = wire.next().await;
+        if *account == broken {
+            assert_eq!(answer, None);
+        } else if *account == full {
+            assert_eq!(answer, Some(ToClient::Full { doc: WORK }));
+        } else {
+            assert!(
+                matches!(answer, Some(ToClient::Kept { count: 1, seq: 1, used, .. }) if used > 600)
+            );
+        }
+    }
+    let sql = "select count(*), count(distinct account) from fuminel.batches";
+    let (kept, accounts): (i64, i64) = sqlx::query_as(sql).fetch_one(&pool).await.unwrap();
+    assert_eq!((kept, accounts), (18, 18));
 }
