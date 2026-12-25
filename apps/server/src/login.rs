@@ -6,6 +6,7 @@ use std::{
 };
 
 use fuminel_crypto::Account;
+use fuminel_protocol::PROOF_SECONDS;
 use jsonwebtoken::{
     Algorithm, DecodingKey, Validation, dangerous::insecure_decode_claims, decode, decode_header,
     jwk::JwkSet,
@@ -53,6 +54,14 @@ impl Claims {
         let mut methods = self.amr.as_array().into_iter().flatten();
         methods.any(|each| each == "password" || each["method"] == "password")
     }
+
+    /// 最後にメールの番号でログインした時刻。印を取り直しても変わらない。
+    fn proven(&self) -> u64 {
+        let methods = self.amr.as_array().into_iter().flatten();
+        let codes = methods.filter(|each| each["method"] == "otp");
+        let times = codes.filter_map(|each| each["timestamp"].as_u64());
+        times.max().unwrap_or_default()
+    }
 }
 
 /// 確かめた印の中身。
@@ -62,6 +71,8 @@ pub struct Session {
     pub id: String,
     /// 印が切れる時刻（1970年からの秒）。
     pub expires: u64,
+    /// 最後にメールの番号でログインした時刻（1970年からの秒）。無ければ 0。
+    pub proven: u64,
 }
 
 impl Session {
@@ -74,6 +85,11 @@ impl Session {
     pub fn lasts(&self, seconds: u64) -> bool {
         self.expires >= now() + seconds
     }
+}
+
+/// 時刻 `at` に本人と確かめたことが、まだ効いている。
+pub fn is_proven(at: u64) -> bool {
+    at + PROOF_SECONDS > now()
 }
 
 fn now() -> u64 {
@@ -116,6 +132,7 @@ impl Login {
         let allowed = !claims.is_anonymous && !claims.by_password();
         let session = Session {
             account: claims.sub.into_bytes(),
+            proven: claims.proven(),
             id: claims.session_id.unwrap_or_else(|| token.to_owned()),
             expires: claims.exp,
         };

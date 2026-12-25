@@ -413,6 +413,8 @@ const cloudScenes = {
     await scrollAccount(one)
     await shoot(one, 'account-bottom', [700, 690])
     for (const [name, at] of Object.entries(ACCOUNT)) {
+      // 作り直す窓は、番号で確かめたあとに出る。
+      if (name === 'renew') continue
       await press(one, at)
       await shoot(one, `account-${name}`)
       await escape(one)
@@ -425,10 +427,18 @@ const cloudScenes = {
     await escape(one)
     await press(one, ACCOUNT.remove)
     await press(one, [736, 412])
+    let code
+    await until('番号が届く', async () => (code = await cloud.code('mio@example.com', 3)))
+    await pause(1000)
+    await shoot(one, 'account-prove')
+    for (const digit of code) await one.keyboard.press(digit, { delay: 50 })
+    await one.keyboard.press('Enter')
     await pause(2500)
     await shoot(two, 'login-removed')
     await press(two, [701, 590])
     await shoot(two, 'login-erase')
+    await press(one, ACCOUNT.renew)
+    await shoot(one, 'account-renew')
   },
 
   /** 2台で同じ段落に書く。そのあとログアウトし、別のアカウントで入る。 */

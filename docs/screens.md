@@ -218,31 +218,32 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  account[アカウント] -->|外す| remove[端末を外しますか] -->|外す| account
+  account[アカウント] -->|外す| remove[端末を外しますか] -->|外す| prove[メールの番号で確かめます] -->|番号が合う| account
   account -->|確かめる| check[控えを確かめる] -->|正しい| checked[控えは正しいです] --> account
-  account -->|作り直す| renew[作り直す] -->|3語を確かめる| renewing[替えています] -->|サーバーの返事| renewed[替えました] --> account
+  account -->|作り直す| proveRenew[メールの番号で確かめます] -->|番号が合う| renew[作り直す] -->|3語を確かめる| renewing[替えています] -->|サーバーの返事| renewed[替えました] --> account
   account -->|ログアウト| signout[ログアウトしますか]
   signout -->|復元コードで確かめる| signwords[24語を入力]
   signout -->|ほかの端末で読めた| login([ログイン])
   signwords --> login
   account -->|端末の登録が無いときのログアウト| giveup[鍵を消してログアウト] --> login
-  account -->|削除| delete[アカウントを削除しますか] -->|すべて削除する| deleting[削除しています]
+  account -->|削除| delete[アカウントを削除しますか] -->|すべて削除する| proveDelete[メールの番号で確かめます] -->|番号が合う| deleting[削除しています]
   deleting -->|削除できた・確かめられない・外されていた| login
   deleting -->|届いていなかった| undone[削除されていません] -->|もう一度削除する| deleting
   deleting & undone -->|作品に戻る| account
 ```
 
-どの窓も、「やめる」か Esc で閉じる。
+どの窓も、「やめる」か Esc で閉じる。番号で確かめてから10分の間は、番号の窓を出さずに次へ進む。
 
 | 写真 | 画面と、そこからの行き先 |
 |---|---|
-| <img src="screens/account-remove.png" width="420" alt="端末を外しますか"> | **端末を外しますか**（`account-remove`）<br>コード：`Ask::RemoveDevice`<br><br>外された端末は `login-removed` になる。 |
+| <img src="screens/account-remove.png" width="420" alt="端末を外しますか"> | **端末を外しますか**（`account-remove`）<br>コード：`Ask::RemoveDevice`<br><br>「外す」で `account-prove` へ。外された端末は `login-removed` になる。 |
+| <img src="screens/account-prove.png" width="420" alt="メールの番号で確かめます"> | **メールの番号で確かめます**（`account-prove`）<br>コード：`settings/prove.rs`<br><br>ほかの端末を外す、復元コードを作り直す、アカウントを削除する前に出る。右のボタンの名前は、確かめたあとにすること。番号が違えば、同じ窓でわけを出す。 |
 | <img src="screens/account-check.png" width="420" alt="控えを確かめる"> | **控えを確かめる**（`account-check`）<br>コード：`Ask::CheckWords`<br><br>正しければ `account-checked` へ。違えば同じ窓でわけを出す。 |
 | <img src="screens/account-checked.png" width="420" alt="控えは正しいです"> | **控えは正しいです**（`account-checked`）<br>コード：`settings/account.rs`<br><br>「閉じる」で設定へ。 |
 | <img src="screens/account-renew.png" width="420" alt="復元コードを作り直す"> | **復元コードを作り直す**（`account-renew`）<br>コード：`Ask::RenewWords`<br><br>控えて3語を確かめると替わる。ほかの端末には、作り直されたお知らせが出る。 |
 | <img src="screens/account-sign-out.png" width="420" alt="ログアウトしますか"> | **ログアウトしますか**（`account-sign-out`）<br>コード：`Ask::SignOut`<br><br>「ほかの端末で読めたので、ログアウト」で `login-remains` へ。「復元コードで確かめる」で次の窓へ。 |
 | <img src="screens/account-sign-out-words.png" width="420" alt="復元コードで確かめてログアウト"> | **復元コードで確かめてログアウト**（`account-sign-out-words`）<br>コード：`Ask::SignOutWords`<br><br>24語が正しければログアウトする。 |
-| <img src="screens/account-delete.png" width="420" alt="アカウントを削除しますか"> | **アカウントを削除しますか**（`account-delete`）<br>コード：`Ask::Delete`<br><br>「すべて削除する」で「アカウントを削除しています」へ。サーバーの返事が届いてから、ログインの画面へ。 |
+| <img src="screens/account-delete.png" width="420" alt="アカウントを削除しますか"> | **アカウントを削除しますか**（`account-delete`）<br>コード：`Ask::Delete`<br><br>「すべて削除する」で `account-prove` へ、番号が合うと「アカウントを削除しています」へ。サーバーの返事が届いてから、ログインの画面へ。 |
 
 ## お知らせと、そこから開く窓
 

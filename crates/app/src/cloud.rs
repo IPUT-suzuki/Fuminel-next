@@ -48,6 +48,8 @@ const SILENCE: Duration = Duration::from_secs(100);
 const HIDDEN: Duration = Duration::from_secs(300);
 /// これより長く隠れていたら、切れたのに気づいていないことがあるので、つなぎ直す。
 const DOZED: Duration = Duration::from_secs(60);
+/// 本人と確かめてから、また聞くまでの長さ。サーバーの期限（`PROOF_SECONDS`）より短くし、続きの操作が間に合うようにする。
+const ASK_AGAIN: u64 = 600;
 /// サーバーが、中身のほかに、まとまり1つの大きさとして数える分。
 const ROW: u64 = 256;
 /// 前に見た復元コードの照合値を残す名前。
@@ -301,6 +303,8 @@ pub(crate) struct Cloud {
     renewing: Option<[u8; 32]>,
     /// ほかの端末で、復元コードが替えられた。
     replaced: bool,
+    /// 本人と確かめたときの印と、その時刻。つなぎ直したときに、また送る。
+    proof: Option<(String, u64)>,
 }
 
 impl EventEmitter<CloudEvent> for Cloud {}
@@ -356,6 +360,7 @@ impl Cloud {
                     undone: false,
                     renewing: None,
                     replaced: false,
+                    proof: None,
                 };
                 cloud.connect(cx);
                 cloud
@@ -658,6 +663,7 @@ impl Cloud {
                 self.hear_devices(devices, cx);
                 self.asks = asks;
                 self.hear_recovery(recovery, cx);
+                self.send_proof();
                 // 頼みが届く前に切れていた。
                 match self.leaving {
                     Some(Leaving::Deleted) => (self.leaving, self.undone) = (None, true),
@@ -677,6 +683,12 @@ impl Cloud {
             }
             ToClient::Devices(devices) => self.hear_devices(devices, cx),
             ToClient::Recovery(recovery) => self.hear_recovery(recovery, cx),
+            ToClient::Unproven => {
+                self.proof = None;
+                if self.leaving == Some(Leaving::Deleted) {
+                    (self.leaving, self.undone) = (None, true);
+                }
+            }
             ToClient::Asked { request, label } => {
                 self.asks.push((request, label));
                 self.match_scanned();
@@ -1110,6 +1122,28 @@ impl Cloud {
     }
 
     // --- 端末とアカウント ---
+
+    /// メールの番号で、本人と確かめた。もらった印は、確かめたことを示すためだけに使う。
+    pub fn prove(&mut self, session: Session, cx: &mut Context<Self>) {
+        self.proof = Some((session.access.clone(), login::now()));
+        self.send_proof();
+        let config = self.config.clone();
+        cx.spawn(async move |_, cx| login::end(&config, session, cx).await)
+            .detach();
+    }
+
+    /// 少し前に本人と確かめたので、もう聞かない。
+    pub fn is_proven(&self) -> bool {
+        let proof = self.proof.as_ref();
+        proof.is_some_and(|(_, at)| login::now() < at + ASK_AGAIN)
+    }
+
+    fn send_proof(&self) {
+        if let Some((token, _)) = &self.proof {
+            let token = token.clone();
+            self.send(&ToServer::Prove { token });
+        }
+    }
 
     pub fn remove_device(&self, id: u64) {
         self.send(&ToServer::RemoveDevice(id));

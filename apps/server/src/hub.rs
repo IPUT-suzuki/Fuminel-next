@@ -25,7 +25,7 @@ use fuminel_protocol::{
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::{
-    login::{Login, Session},
+    login::{Login, Session, is_proven},
     store::{Added, Kept, Store},
 };
 
@@ -131,6 +131,8 @@ struct Link {
     device: Option<u64>,
     /// ログイン1回ごとの番号。
     login: String,
+    /// メールの番号で、本人と確かめた時刻。
+    proven: u64,
     docs: HashSet<Doc>,
     out: mpsc::Sender<Parcel>,
     close: Arc<Notify>,
@@ -412,6 +414,7 @@ impl Hub {
                 id,
                 device,
                 login: login.id.clone(),
+                proven: 0,
                 docs: HashSet::new(),
                 out: sender,
                 close: close.clone(),
@@ -476,6 +479,16 @@ impl Hub {
 
     async fn take_known(&self, seat: &Seat, me: u64, message: ToServer) -> Result<(), Leave> {
         let account = &seat.account;
+        if let ToServer::Prove { token } = message {
+            let login = self.login.check(&token).await;
+            let login = login.filter(|login| login.account == *account);
+            let mut room = seat.room.lock().await;
+            let link = room.links.iter_mut().find(|link| link.id == seat.id);
+            if let (Some(login), Some(link)) = (login, link) {
+                link.proven = login.proven;
+            }
+            return Ok(());
+        }
         let mut room = seat.room.lock().await;
         if room.link(seat.id).is_none_or(|link| link.device.is_none()) {
             return Err(Leave::Refused(Refusal::Removed));
@@ -485,6 +498,20 @@ impl Hub {
                 link.send(message);
             }
         };
+        // 開いたままの端末を触られただけで、作品を消されたり、持ち主が締め出されたりしないようにする。
+        let grave = match &message {
+            ToServer::RemoveDevice(device) => *device != me,
+            ToServer::SetRecovery { .. } | ToServer::DeleteAccount => true,
+            _ => false,
+        };
+        if grave
+            && !room
+                .link(seat.id)
+                .is_some_and(|link| is_proven(link.proven))
+        {
+            reply(&room, &ToClient::Unproven);
+            return Ok(());
+        }
         match message {
             ToServer::Open { doc, seq } => {
                 // 読む前に枠を取る。部屋にいる間は、だれも書き足せないので、大きさは変わらない。

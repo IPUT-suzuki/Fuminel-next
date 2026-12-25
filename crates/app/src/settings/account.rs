@@ -10,7 +10,10 @@ use gpui::{
 };
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 
-use super::Settings;
+use super::{
+    Settings,
+    prove::{Prove, Proven, Stopped},
+};
 use crate::{
     cloud::{self, Act, Cloud, Halt, LogInAgain},
     host,
@@ -37,6 +40,18 @@ pub(super) enum Ask {
     SignOutWords(Entity<OldWords>, #[expect(dead_code)] Subscription),
     /// クラウドに登録の無い端末から、鍵を消す。
     GiveUp,
+    Delete,
+    /// メールの番号で、本人と確かめる。
+    Prove(Entity<Prove>, #[expect(dead_code)] [Subscription; 2]),
+}
+
+/// 本人と確かめてからすること。
+enum Grave {
+    RemoveDevice(u64),
+    /// 新しい24語を作り、控えてもらう。
+    RenewWords,
+    /// 控えてもらった24語に替える。
+    SetWords(Entity<NewWords>),
     Delete,
 }
 
@@ -158,7 +173,9 @@ impl Settings {
                     .control(
                         button("renew-words", "作り直す", ButtonVariant::Outline)
                             .disabled(!online)
-                            .on_click(cx.listener(Self::renew_words)),
+                            .on_click(cx.listener(|settings, _, window, cx| {
+                                settings.act(Grave::RenewWords, window, cx)
+                            })),
                     ),
             );
         div()
@@ -247,8 +264,64 @@ impl Settings {
         right
     }
 
-    fn renew_words(&mut self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let words = cx.new(|_| NewWords::new());
+    /// 少し前に確かめていなければ、メールの番号で本人と確かめてから行う。
+    fn act(&mut self, grave: Grave, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(cloud) = cloud::get(cx) else {
+            return;
+        };
+        if cloud.read(cx).is_proven() {
+            return self.finish(grave, &cloud, cx);
+        }
+        let (label, variant) = match grave {
+            Grave::RemoveDevice(_) => ("外す", ButtonVariant::Destructive),
+            Grave::RenewWords | Grave::SetWords(_) => ("次へ", ButtonVariant::Primary),
+            Grave::Delete => ("すべて削除する", ButtonVariant::Destructive),
+        };
+        // 控えてもらった24語は、やめても捨てない。
+        let words = match &grave {
+            Grave::SetWords(words) => Some(words.clone()),
+            _ => None,
+        };
+        let prove = cx.new(|cx| Prove::new(cloud.clone(), label, variant, window, cx));
+        let mut grave = Some(grave);
+        let proven = cx.subscribe(&prove, move |settings, _, _: &Proven, cx| {
+            if let Some(grave) = grave.take() {
+                settings.finish(grave, &cloud, cx);
+            }
+        });
+        let stopped = cx.subscribe(&prove, move |settings, _, _: &Stopped, cx| {
+            settings.ask = words.clone().map(|words| Self::renewing(words, true, cx));
+            cx.notify();
+        });
+        self.ask = Some(Ask::Prove(prove, [proven, stopped]));
+        cx.notify();
+    }
+
+    fn finish(&mut self, grave: Grave, cloud: &Entity<Cloud>, cx: &mut Context<Self>) {
+        self.ask = match grave {
+            Grave::RemoveDevice(id) => {
+                cloud.read(cx).remove_device(id);
+                None
+            }
+            Grave::RenewWords => {
+                let words = cx.new(|_| NewWords::new());
+                Some(Self::renewing(words, false, cx))
+            }
+            Grave::SetWords(words) => {
+                cloud.update(cx, |cloud, cx| {
+                    cloud.set_recovery(words.read(cx).recovery())
+                });
+                Some(Self::renewing(words, true, cx))
+            }
+            Grave::Delete => {
+                cloud.update(cx, |cloud, cx| cloud.delete_account(cx));
+                None
+            }
+        };
+        cx.notify();
+    }
+
+    fn renewing(words: Entity<NewWords>, sent: bool, cx: &mut Context<Self>) -> Ask {
         let written = cx.subscribe(&words, |settings, words, _: &Written, cx| {
             if let Some(cloud) = cloud::get(cx) {
                 cloud.update(cx, |cloud, cx| {
@@ -260,8 +333,7 @@ impl Settings {
             }
             cx.notify();
         });
-        self.ask = Some(Ask::RenewWords(words, false, written));
-        cx.notify();
+        Ask::RenewWords(words, sent, written)
     }
 
     fn ask_sign_out_words(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -329,6 +401,11 @@ impl Settings {
                 },
             ))
         };
+        let grave = |id: &'static str, label: &'static str, grave: Box<dyn Fn() -> Grave>| {
+            button(id, label, ButtonVariant::Destructive).on_click(
+                cx.listener(move |settings, _, window, cx| settings.act(grave(), window, cx)),
+            )
+        };
         let titled = |title: String| {
             div().flex().flex_col().gap(px(12.)).child(
                 div()
@@ -351,10 +428,10 @@ impl Settings {
                      作品の写しは、その端末の画面で消すまで残ります。\
                      なくした端末や盗まれた端末なら、外したあとで、復元コードも作り直してください。",
                 )
-                .child(actions().child(close("やめる")).child(act(
+                .child(actions().child(close("やめる")).child(grave(
                     "remove-device",
                     "外す",
-                    Box::new(move |cloud, _| cloud.remove_device(id)),
+                    Box::new(move || Grave::RemoveDevice(id)),
                 )))
             }
             Ask::CheckWords(_, true, _) => content(
@@ -378,12 +455,9 @@ impl Settings {
                     actions().child(close("閉じる")).child(
                         button("renew-again", "もう一度試す", ButtonVariant::Primary)
                             .disabled(!cloud.read(cx).is_connected())
-                            .on_click({
-                                let cloud = cloud.clone();
-                                move |_, _, cx| {
-                                    cloud.update(cx, |cloud, cx| cloud.set_recovery(words.read(cx).recovery()));
-                                }
-                            }),
+                            .on_click(cx.listener(move |settings, _, window, cx| {
+                                settings.act(Grave::SetWords(words.clone()), window, cx)
+                            })),
                     ),
                 )
             }
@@ -449,11 +523,12 @@ impl Settings {
                 "アカウントを削除しますか".into(),
                 "クラウドとこの端末から、すべての作品が消えます。元に戻せません。運営でも戻せません。",
             )
-            .child(actions().child(close("やめる")).child(act(
+            .child(actions().child(close("やめる")).child(grave(
                 "delete-now",
                 "すべて削除する",
-                Box::new(|cloud, cx| cloud.delete_account(cx)),
+                Box::new(|| Grave::Delete),
             ))),
+            Ask::Prove(prove, _) => div().child(prove.clone()),
         });
         let width = match &self.ask {
             Some(Ask::RenewWords(words, false, _)) => words.read(cx).width(460.),

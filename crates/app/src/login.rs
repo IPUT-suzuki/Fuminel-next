@@ -136,6 +136,12 @@ pub(crate) async fn enter(request: Request, cx: &AsyncApp) -> Result<Session, Lo
     Ok(session)
 }
 
+/// 本人と確かめるために、もう一度ログインする。いまのログインは替えず、もらった印も残さない。
+pub(crate) async fn again(request: Request, cx: &AsyncApp) -> Result<Session, LoginError> {
+    let (status, body) = send(request, cx).await?;
+    login::read(status, &body, now())
+}
+
 /// メールの番号を送ってもらうなど、中身の無い返事の頼み。
 pub(crate) async fn ask(request: Request, cx: &AsyncApp) -> Result<(), LoginError> {
     let (status, body) = send(request, cx).await?;

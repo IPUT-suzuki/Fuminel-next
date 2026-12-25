@@ -16,7 +16,7 @@ use fuminel_crypto::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// 形を変えたら増やす。サーバーと違えば、画面を読み直してもらう。
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 /// 端末から送る1つのかたまりの上限。これより大きいものは分けて送る。
 pub const CHUNK: usize = 64 << 10;
 /// 端末から送る1つの全体の上限。
@@ -25,6 +25,8 @@ pub const LARGEST: usize = 32 << 20;
 pub const PIECE: usize = 256 << 10;
 /// 承認の頼みを待つ時間（秒）。
 pub const PAIRING_SECONDS: u64 = 600;
+/// メールの番号で本人と確かめてから、元に戻せない操作をしてよい長さ（秒）。新しい復元コードを控える間も含む。
+pub const PROOF_SECONDS: u64 = 1800;
 /// サーバーは、何も送っていなくても、この間隔（秒）で [`ToClient::Alive`] を送る。
 pub const ALIVE_SECONDS: u64 = 45;
 /// 端末の名前の長さの上限（字）。
@@ -97,7 +99,11 @@ pub enum ToServer {
     Erase {
         doc: Doc,
     },
-    /// 端末を外す。
+    /// メールの番号でログインし直した印（JWT）。この接続で、下の3つをしてよいことを示す。
+    Prove {
+        token: String,
+    },
+    /// 端末を外す。自分を外すときだけは、[`ToServer::Prove`] が要らない。
     RemoveDevice(u64),
     /// 復元コードを作り直した。
     SetRecovery {
@@ -267,6 +273,8 @@ pub enum ToClient {
     Devices(Vec<Device>),
     /// 復元コードが替わった。
     Recovery([u8; 32]),
+    /// 本人と確かめていないので、頼まれたことをしなかった。
+    Unproven,
 
     /// 新しい端末が承認を待っている。
     Asked {

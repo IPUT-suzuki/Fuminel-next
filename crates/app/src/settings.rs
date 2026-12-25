@@ -3,6 +3,7 @@
 mod account;
 mod display;
 mod plugins;
+mod prove;
 mod shortcuts;
 
 use egpui::{
