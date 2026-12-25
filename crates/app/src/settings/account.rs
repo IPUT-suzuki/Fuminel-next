@@ -15,7 +15,7 @@ use crate::{
     cloud::{self, Act, Cloud, Halt, LogInAgain},
     host,
     notices::dialog,
-    recovery::{self, NewWords, OldWords, Typed, Written, actions, note, strong},
+    recovery::{NewWords, OldWords, Typed, Written, actions, note, strong},
 };
 
 /// この端末の作品を消さずにログアウトするときに、伝えること。
@@ -455,8 +455,8 @@ impl Settings {
                 Box::new(|cloud, cx| cloud.delete_account(cx)),
             ))),
         });
-        let width = match self.ask {
-            Some(Ask::RenewWords(_, false, _)) => recovery::WIDTH,
+        let width = match &self.ask {
+            Some(Ask::RenewWords(words, false, _)) => words.read(cx).width(460.),
             _ => 460.,
         };
         dialog("account-dialog", body.is_some(), width, cx)

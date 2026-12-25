@@ -15,6 +15,7 @@
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
 | 左の帯のボタンと、その名前（帯を広げている間は横に、ほかは吹き出しで出す） | `shell.rs` `rail`・`rail_button` | 対応済み | `IconButton` |
+| 字を打つ所の、右クリックのメニュー（切り取り・コピー・貼り付け・すべて選択） | `lib.rs` `open`（項目の名前）、`editor.rs` `render`、`vertical.rs` `render_menu` | 対応済み | 入力欄は `InputFrame::input_frame` を付けた枠、横書きの本文は `TextInput::open_menu`、縦書きは `text_menu` |
 | 右のサイドバーを開く・閉じるボタン | `shell.rs` `right`、`desk.rs` `tabs` | 対応済み | `IconButton` |
 | 右のサイドバーの空のときの文 | `shell.rs` `right` | 対応済み | `PanelNote` |
 | サイドバーの幅を変える境目 | `shell.rs` `handles` | 対応済み | `ResizeHandle` |

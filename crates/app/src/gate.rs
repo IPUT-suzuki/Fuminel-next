@@ -32,7 +32,7 @@ use crate::{
     login::{self, Kept, Sender, Wire},
     logo,
     qr::qr,
-    recovery::{self, NewWords, OldWords, Typed, Written, actions, message, note},
+    recovery::{NewWords, OldWords, Typed, Written, actions, message, note},
     remains::Remains,
 };
 
@@ -1165,9 +1165,9 @@ impl Render for Gate {
             Step::Code(_) => self.body(cx),
             _ => self.card(cx).into_any_element(),
         };
-        let width = match self.step {
-            Step::Create(..) => px(recovery::WIDTH),
-            _ => px(400.),
+        let width = match &self.step {
+            Step::Create(words, _) => words.read(cx).width(400.),
+            _ => 400.,
         };
         div()
             .id("gate")
@@ -1181,7 +1181,7 @@ impl Render for Gate {
             .child(
                 div()
                     .w_full()
-                    .max_w(width)
+                    .max_w(px(width))
                     .flex_none()
                     .my_auto()
                     .child(card),

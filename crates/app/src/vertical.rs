@@ -6,11 +6,12 @@
 use std::{f32::consts::FRAC_PI_2, ops::Range, time::Duration};
 
 use egpui::{
-    ActiveTheme, PanelNote, TextHistory,
+    ActiveTheme, PanelNote, TextHistory, TextMenuAction,
     scrollbar::{self, Scrollbar},
+    text_menu,
 };
 use gpui::{
-    App, Bounds, ClipboardItem, ClipboardKind, ContentMask, Context, CursorStyle,
+    AnyElement, App, Bounds, ClipboardItem, ClipboardKind, ContentMask, Context, CursorStyle,
     ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlyphId, Hitbox,
     HitboxBehavior, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource, SharedString, Subscription, Task,
@@ -87,6 +88,8 @@ pub(crate) struct VerticalText {
     /// 次に描くとき、カーソルの行が見える所まで送る。
     follow: bool,
     selecting: bool,
+    /// 右クリックのメニューを開いている所。
+    menu: Option<Point<Pixels>>,
     cursor_visible: bool,
     blink: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
@@ -148,6 +151,7 @@ impl VerticalText {
             bar_at: px(0.),
             follow: false,
             selecting: false,
+            menu: None,
             cursor_visible: true,
             blink: None,
             _subscriptions: subscriptions,
@@ -621,15 +625,7 @@ impl VerticalText {
             "z" if secondary => self.undo(shift, cx),
             "y" if secondary && !mac => self.undo(true, cx),
             "a" if secondary => self.select(0, self.text.len(), cx),
-            "c" | "x" if secondary => {
-                if !self.selection.is_empty() && !(key == "x" && self.read_only) {
-                    let text = self.text[self.selection.clone()].to_owned();
-                    cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
-                    if key == "x" {
-                        self.insert("", cx);
-                    }
-                }
-            }
+            "c" | "x" if secondary => self.copy(key == "x", cx),
             "v" if secondary => {
                 // ブラウザではここで読めない。キーを止めずに任せると、`replace_text_in_range` で届く。
                 let Some(text) = cx
@@ -644,6 +640,73 @@ impl VerticalText {
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    /// 選んでいる字を写す。`cut` なら、本文から消す。
+    fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if self.selection.is_empty() || cut && self.read_only {
+            return;
+        }
+        let text = self.text[self.selection.clone()].to_owned();
+        cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
+        if cut {
+            self.insert("", cx);
+        }
+    }
+
+    // --- 右クリックのメニュー ---
+
+    /// メニューを開く。選んでいる字の上でなければ、カーソルも移す。
+    fn open_menu(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        self.marked = None;
+        self.record();
+        let (at, end) = self.offset_at(event.position, cx);
+        let selected = &self.selection;
+        if selected.is_empty() || !(selected.start..=selected.end).contains(&at) {
+            self.move_to(at, end, false, cx);
+        }
+        self.menu = Some(event.position);
+        // 押したときに焦点を取る外側の枠に、渡さない。
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let enabled = |action| match action {
+            TextMenuAction::Cut => !self.selection.is_empty() && !self.read_only,
+            TextMenuAction::Copy => !self.selection.is_empty(),
+            TextMenuAction::Paste => !self.read_only,
+            TextMenuAction::SelectAll => !self.text.is_empty(),
+        };
+        let (chosen, closed) = (cx.entity(), cx.entity());
+        let on_select = move |action, _: &mut Window, cx: &mut App| {
+            chosen.update(cx, |this, cx| match action {
+                TextMenuAction::Cut => this.copy(true, cx),
+                TextMenuAction::Copy => this.copy(false, cx),
+                TextMenuAction::Paste => this.paste(cx),
+                TextMenuAction::SelectAll => this.select(0, this.text.len(), cx),
+            })
+        };
+        let on_close = move |_: &mut Window, cx: &mut App| {
+            closed.update(cx, |this, cx| {
+                this.menu = None;
+                cx.notify();
+            })
+        };
+        Some(text_menu(self.menu?, enabled, on_select, on_close, cx))
+    }
+
+    /// メニューからの貼り付け。ブラウザは、利用者に許可を聞いてから渡すことがある。
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let read = cx.read_clipboard_async(ClipboardKind::Standard);
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(item)) = read.await else { return };
+            let Some(text) = item.text() else { return };
+            this.update(cx, |this, cx| this.insert(&text, cx)).ok();
+        })
+        .detach();
     }
 
     // --- マウスと指 ---
@@ -800,7 +863,7 @@ impl VerticalText {
 
     fn paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let theme = cx.theme().clone();
-        let focused = self.focus.is_focused(window);
+        let focused = self.menu.is_some() || self.focus.is_focused(window);
         for bounds in self.bands(self.selection.clone(), self.pitch) {
             window.paint_quad(fill(bounds, theme.accent.opacity(0.25)));
         }
@@ -1148,6 +1211,7 @@ impl Render for VerticalText {
                     .cursor(CursorStyle::IBeamCursorForVerticalLayout)
                     .on_key_down(cx.listener(Self::on_key_down))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::open_menu))
                     .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                         if !window.default_prevented() && this.focus.is_focused(window) {
                             window.blur(cx);
@@ -1167,5 +1231,6 @@ impl Render for VerticalText {
                 window,
                 cx,
             ))
+            .children(self.render_menu(cx))
     }
 }

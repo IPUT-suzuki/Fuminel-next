@@ -315,6 +315,10 @@ impl Horizontal {
                 body.press_margin(event, window, cx);
             }
         });
+        let input = self.input.clone();
+        let menu = move |event: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+            input.update(cx, |input, cx| input.open_menu(event, window, cx));
+        };
         div()
             .relative()
             .size_full()
@@ -327,6 +331,7 @@ impl Horizontal {
                     .track_scroll(&self.scroll)
                     .cursor_text()
                     .on_mouse_down(MouseButton::Left, press)
+                    .on_mouse_down(MouseButton::Right, menu)
                     .flex()
                     .flex_col()
                     .items_center()

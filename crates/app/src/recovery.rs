@@ -19,8 +19,8 @@ use crate::{frame::is_compact, host};
 /// 控えを確かめるために、入れ直してもらう語の数。
 const CHECKS: usize = 3;
 
-/// 控えてもらう画面の幅。文と24語が、低い画面にもなるべく収まるようにする。
-pub(crate) const WIDTH: f32 = 600.;
+/// 24語を見せる画面の幅。文と24語が、低い画面にもなるべく収まるようにする。
+const WIDTH: f32 = 600.;
 
 /// 控えてもらい、確かめ終わった。
 pub(crate) struct Written;
@@ -58,6 +58,11 @@ impl NewWords {
         &self.recovery
     }
 
+    /// 今の画面の幅。確かめる画面は、ほかの画面と同じ `other` にする。
+    pub fn width(&self, other: f32) -> f32 {
+        if self.checks.is_empty() { WIDTH } else { other }
+    }
+
     /// 3語の欄を出す。場所は毎回変える。
     fn start_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut places: Vec<usize> = Vec::new();
@@ -75,13 +80,12 @@ impl NewWords {
             .into_iter()
             .map(|place| {
                 let input = cx.new(|cx| TextInput::new(window, cx).max_length(20));
-                let events = cx.subscribe(&input, |words, _, event, cx| match event {
-                    TextInputEvent::Enter => words.check(cx),
-                    TextInputEvent::Change => {
+                // Enter では進めない。「確かめる」を押したときだけ確かめる。
+                let events = cx.subscribe(&input, |words, _, event, cx| {
+                    if let TextInputEvent::Change = event {
                         words.wrong = false;
                         cx.notify();
                     }
-                    _ => {}
                 });
                 self._events.push(events);
                 (place, input)

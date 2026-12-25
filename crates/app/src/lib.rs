@@ -136,6 +136,14 @@ pub fn open(host: impl Host + 'static, cx: &mut App) -> Task<gpui::Result<()>> {
     egpui::init(cx);
     host::set(Rc::new(host), cx);
     rare::init(cx);
+    // 字を打つ所の、右クリックのメニュー。本文を明朝にしても、ほかのメニューと同じ書体で出す。
+    cx.set_global(egpui::TextMenu {
+        cut: "切り取り".into(),
+        copy: "コピー".into(),
+        paste: "貼り付け".into(),
+        select_all: "すべて選択".into(),
+        font: Some(rare::full_font(display::Face::Gothic, cx)),
+    });
     display::init(cx);
     shortcuts::init(cx);
     cx.spawn(async move |cx| {

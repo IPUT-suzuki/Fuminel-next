@@ -279,9 +279,10 @@ async function answer(page) {
   for (const at of [0, 1, 2]) {
     await page.keyboard.insertText(words[at])
     await pause(100)
-    await page.keyboard.press(at === 2 ? 'Enter' : 'Tab')
+    if (at < 2) await page.keyboard.press('Tab')
     await pause(100)
   }
+  await press(page, [689, 494])
   await pause(2500)
   return record
 }
@@ -353,7 +354,7 @@ const cloudScenes = {
     await press(one, [722, 494])
     await press(one, [550, 602])
     await shoot(one, 'login-words-check')
-    await press(one, [700, 484])
+    await press(one, [601, 494])
     await answer(one)
     await write(one)
 

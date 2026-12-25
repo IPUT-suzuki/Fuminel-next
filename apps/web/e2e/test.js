@@ -304,12 +304,13 @@ const cloudTests = {
     await shot('cloud-saved')
     await page.mouse.click(550, 602)
     await page.waitForTimeout(500)
-    for (const word of words.slice(0, 3)) {
-      await page.keyboard.insertText(word)
+    for (const at of [0, 1, 2]) {
+      await page.keyboard.insertText(words[at])
       await page.waitForTimeout(100)
-      await page.keyboard.press(word === words[2] ? 'Enter' : 'Tab')
+      if (at < 2) await page.keyboard.press('Tab')
       await page.waitForTimeout(100)
     }
+    await page.mouse.click(689, 494)
     await page.waitForTimeout(2000)
     await begin(page)
     await page.keyboard.insertText('吾輩は猫である。')
@@ -394,9 +395,10 @@ const cloudTests = {
       for (const at of [0, 1, 2]) {
         await page.keyboard.insertText(words[at])
         await page.waitForTimeout(100)
-        await page.keyboard.press(at === 2 ? 'Enter' : 'Tab')
+        if (at < 2) await page.keyboard.press('Tab')
         await page.waitForTimeout(100)
       }
+      await page.mouse.click(689, 494)
       await page.waitForTimeout(2000)
       await begin(page)
       await page.keyboard.insertText('吾輩は猫である。')
