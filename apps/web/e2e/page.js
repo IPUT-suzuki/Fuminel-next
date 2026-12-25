@@ -87,7 +87,8 @@ function paste(page, text) {
 
 /** メールの番号でログインする。`nth` は、このアドレスでログインする回数。2回目からは、番号を貼り付ける。 */
 export async function logIn(page, address, nth) {
-  await type(page, 550, 445, address)
+  // 欄の字の所でなく、枠の左端のアイコンを押す。
+  await type(page, 395, 445, address)
   await page.keyboard.press('Enter')
   let code
   await until('番号が届く', async () => (code = await cloud.code(address, nth)))

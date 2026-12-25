@@ -7,7 +7,7 @@ use std::{
 };
 
 use egpui::{
-    Icon, IconButton, IconName, StickyNote, StickyNotePile, StickyNotePileEdge,
+    Icon, IconButton, IconName, InputFrame, StickyNote, StickyNotePile, StickyNotePileEdge,
     StickyNoteSide as Side, StickyNoteTab, StickyNoteTone, TextInput, TextInputEvent,
 };
 use fuminel_plugin::{Frame, ItemText, Items};
@@ -632,6 +632,9 @@ impl Board {
                     .text_size(font_size)
                     .line_height(line_height)
                     .overflow_y_scroll()
+                    .when_some(self.fields.get(&id), |sheet, field| {
+                        sheet.input_frame(&field.input, cx)
+                    })
                     .child(body),
             )
             .into_any_element()

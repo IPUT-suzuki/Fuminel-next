@@ -102,6 +102,8 @@ cargo clippy -p fuminel-web --target wasm32-unknown-unknown
 
 字を打つ欄を足す・変えるときは、日本語入力の変換の窓が書いている所に出ることを、試験「変換の窓が、どの欄でも書いている所に出る」（`apps/web/e2e/test.js`）に足して確かめる。
 
+字を打つ欄は、枠のどこを押しても書けるようにする。egpui の欄（`form::Input`、`SearchField` など）はそうなっている。`TextInput` を自分で枠に入れるときは、いちばん外の枠に `InputFrame::input_frame` を付ける。
+
 ```sh
 ./apps/web/e2e/services.sh    # 同期の試験に使う、使い捨てのサーバー（Docker）。止めるときは down を付ける
 export FUMINEL_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55439/postgres
