@@ -7,44 +7,68 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Field, Id, Order, Value,
     replica::{pack, unpack},
+    snapshot::{Blob, Snapshot, Why},
 };
 
-/// 1つの変更。
+/// 1つの変更。同じ所を別々に書いたら、あとから番号の決まったほうが残る。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Op {
     /// 項目を書く。`None` なら消す。
-    Set(Id, Field, Option<Value>),
+    Set {
+        id: Id,
+        field: Field,
+        value: Option<Value>,
+    },
     /// 段落を書く。消されていても元に戻せるように、置く場所も持つ。
     Write {
         id: Id,
         of: Id,
         order: Order,
-        /// 書いた人が見ていた版の番号。新しい段落なら 0。
+        /// 書いた人が見ていた段落の番号。新しい段落なら 0。
         base: u64,
         /// `None` なら消す。
         text: Option<Arc<str>>,
     },
-    /// ぶつかった段落の版から、`keep` を選ぶ。`seen` は、選んだ人に見えていた版。
-    Choose { id: Id, keep: u64, seen: Vec<u64> },
-    /// 段落 `id` の、選ばれなかった版のうち、文の照合値が `digest` のものを完全に消す。
-    Drop { id: Id, digest: u64 },
+    /// 中にあるものごと消す。
+    Delete(Id),
+    /// いまの全部を、バージョン `id` として残す。もうあれば、わけだけを替える。
+    Keep { id: Id, why: Why, at: u64 },
+    /// バージョンの中身に戻す。`only` があれば、その1つだけ。
+    Restore { version: Id, only: Option<Id> },
+    /// 消したばかりのものを、手元の写しから元に戻す。
+    Undelete {
+        id: Id,
+        from: Arc<Snapshot>,
+        blobs: Vec<(u64, Arc<Blob>)>,
+    },
+    /// バージョンを消す。
+    Forget(Id),
+    /// 手元で作ったバージョンを、そのまま入れる。
+    Carry(Id, Arc<Snapshot>, Vec<(u64, Arc<Blob>)>),
 }
 
 impl Op {
-    /// 段落の当て方は、この変更の前と後で変わる。順番を入れ替えられない。
+    /// 前後の変更と、順番を入れ替えられない。
+    fn fences(&self) -> bool {
+        !matches!(self, Self::Set { .. } | Self::Write { .. })
+    }
+
+    /// 段落の当て方は、この変更の前と後で変わる。
     pub(crate) fn bars(&self) -> bool {
         match self {
-            Self::Set(_, field, _) => {
-                matches!(field, Field::Locked | Field::Place | Field::Erased)
-            }
-            Self::Choose { .. } | Self::Drop { .. } => true,
-            Self::Write { .. } => false,
+            Self::Set { field, .. } => matches!(field, Field::Locked | Field::Place),
+            _ => self.fences(),
         }
     }
 
-    /// 話や付箋などを、完全に消す。
+    /// 消したものが、クラウドからも早く消えるようにする。
     pub(crate) fn erases(&self) -> bool {
-        matches!(self, Self::Set(_, Field::Erased, _))
+        matches!(self, Self::Delete(_) | Self::Forget(_))
+    }
+
+    /// バージョンだけを変える。作品の中身は変わらない。
+    pub(crate) fn is_version(&self) -> bool {
+        matches!(self, Self::Keep { .. } | Self::Carry(..) | Self::Forget(_))
     }
 }
 
@@ -55,7 +79,7 @@ pub struct Batch {
 }
 
 impl Batch {
-    /// 同じまとまりの中で書いた版を指す番号。
+    /// 同じまとまりの中で書いた段落を指す番号。
     pub(crate) const SELF: u64 = u64::MAX;
 
     pub fn is_empty(&self) -> bool {
@@ -75,50 +99,73 @@ impl Batch {
     }
 
     /// 変更を足す。同じ所を続けて書いたときは、あとのものだけを残す。
-    pub(crate) fn push(&mut self, op: Op) {
-        let writes = |op: &Op| !matches!(op, Op::Set(..));
-        // 消すものに書いた文は、送っても捨てられるだけになる。
-        if let Op::Set(id, Field::Erased, _) = &op {
-            self.ops
-                .retain(|op| !matches!(op, Op::Write { of, .. } if of == id));
-        }
+    ///
+    /// `known` は、書いた段落が、このまとまりのほかにもあること。
+    pub(crate) fn push(&mut self, op: Op, known: bool) {
         let since = |stop: &dyn Fn(&Op) -> bool| {
             let last = self.ops.iter().rposition(stop);
             last.map_or(0, |at| at + 1)
         };
         let found = match &op {
-            Op::Set(id, field, _) => {
+            Op::Set { id, field, .. } => {
                 let since = match op.bars() {
-                    true => since(&|op| writes(op) || op.erases()),
-                    false => since(&Op::erases),
+                    true => since(&|op| !matches!(op, Op::Set { .. })),
+                    false => since(&Op::fences),
                 };
-                let same = |old: &Op| matches!(old, Op::Set(a, b, _) if a == id && b == field);
+                let same = |old: &Op| matches!(old, Op::Set { id: a, field: b, .. } if a == id && b == field);
                 (since..self.ops.len()).find(|at| same(&self.ops[*at]))
             }
             Op::Write { id, .. } => {
                 let same = |old: &Op| matches!(old, Op::Write { id: old, .. } if old == id);
                 (since(&Op::bars)..self.ops.len()).rfind(|at| same(&self.ops[*at]))
             }
-            Op::Choose { .. } | Op::Drop { .. } => None,
+            _ => None,
         };
+        // 同じ段落を前にも書いていれば、終わりの変更だけを除いても、前の文が出てくる。
+        let known = known
+            || matches!(&op, Op::Write { id, .. } if self.ops[..found.unwrap_or_default()]
+                .iter()
+                .any(|old| matches!(old, Op::Write { id: old, .. } if old == id)));
         match (found.map(|at| (at, &mut self.ops[at])), op) {
             (
-                Some((at, Op::Write { base, text, .. })),
-                Op::Write {
-                    base: new_base,
-                    text: new_text,
+                Some((
+                    found,
+                    Op::Write {
+                        base,
+                        text: Some(text),
+                        ..
+                    },
+                )),
+                op @ Op::Write {
+                    base: Self::SELF,
+                    text: None,
                     ..
                 },
-            ) if new_base == Self::SELF => {
+            ) => {
                 // このまとまりで足した段落を、このまとまりで消した。
-                if *base == 0 && new_text.is_none() {
-                    self.ops.remove(at);
+                if *base == 0 && !known {
+                    self.ops.remove(found);
                 } else {
-                    *text = new_text;
+                    // ほかの端末の文に勝ったあとで消したなら、その文を戻さない。
+                    *text = "".into();
+                    self.ops.push(op);
                 }
             }
+            (
+                Some((
+                    _,
+                    Op::Write {
+                        text: Some(text), ..
+                    },
+                )),
+                Op::Write {
+                    base: Self::SELF,
+                    text: Some(new_text),
+                    ..
+                },
+            ) => *text = new_text,
             // 項目は、あとから書いた順番に当てる。
-            (Some((at, Op::Set(..))), op @ Op::Set(..)) => {
+            (Some((at, Op::Set { .. })), op @ Op::Set { .. }) => {
                 self.ops.remove(at);
                 self.ops.push(op);
             }
@@ -126,23 +173,14 @@ impl Batch {
         }
     }
 
-    /// 版の番号 `from` を指す所を、`to` に替える。
+    /// 段落の番号 `from` を指す所を、`to` に替える。
     pub(crate) fn renumber(&mut self, from: u64, to: u64) {
         for op in &mut self.ops {
-            match op {
-                Op::Set(..) | Op::Drop { .. } => {}
-                Op::Write { base, .. } => replace(base, from, to),
-                Op::Choose { keep, seen, .. } => {
-                    replace(keep, from, to);
-                    seen.iter_mut().for_each(|seen| replace(seen, from, to));
-                }
+            if let Op::Write { base, .. } = op
+                && *base == from
+            {
+                *base = to;
             }
         }
-    }
-}
-
-fn replace(seq: &mut u64, from: u64, to: u64) {
-    if *seq == from {
-        *seq = to;
     }
 }

@@ -7,33 +7,36 @@ use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use egpui::{
     ActiveTheme, Button, ButtonSize, ButtonVariant, Icon, IconButton, IconButtonSize, IconName,
-    PanelHeading, PanelNote, ResizeHandle, TooltipSide,
+    PanelNote, ResizeHandle, TextInput, TextInputEvent, TooltipSide,
+    form::{Checkbox, Input},
     motion::{self, Tween},
 };
+use fuminel_core::Id;
 use fuminel_plugin::{Access, Contributions, Frame, Manifest, Plugin, ShowDesk, WorkId};
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, FontWeight,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     KeyDownEvent, Pixels, SharedString, Subscription, Task, Window, canvas, deferred, div,
     prelude::*, px, relative,
 };
 
 use crate::{
-    assets::{NOTEBOOK, PANEL_RIGHT},
+    assets::{HISTORY, NOTEBOOK, PANEL_RIGHT},
     cloud::{self, LogInAgain},
     desk::{Desk, OpenRight, Tabs},
-    display::{Display, Face},
+    display::{self, Display, Face},
     frame::{RAIL_WIDTH, STATUS_HEIGHT, TOP_HEIGHT, WIDE_RAIL_WIDTH, is_compact, kept, side_panel},
-    library::{self, Erased, Library, OpenWork},
+    library::{self, AskDelete, Erased, Gone, Inside, Library, OpenWork},
     logo,
     materials::Materials,
-    notices::{self, Notices},
-    outline::{self, Grabbed, Outline, Revised, Selected},
+    notices::{self, Beside, Notices, SeeVersions},
+    outline::{self, Grabbed, Outline, Selected},
     plugins::{Entry, Plugins},
     rare,
     recovery::{actions, note},
     settings::{self, Chosen, Settings},
     shortcuts::{Command, Keys, Shortcuts},
     status::{Online, Status},
+    versions::{self, AskForget, AskRestore, Reading, Versions},
 };
 
 /// 左右のサイドバーの、境目を動かすまでの幅。
@@ -53,7 +56,7 @@ const REST: Duration = Duration::from_millis(200);
 pub(crate) enum Panel {
     Notices,
     Materials,
-    Trash,
+    Versions,
     /// プラグインが帯に足したボタンの面。
     Plugin {
         plugin: &'static str,
@@ -61,11 +64,26 @@ pub(crate) enum Panel {
     },
 }
 
-/// 完全に消してよいか、確かめているもの。
-enum Erasing {
-    Work(WorkId),
-    /// 作品の中のもの。
-    Inside(Entity<Outline>, outline::AskErase),
+/// 消してよいか、確かめているもの。
+enum Deleting {
+    /// 作品。うっかり消さないように、名前を入力してもらう。
+    Work {
+        id: WorkId,
+        name: Entity<TextInput>,
+        /// 数え終わるまでは `None`。
+        inside: Option<Inside>,
+        _events: Subscription,
+        _looking: Task<()>,
+    },
+    /// 章か話か資料。`quiet` なら、次からは確かめない。
+    Item {
+        outline: Entity<Outline>,
+        id: Id,
+        quiet: bool,
+    },
+    Version(Entity<Outline>, Id),
+    /// 消えるのは、いまの中身。作品か、その中の1つをバージョンに戻す。
+    Current(Entity<Versions>, Id, Option<Id>),
 }
 
 /// 幅を変えられるサイドバー。
@@ -87,10 +105,11 @@ struct Writing {
     work: WorkId,
     outline: Entity<Outline>,
     materials: Entity<Materials>,
+    versions: Entity<Versions>,
     desk: Entity<Desk>,
     /// プラグインが差し込むものと、作ったときに許されていたこと。`Plugins::entries` と同じ順に並べる。
     contributions: Vec<(Access, Contributions)>,
-    _events: [Subscription; 6],
+    _events: [Subscription; 9],
 }
 
 pub(crate) struct Shell {
@@ -100,7 +119,7 @@ pub(crate) struct Shell {
     sidebar_open: Option<bool>,
     /// サイドバーと同じ場所に出し、閉じるとサイドバーに戻す。
     panel: Option<Panel>,
-    erasing: Option<Erasing>,
+    deleting: Option<Deleting>,
     right_open: bool,
     /// 左の帯を広げて、ボタンの名前を出している。
     rail_wide: bool,
@@ -110,7 +129,7 @@ pub(crate) struct Shell {
     left_width: f32,
     right_width: f32,
     library: Entity<Library>,
-    _library: [Subscription; 4],
+    _library: [Subscription; 5],
     writings: Vec<Writing>,
     /// 手放した作品で開いていたタブ。
     tabs: HashMap<WorkId, Tabs>,
@@ -128,7 +147,7 @@ pub(crate) struct Shell {
     _online: Subscription,
     _cloud: Option<Subscription>,
     notices: Entity<Notices>,
-    _notices: Subscription,
+    _notices: [Subscription; 2],
     _log_in: [Subscription; 2],
     _focus_lost: Subscription,
 }
@@ -164,9 +183,18 @@ impl Shell {
             }
             cx.notify();
         });
-        let ask_erase = cx.subscribe(&library, |shell, _, work: &library::AskErase, cx| {
-            shell.erasing = Some(Erasing::Work(work.0));
-            cx.notify();
+        let ask_delete = cx.subscribe_in(
+            &library,
+            window,
+            |shell, _, work: &AskDelete, window, cx| {
+                shell.ask_delete(work.0, window, cx);
+            },
+        );
+        let gone = cx.subscribe(&library, |shell, _, gone: &Gone, cx| {
+            let gone = gone.clone();
+            shell
+                .notices
+                .update(cx, |notices, cx| notices.tell_gone(gone, cx));
         });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -182,7 +210,13 @@ impl Shell {
             }),
         ];
         let notices = cx.new(|cx| Notices::new(plugins.clone(), cx));
-        let noticed = cx.subscribe(&notices, |_, _, _: &notices::Changed, cx| cx.notify());
+        let noticed = [
+            cx.subscribe(&notices, |_, _, _: &notices::Changed, cx| cx.notify()),
+            cx.subscribe(&notices, |shell, _, _: &SeeVersions, cx| {
+                shell.panel = Some(Panel::Versions);
+                cx.notify();
+            }),
+        ];
         let log_in = [
             cx.subscribe(&notices, |_, _, _: &LogInAgain, cx| cx.emit(LogInAgain)),
             cx.subscribe(&settings, |_, _, _: &LogInAgain, cx| cx.emit(LogInAgain)),
@@ -192,14 +226,14 @@ impl Shell {
             _plugins: switched,
             sidebar_open: None,
             panel: None,
-            erasing: None,
+            deleting: None,
             right_open: false,
             rail_wide: false,
             resting: None,
             left_width: PANEL_WIDTH,
             right_width: RIGHT_WIDTH,
             library,
-            _library: [changed, opened, erased, ask_erase],
+            _library: [changed, opened, erased, ask_delete, gone],
             writings: Vec::new(),
             tabs: HashMap::new(),
             releasing: None,
@@ -288,17 +322,38 @@ impl Shell {
             },
         );
         let changed = cx.observe(&outline, |_, _, cx| cx.notify());
-        // 選ばれなかった文も、ゴミ箱に出している。
-        let revised = cx.subscribe(&outline, |shell, _, _: &Revised, cx| {
-            if shell.panel == Some(Panel::Trash) {
-                cx.notify();
-            }
-        });
-        let ask_erase = cx.subscribe(&outline, |shell, outline, ask: &outline::AskErase, cx| {
-            shell.erasing = Some(Erasing::Inside(outline, *ask));
-            cx.notify();
-        });
         let materials = cx.new(|cx| Materials::new(outline.clone(), window, cx));
+        let versions = cx.new(|cx| Versions::new(outline.clone(), cx));
+        let [seen, reading, ask_delete, ask_forget, ask_restore] = [
+            cx.observe(&versions, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&versions, window, |shell, _, _: &Reading, window, cx| {
+                // 狭い窓では一覧を閉じて、読む面を見せる。
+                if is_compact(window) {
+                    shell.sidebar_open = Some(false);
+                    shell.panel = None;
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&outline, |shell, outline, ask: &outline::AskDelete, cx| {
+                shell.deleting = Some(Deleting::Item {
+                    outline,
+                    id: ask.0,
+                    quiet: false,
+                });
+                cx.notify();
+            }),
+            cx.subscribe(&versions, {
+                let outline = outline.clone();
+                move |shell, _, ask: &AskForget, cx| {
+                    shell.deleting = Some(Deleting::Version(outline.clone(), ask.0));
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&versions, |shell, versions, ask: &AskRestore, cx| {
+                shell.deleting = Some(Deleting::Current(versions, ask.0, ask.1));
+                cx.notify();
+            }),
+        ];
         let desk = cx.new(|cx| Desk::new(outline.clone(), window, cx));
         let open_right = cx.subscribe(&desk, |shell, _, _: &OpenRight, cx| {
             shell.set_right_open(true, cx);
@@ -309,12 +364,23 @@ impl Shell {
             work,
             outline,
             materials,
+            versions,
             desk,
             contributions: entries
                 .iter()
                 .map(|entry| (entry.access, entry.contribute(&document, window, cx)))
                 .collect(),
-            _events: [selected, grabbed, changed, revised, ask_erase, open_right],
+            _events: [
+                selected,
+                grabbed,
+                changed,
+                open_right,
+                seen,
+                reading,
+                ask_delete,
+                ask_forget,
+                ask_restore,
+            ],
         }
     }
 
@@ -397,7 +463,7 @@ impl Shell {
     /// 確かめる窓が開いている。
     fn is_asking(&self, cx: &App) -> bool {
         let settings = self.settings_open && self.settings.read(cx).is_asking();
-        settings || self.erasing.is_some() || self.notices.read(cx).is_asking(cx)
+        settings || self.deleting.is_some() || self.notices.read(cx).is_asking(cx)
     }
 
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -406,7 +472,8 @@ impl Shell {
             .update(cx, |library, cx| library.close_menu(cx));
         if let Some(writing) = self.writing() {
             let (outline, desk) = (writing.outline.clone(), writing.desk.clone());
-            let materials = writing.materials.clone();
+            let (materials, versions) = (writing.materials.clone(), writing.versions.clone());
+            versions.update(cx, |versions, cx| versions.close_menu(cx));
             outline.update(cx, |outline, cx| outline.close_menu(cx));
             materials.update(cx, |materials, cx| materials.close_menu(cx));
             desk.update(cx, |desk, cx| desk.let_go(cx));
@@ -524,7 +591,7 @@ impl Shell {
         self.sidebar_open.unwrap_or(!compact)
     }
 
-    /// 左上のボタン。ゴミ箱なども含めて、帯の右隣を閉じる。閉じていればサイドバーを開く。
+    /// 左上のボタン。資料なども含めて、帯の右隣を閉じる。閉じていればサイドバーを開く。
     fn toggle_side(&mut self, compact: bool, cx: &mut Context<Self>) {
         self.sidebar_open = Some(!(self.panel.is_some() || self.sidebar_open(compact)));
         self.panel = None;
@@ -621,8 +688,12 @@ impl Shell {
             .collect()
     }
 
-    /// サイドバーが執筆面を隠していれば、閉じる。
+    /// 執筆面を見せる。隠しているサイドバーや、バージョンを読む面があれば閉じる。
     fn reveal_desk(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(writing) = self.writing() {
+            let versions = writing.versions.clone();
+            versions.update(cx, |versions, cx| versions.stop_reading(cx));
+        }
         if is_compact(window) {
             self.sidebar_open = Some(false);
             self.panel = None;
@@ -735,7 +806,7 @@ impl Shell {
         let library = shell.clone();
         let sidebar = shell.clone();
         let materials = shell.clone();
-        let trash = shell.clone();
+        let versions = shell.clone();
         let settings = shell.clone();
         let rail = div()
             .id("rail")
@@ -779,6 +850,13 @@ impl Shell {
                         .on_click(move |_, _, cx| {
                             materials
                                 .update(cx, |shell, cx| shell.toggle_panel(Panel::Materials, cx))
+                        }),
+                )
+                .child(
+                    rail_button("versions".into(), Icon::path(HISTORY), "バージョン".into())
+                        .selected(self.panel == Some(Panel::Versions))
+                        .on_click(move |_, _, cx| {
+                            versions.update(cx, |shell, cx| shell.toggle_panel(Panel::Versions, cx))
                         }),
                 )
             })
@@ -825,13 +903,6 @@ impl Shell {
                 }),
             )
             .child(
-                rail_button("trash".into(), Icon::new(IconName::Trash2), "ゴミ箱".into())
-                    .selected(self.panel == Some(Panel::Trash))
-                    .on_click(move |_, _, cx| {
-                        trash.update(cx, |shell, cx| shell.toggle_panel(Panel::Trash, cx))
-                    }),
-            )
-            .child(
                 rail_button(
                     "settings".into(),
                     Icon::new(IconName::Settings),
@@ -854,51 +925,155 @@ impl Shell {
             })
     }
 
-    /// ゴミ箱。本棚では作品を、執筆画面では章と話と資料を並べる。
-    fn trash(&self, cx: &App) -> impl IntoElement + use<> {
-        let (name, list) = match self.writing() {
-            None => ("作品", library::trash(&self.library, cx).into_any_element()),
-            Some(writing) => (
-                "章と話",
-                outline::trash(&writing.outline, cx).into_any_element(),
-            ),
-        };
-        side_panel("trash-panel")
-            .px(px(8.))
-            .pt(px(4.))
-            .pb(px(16.))
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .child(PanelHeading::new(name))
-            .child(list)
+    /// 作品を消してよいか確かめる窓を開く。
+    fn ask_delete(&mut self, id: WorkId, window: &mut Window, cx: &mut Context<Self>) {
+        let name = cx.new(|cx| TextInput::new(window, cx));
+        window.focus(&name.focus_handle(cx), cx);
+        let events = cx.subscribe(&name, |shell, _, event, cx| match event {
+            TextInputEvent::Enter => shell.delete(cx),
+            TextInputEvent::Change => cx.notify(),
+            _ => {}
+        });
+        let looking = self
+            .library
+            .update(cx, |library, cx| library.look_inside(id, cx));
+        let looking = cx.spawn(async move |shell, cx| {
+            let found = looking.await;
+            let _ = shell.update(cx, |shell, cx| {
+                if let Some(Deleting::Work { inside, .. }) = &mut shell.deleting {
+                    *inside = found;
+                    cx.notify();
+                }
+            });
+        });
+        self.deleting = Some(Deleting::Work {
+            id,
+            name,
+            inside: None,
+            _events: events,
+            _looking: looking,
+        });
+        cx.notify();
     }
 
-    /// ゴミ箱にあるものを、完全に消してよいか確かめる窓。
-    fn erase_dialog(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let question = self.erasing.as_ref().and_then(|erasing| match erasing {
-            Erasing::Work(id) => {
-                let name = self.library.read(cx).trashed_name(*id)?;
-                Some((
-                    format!("「{name}」を完全に消しますか"),
-                    "章と話、資料、付箋など、作品の中身がすべて消えます。作品の中のゴミ箱にあるものも消えます。\
-                     元に戻せません。"
-                        .to_owned(),
-                ))
+    /// 消してよいか確かめ終えたか。
+    fn may_delete(&self, cx: &App) -> bool {
+        match &self.deleting {
+            Some(Deleting::Work { id, name, .. }) => {
+                let same = name.read(cx).value().trim() == self.library.read(cx).name(*id).trim();
+                same && !is_offline(cx)
             }
-            Erasing::Inside(outline, ask) => outline.read(cx).erase_question(*ask, cx),
-        });
-        // ほかの端末で戻したか、消した。
-        if question.is_none() {
-            self.erasing = None;
+            Some(_) => true,
+            None => false,
         }
-        let button = |id, label, variant| {
-            Button::new(id)
-                .label(label)
-                .size(ButtonSize::Sm)
-                .variant(variant)
-        };
-        let body = question.map(|(title, text)| {
+    }
+
+    /// 消してよいか確かめる窓。
+    fn delete_dialog(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // 確かめている間に、ほかの端末で消えた。
+        self.deleting.take_if(|deleting| match deleting {
+            Deleting::Work { id, .. } => !self.library.read(cx).has(*id),
+            Deleting::Item { outline, id, .. } => !outline.read(cx).shows(*id),
+            Deleting::Version(outline, id) => {
+                let state = outline.read(cx).document().read(cx).state();
+                state.snapshots().all(|(each, _)| each != *id)
+            }
+            Deleting::Current(versions, version, _) => !versions.read(cx).has(*version, cx),
+        });
+        let ready = self.may_delete(cx);
+        let body = self.deleting.as_ref().map(|deleting| {
+            let (title, text, name) = match deleting {
+                Deleting::Work {
+                    id, name, inside, ..
+                } => {
+                    let what = match inside {
+                        Some(inside) => format!(
+                            "{}話、資料{}件、バージョン{}個",
+                            inside.episodes, inside.materials, inside.versions
+                        ),
+                        None => "話、資料、バージョンなど、作品の中身".into(),
+                    };
+                    (
+                        format!("「{}」を削除しますか", self.library.read(cx).name(*id)),
+                        match is_offline(cx) {
+                            true => "オフラインです。作品を削除できるのは、オンラインのときだけです。".into(),
+                            false => {
+                                format!("{what}が、すべての端末から消えます。元に戻せません。")
+                            }
+                        },
+                        (!is_offline(cx)).then_some(name),
+                    )
+                }
+                Deleting::Item { outline, id, .. } => {
+                    let outline = outline.read(cx);
+                    let inside = match outline.has_inside(*id) {
+                        true => "中の話も消えます。",
+                        false => "",
+                    };
+                    (
+                        format!("「{}」を削除しますか", outline.name(*id)),
+                        format!("{inside}元に戻せるのは、消した直後だけです。"),
+                        None,
+                    )
+                }
+                Deleting::Current(versions, _, only) => {
+                    let name = only.and_then(|id| versions.read(cx).name(id));
+                    let what = name.map_or("作品全体".into(), |name| format!("「{name}」"));
+                    (
+                        format!("{what}をこのバージョンに戻しますか"),
+                        "いまの内容は消えます。残したいときは、先に「今のバージョンを残す」を押してください。"
+                            .into(),
+                        None,
+                    )
+                }
+                Deleting::Version(outline, id) => {
+                    let replica = outline.read(cx).document().read(cx).replica();
+                    let mut snapshots = replica.state().snapshots();
+                    let found = snapshots.find(|(each, _)| each == id);
+                    let text = found.map(|(_, version)| {
+                        let why = versions::why(version, replica.me(), cx);
+                        format!("{}（{why}）。", versions::time(version))
+                    });
+                    (
+                        "このバージョンを削除しますか".into(),
+                        format!("{}元に戻せません。", text.unwrap_or_default()),
+                        None,
+                    )
+                }
+            };
+            let name = name.map(|name| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(note("確かめるため、作品名を入力してください。", cx))
+                    .child(Input::new(name))
+            });
+            let quiet = match deleting {
+                Deleting::Item { quiet, .. } => Some(*quiet),
+                _ => None,
+            };
+            let quiet = quiet.map(|quiet| {
+                Checkbox::new("quiet")
+                    .label("二度と表示しない")
+                    .checked(quiet)
+                    .on_change(cx.listener(|shell, on: &bool, _, cx| {
+                        if let Some(Deleting::Item { quiet, .. }) = &mut shell.deleting {
+                            *quiet = *on;
+                            cx.notify();
+                        }
+                    }))
+            });
+            let done = match deleting {
+                Deleting::Current(..) => "戻す",
+                _ => "削除する",
+            };
+            let button = |id, label, variant| {
+                Button::new(id)
+                    .label(label)
+                    .size(ButtonSize::Sm)
+                    .variant(variant)
+            };
             div()
                 .flex()
                 .flex_col()
@@ -910,35 +1085,52 @@ impl Shell {
                         .child(title),
                 )
                 .child(note(text, cx))
+                .children(name)
+                .children(quiet)
                 .child(
                     actions()
                         .child(button("keep", "やめる", ButtonVariant::Outline).on_click(
                             cx.listener(|shell, _, _, cx| {
-                                shell.erasing = None;
+                                shell.deleting = None;
                                 cx.notify();
                             }),
                         ))
                         .child(
-                            button("erase-now", "完全に消す", ButtonVariant::Destructive)
-                                .on_click(cx.listener(|shell, _, _, cx| shell.erase(cx))),
+                            button("delete-now", done, ButtonVariant::Destructive)
+                                .disabled(!ready)
+                                .on_click(cx.listener(|shell, _, _, cx| shell.delete(cx))),
                         ),
                 )
         });
-        notices::dialog("erase", body.is_some(), 420., cx)
+        notices::dialog("delete", body.is_some(), 420., cx)
             .on_open_change(cx.listener(|shell, open: &bool, _, cx| {
                 if !open {
-                    shell.erasing = None;
+                    shell.deleting = None;
                     cx.notify();
                 }
             }))
             .children(body)
     }
 
-    fn erase(&mut self, cx: &mut Context<Self>) {
-        match self.erasing.take() {
-            Some(Erasing::Work(id)) => self.library.update(cx, |library, cx| library.erase(id, cx)),
-            Some(Erasing::Inside(outline, ask)) => {
-                outline.update(cx, |outline, cx| outline.erase(ask, cx))
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        if !self.may_delete(cx) {
+            return;
+        }
+        match self.deleting.take() {
+            Some(Deleting::Work { id, .. }) => self
+                .library
+                .update(cx, |library, cx| library.delete(id, cx)),
+            Some(Deleting::Item { outline, id, quiet }) => {
+                if quiet {
+                    display::change(cx, |display| display.confirms = false);
+                }
+                outline.update(cx, |outline, cx| outline.delete(id, cx))
+            }
+            Some(Deleting::Current(versions, version, only)) => {
+                versions.update(cx, |versions, cx| versions.restore(version, only, cx))
+            }
+            Some(Deleting::Version(outline, id)) => {
+                outline.update(cx, |outline, cx| outline.forget_version(id, cx))
             }
             None => {}
         }
@@ -1020,7 +1212,9 @@ impl Render for Shell {
             Some(Panel::Materials) => self
                 .writing()
                 .map(|writing| writing.materials.clone().cached(kept()).into_any_element()),
-            Some(Panel::Trash) => Some(self.trash(cx).into_any_element()),
+            Some(Panel::Versions) => self
+                .writing()
+                .map(|writing| writing.versions.clone().cached(kept()).into_any_element()),
             Some(Panel::Plugin { plugin, item }) => self.plugin_panel(plugin, item, cx),
             None => self.sidebar_open(compact).then(|| match self.writing() {
                 _ if self.settings_open => settings::side(&self.settings, cx),
@@ -1050,8 +1244,13 @@ impl Render for Shell {
             (writing.work, name, writing.outline.clone())
         });
         let listed = self.panel == Some(Panel::Notices);
+        let beside = match self.panel {
+            Some(Panel::Notices) => Beside::Notices,
+            Some(Panel::Versions) => Beside::Versions,
+            _ => Beside::Other,
+        };
         self.notices
-            .update(cx, |notices, cx| notices.show(work, listed, cx));
+            .update(cx, |notices, cx| notices.show(work, beside, cx));
         let left = div()
             .h_full()
             .flex()
@@ -1102,7 +1301,11 @@ impl Render for Shell {
                 });
                 self.settings.clone().into_any_element()
             }
-            Some(writing) => writing.desk.clone().cached(kept()).into_any_element(),
+            Some(writing) => {
+                let (versions, desk) = (writing.versions.clone(), writing.desk.clone());
+                let reader = versions.update(cx, |versions, cx| versions.reader(window, cx));
+                reader.unwrap_or_else(|| desk.cached(kept()).into_any_element())
+            }
             None => {
                 self.library.update(cx, |library, _| library.width = width);
                 self.library.clone().into_any_element()
@@ -1154,10 +1357,15 @@ impl Render for Shell {
             })
             // 狭い窓で目次が執筆面を隠している間は、出さない。
             .when(!covered, |root| root.children(overlays))
-            .child(self.erase_dialog(cx))
+            .child(self.delete_dialog(cx))
             .child(self.notices.clone());
         egpui::focus::root(root, &self.focus, cx)
     }
+}
+
+/// クラウドを使っていて、つながっていない。
+fn is_offline(cx: &App) -> bool {
+    cloud::get(cx).is_some_and(|cloud| !cloud.read(cx).is_connected())
 }
 
 /// 左の帯と、その上に置くボタン。

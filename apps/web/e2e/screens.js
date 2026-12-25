@@ -2,7 +2,7 @@
 //
 //   ./services.sh down && ./services.sh   # login・account・notice を撮るときだけ。空のサーバーから始める
 //   npm run screens                       # 全部
-//   npm run screens -- desk shelf-trash   # 名前がこれで始まるものだけ
+//   npm run screens -- desk shelf-delete   # 名前がこれで始まるものだけ
 //
 // 先に apps/web/build.sh と cargo build -p fuminel-server を済ませる。
 // 画面は1枚の絵なので、窓の大きさを 1100×700 に決め、押す所は座標で書く。部品を動かしたら、ここも直す。
@@ -73,14 +73,12 @@ async function escape(page) {
 const RAIL = {
   desk: [19, 58],
   materials: [19, 97],
-  sticky: [19, 137],
-  notices: [19, 537],
-  shelf: [19, 577],
-  trash: [19, 618],
+  versions: [19, 137],
+  sticky: [19, 177],
+  notices: [19, 577],
+  shelf: [19, 618],
   settings: [19, 657],
 }
-/** ゴミ箱の初めの行の、「完全に消す」のボタン。 */
-const ERASE = [237, 78]
 /** いちばん下に浮かんだお知らせの、ボタン。 */
 const NOTICE = [130, 632]
 const SETTINGS = { account: [120, 124], plugins: [120, 158], display: [110, 224], shortcuts: [110, 258] }
@@ -147,10 +145,7 @@ const scenes = {
     await shoot(page, 'shelf-list')
     await press(page, [700, 428], { button: 'right' })
     await press(page, [735, 517])
-    await press(page, RAIL.trash)
-    await shoot(page, 'shelf-trash')
-    await press(page, ERASE)
-    await shoot(page, 'shelf-erase')
+    await shoot(page, 'shelf-delete')
   },
 
   async settings(url) {
@@ -234,16 +229,27 @@ const scenes = {
     await page.mouse.move(200, 300)
     await press(page, [200, 300])
 
+    await escape(page)
+    await press(page, RAIL.versions)
+    await press(page, [150, 62])
     await press(page, RAIL.desk)
-    // 話を1つ消してから、残りの話ごと章を消す。
     await press(page, [150, 205], { button: 'right' })
     await press(page, [215, 393])
-    await press(page, [237, 137])
-    await press(page, [285, 325])
-    await press(page, RAIL.trash)
-    await shoot(page, 'desk-trash')
-    await press(page, ERASE)
-    await shoot(page, 'desk-erase')
+    await shoot(page, 'desk-delete')
+    await press(page, [703, 400])
+    await shoot(page, 'desk-deleted')
+    await press(page, RAIL.versions)
+    await press(page, [100, 124])
+    await shoot(page, 'desk-versions')
+    await press(page, [130, 216])
+    await shoot(page, 'desk-version-read')
+    await press(page, [1000, 36])
+    await shoot(page, 'desk-version-restore')
+    await escape(page)
+    await press(page, [100, 124], { button: 'right' })
+    await shoot(page, 'desk-version-menu', null)
+    await press(page, [150, 185])
+    await shoot(page, 'desk-version-delete')
   },
 
   async narrow(url) {
@@ -259,7 +265,7 @@ const scenes = {
     await shoot(page, 'narrow-desk', null)
     await tap(20, 18)
     await shoot(page, 'narrow-desk-side', null)
-    await tap(20, 738)
+    await tap(20, 778)
     await shoot(page, 'narrow-shelf', null)
     await tap(20, 18)
     await shoot(page, 'narrow-shelf-side', null)
@@ -441,7 +447,7 @@ const cloudScenes = {
     await shoot(one, 'account-renew')
   },
 
-  /** 2台で同じ段落に書く。そのあとログアウトし、別のアカウントで入る。 */
+  /** 片方がオフラインの間に、2台で同じ作品に書く。そのあとログアウトし、別のアカウントで入る。 */
   async notice(url) {
     const { one, two } = await pair(url, 'ren@example.com')
     await press(one, NOTICE)
@@ -461,12 +467,11 @@ const cloudScenes = {
     await until('2台目に残る', () => kept(two, '波の音'))
     await pause(2000)
     await one.context().setOffline(false)
-    await until('ぶつかった段落が届く', () => kept(one, '波の音'))
+    await until('2台目の文が届く', () => kept(one, '波の音'))
     await pause(1500)
-    await shoot(one, 'notice-conflict')
+    await shoot(one, 'notice-aside')
     await press(one, NOTICE)
-    await shoot(one, 'notice-choose')
-    await escape(one)
+    await shoot(one, 'notice-versions')
     await press(one, RAIL.notices)
     await shoot(one, 'notice-list')
     await press(one, RAIL.notices)

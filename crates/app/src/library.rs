@@ -68,12 +68,28 @@ pub(crate) struct OpenWork {
     pub write: bool,
 }
 
-/// 開いていたかもしれない作品が、完全に消えた。
+/// 開いていたかもしれない作品が消えた。
 pub(crate) struct Erased(pub WorkId);
 
-/// 利用者が、ゴミ箱にある作品を完全に消そうとしている。元に戻せないので、画面の枠が確かめてから
-/// [`Library::erase`] を呼ぶ。
-pub(crate) struct AskErase(pub WorkId);
+/// 作品が、ほかの端末で消された。
+#[derive(Clone)]
+pub(crate) struct Gone {
+    pub id: WorkId,
+    pub name: SharedString,
+    /// この端末から送っていない変更があれば、作品の文の全部。
+    pub text: Option<String>,
+}
+
+/// 作品の中にあるものの数。
+#[derive(Clone, Copy)]
+pub(crate) struct Inside {
+    pub episodes: usize,
+    pub materials: usize,
+    pub versions: usize,
+}
+
+/// 利用者が、作品を消そうとしている。元に戻せないので、画面の枠が確かめてから [`Library::delete`] を呼ぶ。
+pub(crate) struct AskDelete(pub WorkId);
 
 pub(crate) struct Library {
     /// 本棚の文書。読み終わるまでは `None`。
@@ -81,6 +97,8 @@ pub(crate) struct Library {
     /// 本棚か作品を読めなかった理由。
     trouble: Option<SharedString>,
     works: Vec<Work>,
+    /// この画面で消した作品。
+    deleting: Vec<WorkId>,
     /// 書いた字数。作品を消しても残す。
     record: Record,
     span: Span,
@@ -109,12 +127,13 @@ pub(crate) struct Library {
 
 impl EventEmitter<OpenWork> for Library {}
 impl EventEmitter<Erased> for Library {}
-impl EventEmitter<AskErase> for Library {}
+impl EventEmitter<Gone> for Library {}
+impl EventEmitter<AskDelete> for Library {}
 
 impl Library {
     pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
         // 作品が無いときは、検索欄を出していない。
-        if self.listed().next().is_some() {
+        if !self.works.is_empty() {
             window.focus(&self.search.focus_handle(cx), cx);
         }
     }
@@ -149,6 +168,7 @@ impl Library {
             document: None,
             trouble: None,
             works: Vec::new(),
+            deleting: Vec::new(),
             record: Record::default(),
             span: Span::Year,
             filter: Filter::All,
@@ -182,18 +202,12 @@ impl Library {
         self.works.iter_mut().find(|work| work.id == id)
     }
 
-    /// ゴミ箱に入れていない作品。
-    fn listed(&self) -> impl Iterator<Item = &Work> {
-        self.works.iter().filter(|work| !work.trashed)
-    }
-
     pub fn name(&self, id: WorkId) -> SharedString {
         self.work(id).map(Work::name).unwrap_or_default()
     }
 
-    /// ゴミ箱にある作品の名前。
-    pub fn trashed_name(&self, id: WorkId) -> Option<SharedString> {
-        self.work(id).filter(|work| work.trashed).map(Work::name)
+    pub fn has(&self, id: WorkId) -> bool {
+        self.work(id).is_some()
     }
 
     /// 読み込んである作品の目次。
@@ -258,7 +272,6 @@ impl Library {
                 id,
                 title,
                 done: state.flag(id, Field::Done),
-                trashed: state.text(id, Field::Trashed).is_some(),
                 opened: state.number(id, Field::Opened).unwrap_or_default(),
                 edited: state.number(id, Field::Edited).unwrap_or_default(),
                 summary,
@@ -267,14 +280,32 @@ impl Library {
             });
         }
         self.record = Record::new(state.wrote());
-        // ほかの画面で捨てられたら、メニューを閉じる。
+        // ほかの画面で消されたら、メニューを閉じる。
         self.menu = self.menu.filter(|menu| match menu {
-            Menu::Work(id, _) => self.listed().any(|work| work.id == *id),
+            Menu::Work(id, _) => self.works.iter().any(|work| work.id == *id),
             Menu::Sort(_) => true,
         });
-        let gone = before.iter().map(|work| work.id);
-        let gone = gone.filter(|id| state.erased(*id)).collect();
-        self.clear(gone, cx);
+        before.retain(|work| state.erased(work.id));
+        let ids = before.iter().map(|work| work.id).collect();
+        let mine = std::mem::take(&mut self.deleting);
+        before.retain(|work| !mine.contains(&work.id));
+        let looking = before.into_iter().map(|work| {
+            let (id, name, open) = (work.id, work.name(), work.outline.is_some());
+            (id, name, open, document::peek(&work_name(id), cx))
+        });
+        let looking: Vec<_> = looking.collect();
+        cx.spawn(async move |library, cx| {
+            // 端末から消す前に、送っていない文が無いかを見る。
+            for (id, name, open, looking) in looking {
+                let left = looking.await.filter(|replica| replica.is_pending());
+                let text = left.map(|replica| Contents::new(&replica).plain(&replica));
+                if open || text.is_some() {
+                    let _ = library.update(cx, |_, cx| cx.emit(Gone { id, name, text }));
+                }
+            }
+            let _ = library.update(cx, |library, cx| library.clear(ids, cx));
+        })
+        .detach();
     }
 
     fn is_erased(&self, id: WorkId, cx: &App) -> bool {
@@ -282,18 +313,33 @@ impl Library {
         document.is_some_and(|document| document.read(cx).state().erased(id))
     }
 
-    /// ゴミ箱にある作品を、完全に消す。元に戻せない。ゴミ箱に無ければ、何もしない。
-    pub fn erase(&mut self, id: WorkId, cx: &mut Context<Self>) {
+    /// 作品を消す。元に戻せない。
+    pub fn delete(&mut self, id: WorkId, cx: &mut Context<Self>) {
         if let Some(document) = self.document.clone() {
+            self.deleting.push(id);
             document.update(cx, |document, cx| {
-                document.change(cx, |replica| replica.erase(id))
+                document.change(cx, |replica| drop(replica.delete(id)))
             });
             self.follow(cx);
             cx.notify();
         }
     }
 
-    /// 本棚から完全に消えた作品の中身を、端末とクラウドから消す。ほかの画面やほかの端末で消したときも、
+    /// 作品の中にあるものを数える。この端末にまだ無ければ `None`。
+    pub fn look_inside(&self, id: WorkId, cx: &mut App) -> Task<Option<Inside>> {
+        let looking = document::peek(&work_name(id), cx);
+        cx.spawn(async move |_| {
+            let replica = looking.await?;
+            let contents = Contents::new(&replica);
+            Some(Inside {
+                episodes: contents.episodes().count(),
+                materials: contents.materials.len(),
+                versions: replica.state().snapshots().count(),
+            })
+        })
+    }
+
+    /// 本棚から消えた作品の中身を、端末とクラウドから消す。ほかの画面やほかの端末で消したときも、
     /// ここで片付ける。
     fn clear(&mut self, ids: Vec<WorkId>, cx: &mut Context<Self>) {
         if ids.is_empty() {
@@ -572,7 +618,8 @@ impl Library {
     fn shown(&self, cx: &App) -> Vec<&Work> {
         let query = fold(self.search.read(cx).value());
         let mut works: Vec<_> = self
-            .listed()
+            .works
+            .iter()
             .filter(|work| self.filter.takes(work))
             .filter(|work| {
                 let name = fold(&work.name());
@@ -625,7 +672,7 @@ impl Library {
         cx: &mut Context<Self>,
     ) -> Option<PopupMenu> {
         let done = self.work(id)?.done;
-        let (rename, finish, trash) = (cx.entity(), cx.entity(), cx.entity());
+        let (rename, finish, delete) = (cx.entity(), cx.entity(), cx.entity());
         let (label, icon) = if done {
             ("執筆中に戻す", Icon::path(PENCIL))
         } else {
@@ -654,14 +701,7 @@ impl Library {
                 .item(
                     PopupMenuItem::new("削除")
                         .icon(Icon::new(IconName::Trash2))
-                        .on_select(move |_, cx| {
-                            trash.update(cx, |library, cx| {
-                                if library.listed().any(|work| work.id == id) {
-                                    let trashed = Some(Value::Text(library.name(id).into()));
-                                    library.set(id, Field::Trashed, trashed, cx)
-                                }
-                            })
-                        }),
+                        .on_select(move |_, cx| delete.update(cx, |_, cx| cx.emit(AskDelete(id)))),
                 ),
         )
     }
@@ -880,7 +920,7 @@ impl Library {
         if self.filter != Filter::All {
             return None;
         }
-        let work = self.listed().max_by_key(|work| work.edited)?;
+        let work = self.works.iter().max_by_key(|work| work.edited)?;
         let (episode, sentence) = work.summary.last.clone();
         let id = work.id;
         let caption = format!("続きから　{}　{episode}", work.name());
@@ -949,7 +989,11 @@ pub(crate) fn side(library: &Entity<Library>, cx: &mut App) -> impl IntoElement 
             .into_iter()
             .enumerate()
             .map(|(index, (filter, label, icon))| {
-                let count = library.listed().filter(|work| filter.takes(work)).count();
+                let count = library
+                    .works
+                    .iter()
+                    .filter(|work| filter.takes(work))
+                    .count();
                 ListRow::new(("filter", index))
                     .selected(library.filter == filter)
                     .on_click(cx.listener(move |library, _, _, cx| {
@@ -966,7 +1010,7 @@ pub(crate) fn side(library: &Entity<Library>, cx: &mut App) -> impl IntoElement 
                             .child(count.to_string()),
                     )
             });
-        let mut recent: Vec<_> = library.listed().collect();
+        let mut recent: Vec<_> = library.works.iter().collect();
         recent.sort_by_key(|work| Reverse(work.opened));
         let empty = recent.is_empty();
         let recent = recent.into_iter().map(|work| {
@@ -1002,45 +1046,6 @@ pub(crate) fn side(library: &Entity<Library>, cx: &mut App) -> impl IntoElement 
     })
 }
 
-/// ゴミ箱に入れた作品の一覧。
-pub(crate) fn trash(library: &Entity<Library>, cx: &App) -> impl IntoElement + use<> {
-    let works = &library.read(cx).works;
-    let rows: Vec<_> = works
-        .iter()
-        .filter(|work| work.trashed)
-        .map(|work| {
-            let id = work.id;
-            let (library, erase) = (library.clone(), library.clone());
-            ListRow::new(("trashed", id))
-                .child(PaperFolderSwatch::new(work.tone()))
-                .child(div().flex_1().min_w_0().truncate().child(work.name()))
-                .trailing(
-                    IconButton::new(("restore", id), Icon::new(IconName::Undo2), "戻す").on_click(
-                        move |_, _, cx| {
-                            library
-                                .update(cx, |library, cx| library.set(id, Field::Trashed, None, cx))
-                        },
-                    ),
-                )
-                .trailing(
-                    IconButton::new(("erase", id), Icon::new(IconName::Trash2), "完全に消す")
-                        .on_click(move |_, _, cx| erase.update(cx, |_, cx| cx.emit(AskErase(id)))),
-                )
-        })
-        .collect();
-    let empty = rows.is_empty();
-    div()
-        .id("trashed-works")
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .text_size(px(13.))
-        .children(rows)
-        .when(empty, |list| {
-            list.child(PanelNote::new("何も入っていません。"))
-        })
-}
-
 impl Render for Library {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.summarize(cx);
@@ -1051,7 +1056,7 @@ impl Render for Library {
         let count = shown.len();
         // 読み終わるまでは、空の本棚と見分けられない。
         let ready = self.document.is_some();
-        let none = ready && self.listed().next().is_none();
+        let none = ready && self.works.is_empty();
         let trouble = self.trouble.clone().map(PanelNote::new);
         let works = if self.list {
             let rows: Vec<_> = shown

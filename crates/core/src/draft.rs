@@ -18,7 +18,7 @@ pub struct Draft {
     pub(crate) id: Id,
     pub(crate) of: Id,
     pub(crate) order: Order,
-    /// 書き始めたときに見ていた版の番号。新しい段落なら 0。
+    /// 書き始めたときに見ていた段落の番号。新しい段落なら 0。
     pub(crate) base: u64,
     /// `None` なら、消している。
     pub(crate) text: Option<Arc<str>>,
@@ -29,12 +29,9 @@ impl Draft {
     ///
     /// この端末でも書いているか、ほかの端末が先に書いていれば、見せない。
     pub(crate) fn covers(&self, paragraph: &Paragraph, by: Id, seq: u64) -> bool {
-        let [version] = &paragraph.versions[..] else {
-            return false;
-        };
         // 途中まで番号が決まっても、その続きを見せ続ける。
-        let follows = version.by == by && version.seq > self.base;
-        version.seq <= seq && (version.seq == self.base || follows)
+        let follows = paragraph.by == by && paragraph.seq > self.base;
+        paragraph.seq <= seq && (paragraph.seq == self.base || follows)
     }
 }
 
@@ -127,7 +124,7 @@ mod tests {
         write(&mut a, "青い海\n雲\n空");
         flow(&a, &mut b);
         assert_eq!(b.text(EPISODE), "青い海\n雲\n空");
-        assert!(*b.state() == before && !b.is_pending() && b.split().count() == 0);
+        assert!(*b.state() == before && !b.is_pending());
 
         write(&mut a, "空");
         flow(&a, &mut b);
@@ -160,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn writing_over_a_draft_keeps_both() {
+    fn writing_over_a_draft_wins() {
         let (mut a, mut b) = two("海\n空");
         let mut mirror = Mirror::new(EPISODE, &b);
         write(&mut a, "青い海\n空");
@@ -178,9 +175,8 @@ mod tests {
         settle(&mut a, &mut b);
         settle(&mut b, &mut a);
         assert!(a.state() == b.state());
-        let (_, paragraph) = a.split().next().unwrap();
-        let texts: Vec<_> = paragraph.versions.iter().map(|v| v.text.clone()).collect();
-        assert_eq!(texts, [Some("青い海へ".into()), Some("青い海だ".into())]);
+        // あとから届いたほうが残る。
+        assert_eq!(a.text(EPISODE), "青い海だ\n空と雲");
     }
 
     #[test]
@@ -216,6 +212,5 @@ mod tests {
         assert_eq!(b.text(EPISODE), "青い海だ");
         settle(&mut b, &mut a);
         assert_eq!(b.text(EPISODE), "青い海だ");
-        assert_eq!(b.split().count(), 0);
     }
 }

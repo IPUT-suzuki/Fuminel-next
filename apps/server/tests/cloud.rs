@@ -13,7 +13,7 @@ use std::{
 
 use axum::{Json, Router, routing::get, routing::post};
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as BASE64};
-use fuminel_core::{Field, Id, Parent, Replica};
+use fuminel_core::{Id, Parent, Replica};
 use fuminel_crypto::{
     Account, Master, Recovery, Signer,
     pairing::{Answer, Approver, Newcomer, Route, Scanned},
@@ -943,11 +943,14 @@ async fn what_one_device_writes_reaches_the_other(world: World) {
     b.reconnect(&world).await;
     b.settle().await;
     a.catch_up(b.replica.seq()).await;
-    assert_eq!((&*a.text(), &*b.text()), ("赤い海\n空", "黒い海\n空"));
-    assert_eq!(
-        (a.replica.split().count(), b.replica.split().count()),
-        (1, 1)
-    );
+    // オンラインのほうが残り、離れて書いた分は、バージョンにある。
+    assert_eq!((&*a.text(), &*b.text()), ("赤い海\n空", "赤い海\n空"));
+    let versions = || a.replica.state().snapshots();
+    assert_eq!(versions().count(), 1);
+    let (version, _) = versions().next().unwrap();
+    let version = a.replica.state().at_version(version).unwrap();
+    let texts: Vec<_> = version.paragraphs(EPISODE).map(|(_, p)| &*p.text).collect();
+    assert_eq!(texts, ["黒い海", "空"]);
     assert!(a.replica.state() == b.replica.state());
 
     // データベースには、読める形では残っていない。
@@ -1009,7 +1012,7 @@ async fn what_is_being_written_is_shown_before_it_is_kept(world: World) {
     // 残す前に切れたら、残っている文に戻る。
     drop(a);
     b.see("青い海\n空と雲").await;
-    assert!(b.replica.split().count() == 0 && !b.replica.is_pending());
+    assert!(b.replica.state().snapshots().count() == 0 && !b.replica.is_pending());
 }
 
 /// 3台がでたらめに書き、切れ、つなぎ直しても、終わりには同じ中身になる。
@@ -1169,16 +1172,11 @@ async fn a_full_account_can_be_emptied_and_never_goes_over(world: World) {
     let mut b = Writer::open(&world, theirs).await;
     b.settle().await;
 
-    // 送れていない話も含めて、ゴミ箱に入れて消す。
+    // 送れていない話も含めて消す。
     for id in &episodes[1..] {
-        a.replica.set(
-            *id,
-            Field::Trashed,
-            Some(fuminel_core::Value::Text("".into())),
-        );
-        assert!(a.replica.erase(*id));
+        a.replica.delete(*id);
     }
-    a.replica.unsend();
+    a.replica.unsend(true);
     a.settle().await;
     assert!(!a.docs.is_full(WORK) && !a.replica.has_erased());
     assert!(used().await < full / 2);

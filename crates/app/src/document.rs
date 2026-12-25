@@ -1,6 +1,10 @@
 //! 端末に残す文書：本棚と、作品ごとの中身。
 
-use std::{collections::BTreeMap, rc::Rc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    rc::{Rc, Weak},
+    time::Duration,
+};
 
 use async_channel::Sender;
 use fuminel_core::{Batch, Field, Id, MARK, Mirror, Parent, Replica, State, Value};
@@ -10,6 +14,7 @@ use web_time::Instant;
 use crate::{
     cloud,
     host::{self, ERASED, WriteRequest, Written},
+    library,
     login::now,
     status::Status,
 };
@@ -98,8 +103,10 @@ pub(crate) struct Document {
     restored: BTreeMap<String, Vec<u8>>,
     /// もう要らない印。次に残すときに消す。
     old_marks: Vec<String>,
-    /// 作品が完全に消えたので、もう何も残さない。
+    /// 作品が消えたので、もう何も残さない。
     gone: bool,
+    /// 日本語入力の変換の途中の欄が、終わるまで持っている印。
+    composing: Weak<()>,
 }
 
 impl EventEmitter<Edited> for Document {}
@@ -200,7 +207,29 @@ fn find(name: &str, cx: &mut App) -> Option<Entity<Document>> {
     opened.find(|document| document.read(cx).name == name)
 }
 
-/// 作品が完全に消えた。開いていても、もう端末に残さない。
+/// 文書の中身を、開かずに見る。残し終えていない変更も入れる。この端末に無いか、読めなければ `None`。
+pub(crate) fn peek(name: &str, cx: &mut App) -> Task<Option<Replica>> {
+    if let Some(document) = find(name, cx) {
+        return Task::ready(Some(document.read(cx).replica.clone()));
+    }
+    let (name, device) = (name.to_owned(), device(cx));
+    cx.spawn(async move |cx| {
+        let parts = Kept::read(&name, cx).await.ok()?.parts;
+        let drafts = cx.update(|cx| host::jotted(&format!("{name}/"), cx));
+        if parts.is_empty() && drafts.is_empty() {
+            return None;
+        }
+        let marks = parts.iter().filter(|(name, _)| name.starts_with(MARK));
+        let marks: Vec<_> = marks.map(|(n, bytes)| (n.clone(), bytes.clone())).collect();
+        let mut replica = Replica::load(device, parts).ok()?;
+        for (_, draft) in drafts {
+            replica.restore(&draft, marks.iter().cloned());
+        }
+        Some(replica)
+    })
+}
+
+/// 作品が消えた。開いていても、もう端末に残さない。
 pub(crate) fn discard(name: &str, cx: &mut App) {
     if let Some(document) = find(name, cx) {
         document.update(cx, |document, _| {
@@ -371,6 +400,7 @@ impl Document {
             restored: BTreeMap::new(),
             old_marks: Vec::new(),
             gone: false,
+            composing: Weak::new(),
         });
         cx.default_global::<Opened>().0.push(document.downgrade());
         cloud::watch(&name, &document, cx);
@@ -412,6 +442,18 @@ impl Document {
         self.status() == Status::Saved && cloud::is_done(&self.name, &self.replica, cx)
     }
 
+    /// 日本語入力の変換の途中で、まだ写していない文がある。
+    pub fn is_composing(&self) -> bool {
+        self.composing.strong_count() > 0
+    }
+
+    /// 変換が始まった。返した印を手放すまで、続いていることにする。
+    pub fn compose(&mut self) -> Rc<()> {
+        let composing = Rc::new(());
+        self.composing = Rc::downgrade(&composing);
+        composing
+    }
+
     // --- 書く ---
 
     /// 利用者の変更を加える。
@@ -430,6 +472,7 @@ impl Document {
         change: impl FnOnce(&mut Replica) -> R,
     ) -> R {
         let before = self.replica.revision();
+        self.replica.set_now(library::now());
         let result = change(&mut self.replica);
         if self.replica.revision() != before {
             self.save_later(cx);
@@ -466,6 +509,7 @@ impl Document {
         advance: impl FnOnce(&mut Replica) -> R,
     ) -> R {
         let (revision, pending) = (self.replica.revision(), self.replica.is_pending());
+        self.replica.set_now(library::now());
         let result = advance(&mut self.replica);
         if self.replica.is_dirty() {
             self.save_later(cx);
@@ -694,14 +738,11 @@ impl Document {
         let mut found = false;
         for (name, draft) in host::jotted(&format!("{}/", self.name), cx) {
             let screen = &name[self.name.len() + 1..];
-            let Ok(id) = Id::from_str_radix(screen, 16) else {
-                continue;
-            };
             if screen == self.screen || self.restored.get(screen) == Some(&draft) {
                 continue;
             }
             // 新しい Fuminel が控えたもので読めなければ、残しておく。
-            let restored = self.replica.restore(id, &draft, marks.iter().cloned());
+            let restored = self.replica.restore(&draft, marks.iter().cloned());
             let Some((left, new)) = restored else {
                 continue;
             };
@@ -766,6 +807,7 @@ impl Document {
             return None;
         }
         cx.emit(Saving);
+        self.replica.set_now(library::now());
         let cloud = cloud::get(cx).is_some();
         if !cloud {
             // クラウドが無ければ、この端末の中だけで番号を決める。

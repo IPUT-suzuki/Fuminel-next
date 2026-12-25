@@ -5,7 +5,6 @@
 mod activity;
 mod assets;
 mod cloud;
-mod conflict;
 mod contents;
 mod desk;
 mod display;
@@ -36,6 +35,7 @@ mod shell;
 mod shortcuts;
 mod status;
 mod typeset;
+mod versions;
 mod vertical;
 
 use std::rc::Rc;

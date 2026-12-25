@@ -37,6 +37,8 @@ use crate::{
 const REST: Duration = Duration::from_secs(1);
 /// 書き続けていても、これより長くは待たない。
 const LONGEST: Duration = Duration::from_secs(5);
+/// 日本語入力の変換が終わったかを確かめる間。
+const COMPOSING: Duration = Duration::from_millis(200);
 /// ほかの端末も開いているときに、書いている途中の文を流す間隔。
 const FLOW: Duration = Duration::from_millis(100);
 /// 書いた字数など、急がないもの。
@@ -230,6 +232,8 @@ struct Watched {
     waiting: bool,
     /// つないでから、1度は続きを受け取り終えた。
     settled: bool,
+    /// 変換が終わったら、続きを頼む。
+    opening: Option<Task<()>>,
     _events: [Subscription; 3],
 }
 
@@ -516,6 +520,7 @@ impl Cloud {
             watched.staging = false;
             watched.waiting = false;
             watched.settled = false;
+            watched.opening = None;
         }
         // 続きが届かないので、ほかの端末が書いている途中の文は見せない。
         for doc in self.watched.keys() {
@@ -828,6 +833,7 @@ impl Cloud {
             staging: false,
             waiting: false,
             settled: false,
+            opening: None,
             _events: events,
         };
         self.watched.insert(doc, watched);
@@ -847,6 +853,24 @@ impl Cloud {
             let master = &self.identity.master;
             let open = self.docs.open(doc, master, document.read(cx).replica());
             self.send(&open);
+        }
+    }
+
+    /// 日本語入力の変換が終わったら、続きを頼む。
+    fn open_later(&mut self, doc: Doc, document: Entity<Document>, cx: &mut Context<Self>) {
+        let document = document.downgrade();
+        let is_composing = move |cx: &AsyncApp| {
+            let composing = document.read_with(cx, |document, _| document.is_composing());
+            composing.unwrap_or(false)
+        };
+        let opening = cx.spawn(async move |cloud, cx| {
+            while is_composing(cx) {
+                cx.background_executor().timer(COMPOSING).await;
+            }
+            let _ = cloud.update(cx, |cloud, cx| cloud.open(doc, cx));
+        });
+        if let Some(watched) = self.watched.get_mut(&doc) {
+            watched.opening = Some(opening);
         }
     }
 
@@ -886,6 +910,11 @@ impl Cloud {
         let Some(document) = self.document(doc) else {
             return;
         };
+        if matches!(message, ToClient::Opened { .. }) && document.read(cx).is_composing() {
+            // 手元の分をバージョンに移すとき、変換の途中の文も入るように、終わるのを待つ。
+            self.docs.put_off(doc);
+            return self.open_later(doc, document, cx);
+        }
         let now = match message {
             // 断られたら、あとから消したものと合わせて、もう一度試す。
             ToClient::Opened { .. } | ToClient::Others { .. } | ToClient::Full { .. } => true,
@@ -976,7 +1005,7 @@ impl Cloud {
             return;
         }
         for doc in std::mem::take(&mut self.erasing) {
-            // 合わせたら、ほかの端末が先にゴミ箱から戻していた。
+            // 本棚を控えに合わせ直していると、消したことがまだ入っていない。
             if library.state().erased(doc) {
                 self.send(&ToServer::Erase { doc });
             }
@@ -1186,10 +1215,11 @@ impl Cloud {
         }
         watched.staging = true;
         // 断られたら、あとから消したものと合わせて、もう一度試す。
-        let refused = self.docs.is_full(doc) || self.docs.trouble(doc) == Some(Trouble::Large);
+        let full = self.docs.is_full(doc);
+        let refused = full || self.docs.trouble(doc) == Some(Trouble::Large);
         let staging = document.update(cx, |document, cx| {
             if refused {
-                document.sync(cx, |replica| replica.unsend());
+                document.sync(cx, |replica| replica.unsend(full));
             }
             document.stage(cx)
         });

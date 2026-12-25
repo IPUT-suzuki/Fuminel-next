@@ -95,7 +95,7 @@ impl Items for WorkItems {
     fn erase(&self, id: Id, cx: &mut App) {
         if self.may_write(id, cx) {
             self.document.update(cx, |document, cx| {
-                document.change(cx, |replica| replica.erase(id))
+                document.change(cx, |replica| drop(replica.delete(id)))
             });
         }
     }

@@ -176,16 +176,17 @@ const tests = {
     await until('元のタブに出る', async () => (await shown(page)).includes('ニャーニャー'))
     await shot('tabs', second)
 
-    // 同じ段落に、同時に書く。
+    // 同じ段落に同時に書くと、あとから残したほうになり、どちらのタブも同じ文になる。
     await type(page, 700, 500, '')
     await type(second, 700, 500, '')
     await Promise.all([page.keyboard.insertText('泣いていた'), second.keyboard.insertText('記憶している')])
-    await until('どちらも残る', async () => {
-      return (await kept(page, '泣いていた')) && (await kept(page, '記憶している'))
+    await until('どちらのタブも同じ文になる', async () => {
+      const [text, other] = [await shown(page), await shown(second)]
+      return text === other && /泣いていた|記憶している/.test(text)
     })
 
     // 片方を閉じても、もう片方で続けられる。
-    await second.keyboard.insertText('吾輩はここで')
+    await type(second, 700, 500, '吾輩はここで')
     await until('閉じるタブで書いた文が残る', () => kept(page, '吾輩はここで'))
     await shot('tabs-conflict', second)
     await second.close()
@@ -247,6 +248,19 @@ const chromiumTests = {
     }
     // 折り返したあとの窓は、書いている行の頭に出る。先に入れた6字の分だけ、`top` より上。
     near(last, { x: top.x - 32, y: top.y - 17 * 6 }, '縦書きの次の行')
+    await commit('')
+
+    // 作品を削除する窓の、作品名の欄。本棚を一覧にしてから開く。
+    await shortcut(page, 'o')
+    await page.waitForTimeout(900)
+    await page.mouse.click(537, 313)
+    await page.waitForTimeout(700)
+    await page.mouse.click(700, 428, { button: 'right' })
+    await page.waitForTimeout(700)
+    await page.mouse.click(735, 517)
+    await page.waitForTimeout(700)
+    const name = await compose('か')
+    assert(!name.vertical && name.x > 360 && name.x < 400 && name.y > 360 && name.y < 405, JSON.stringify(name))
   },
 
   async '変換している間に、ほかのタブが書いた文が残る'({ page, context, url }) {
@@ -262,6 +276,7 @@ const chromiumTests = {
     const input = await context.newCDPSession(second)
     await input.send('Input.imeSetComposition', { text: '赤色', selectionStart: 2, selectionEnd: 2 })
     await second.waitForTimeout(200)
+    await page.keyboard.press('Enter')
     await page.keyboard.insertText('青色')
     await until('変換の間に書いた文が残る', () => kept(page, '青色'))
     await second.waitForTimeout(500)
@@ -353,17 +368,21 @@ const cloudTests = {
     await until('書き終えた文が、2台目に届く', () => kept(other, 'とんと見当がつかぬ'))
     assert.match(await shown(other), /名前はまだ無い。\nとんと見当がつかぬ$/)
 
-    // つながっていない間に、同じ段落を別々に書く。
+    // つながっていない間に、ほかの端末が書き進める。
     await context.setOffline(true)
     await page.keyboard.insertText('どこで生れたか')
     await until('手元に残る', () => kept(page, 'どこで生れたか'))
     await type(other, 700, 300, 'ニャーニャー')
     await until('手元に残る', () => kept(other, 'ニャーニャー'))
+    // 送り終えるのを待つ。
+    await other.waitForTimeout(3000)
     await context.setOffline(false)
     for (const one of [page, other]) {
-      await until('どちらも残る', async () => {
+      await until('オフラインで書いた分も、バージョンに残る', async () => {
         return (await kept(one, 'どこで生れたか')) && (await kept(one, 'ニャーニャー'))
       })
+      const text = await shown(one)
+      assert(text.includes('ニャーニャー') && !text.includes('どこで生れたか'), text)
     }
     await shot('cloud-conflict')
 
@@ -384,7 +403,7 @@ const cloudTests = {
     await type(page, 700, 500, 'じめじめした')
     await until('1つ目のタブで書いた文が、2台目に届く', () => kept(other, 'じめじめした'))
     await until('2つ目のタブにも出る', async () => (await shown(second)).includes('じめじめした'))
-    // ぶつかった段落は端末ごとに違うものが見えるので、新しい段落に書く。
+    // 同じ段落に続けて書くと、あとから届いたほうだけが残るので、新しい段落に書く。
     await type(other, 700, 500, '')
     await other.keyboard.press('Enter')
     await other.keyboard.insertText('人間というもの')

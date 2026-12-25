@@ -9,27 +9,27 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    Batch, Draft, Field, Id, Line, Op, Order, Paragraph, Parent, State, Value, Version,
-    draft::Drafts, text::join,
+    Batch, Draft, Field, Id, Line, Op, Order, Parent, State, Value, Why,
+    draft::Drafts,
+    snapshot::{Blob, Snapshot},
+    text::join,
 };
 
-/// 送って、まだ番号が決まっていないまとまりで書いた版を指す番号。
+/// 送って、まだ番号が決まっていないまとまりで書いた段落を指す番号。
 const SENT: u64 = Batch::SELF - 1;
 
-/// 送る順番を待っている `at` 番目のまとまりで書いた版を指す番号。
+/// 送る順番を待っている `at` 番目のまとまりで書いた段落を指す番号。
 fn queued(at: usize) -> u64 {
     SENT - 1 - at as u64
 }
 
 /// 残した中身の形の番号。読めなくなる変え方をしたら増やす。
-const FORMAT: u8 = 1;
+const FORMAT: u8 = 3;
 
 /// 画面ごとに、利用者の変更を何個目まで残したかを残す名前の頭。ほかの画面が代わりに残したことも、これで分かる。
 pub const MARK: &str = "mark-";
-/// 控えの初め。前の Fuminel は、ここに残し終えた変更の数を書いた。
-type Head = [u8; 8];
 /// 控えの形の番号。
-const DRAFT: u8 = 2;
+const DRAFT: u8 = 4;
 
 /// 残す部分の、名前と中身。`None` は消す。
 pub type Part = (String, Option<Vec<u8>>);
@@ -51,6 +51,14 @@ struct Cloud {
     base: u64,
     /// `base` のあとで変わった部分の名前と、最後に変えた変更の番号。
     changed: BTreeMap<String, u64>,
+}
+
+/// 消したものの写し。消した直後に元に戻すときに使い、残さない。
+#[derive(Clone, Debug)]
+pub struct Deleted {
+    pub id: Id,
+    from: Arc<Snapshot>,
+    blobs: Vec<(u64, Arc<Blob>)>,
 }
 
 /// 届いた変更の番号が、続きになっていない。間のものを取り直す。
@@ -83,8 +91,7 @@ pub struct Replica {
     sent: Option<Batch>,
     /// 書き足すのを終えて、送る順番を待っているまとまり。
     ///
-    /// 1つのまとまりでは、同じ段落の版を1つしか書けない。同じ端末のほかの画面と同じ段落でぶつかったら、
-    /// まとまりを分けて両方を残す。
+    /// バージョンを残す、消す、戻すといった、広い所に効く変更のあとで区切る。
     closed: Vec<Batch>,
     open: Batch,
     lasts: BTreeMap<Id, Last>,
@@ -93,10 +100,16 @@ pub struct Replica {
     trace: (u64, [u8; 8]),
     /// 確定した中身に、自分の変更を重ねたもの。
     view: State,
+    /// `view` に自分の変更を重ねた場所。変更をまとめて無くなっても、次に作り直すときに元に戻す。
+    laid: BTreeSet<Key>,
+    /// `view` に重ねた変更が、書いてある所のほかも変えた。
+    wide: bool,
     /// ほかの端末が書いている途中の文。`view` には入れない。
     drafts: Drafts,
     /// 端末にまだ残していない部分の名前。
     dirty: BTreeSet<String>,
+    /// いまの時刻（1970年からのミリ秒）。書く前に [`Self::set_now`] で合わせる。
+    now: u64,
     /// この画面の番号。
     screen: Id,
     /// 画面ごとに、利用者の変更を何個目まで受け取ったか。端末に残っているものも、`unsaved` にあるものも数える。
@@ -119,19 +132,12 @@ struct Unsaved {
     /// 書いた画面と、その画面の何個目の変更か。どの画面が残しても、同じ変更を2度重ねない。
     from: (Id, u64),
     op: Op,
-    /// 書いたときに見えていた、同じ段落の版の番号と文。番号は重ね直すと変わるので、文で見分ける。
+    /// 書いたときに見えていた、同じ段落の番号と文。番号は重ね直すと変わるので、文で見分ける。
     /// 書いた字数なら、足す前の字数を番号の所に持つ。重ね直すときは、足した分だけを足す。
     seen: Vec<(u64, Option<Arc<str>>)>,
     /// 控えたか、引き取ったもの。ほかの画面が持っているかもしれないので、もう書き替えない。
     #[serde(skip)]
     fixed: bool,
-}
-
-/// 前の Fuminel が控えた変更。
-#[derive(Deserialize)]
-struct OldUnsaved {
-    op: Op,
-    seen: Vec<(u64, Option<Arc<str>>)>,
 }
 
 impl Replica {
@@ -147,8 +153,11 @@ impl Replica {
             trace: Default::default(),
             cloud: Cloud::default(),
             view: State::default(),
+            laid: BTreeSet::new(),
+            wide: false,
             drafts: Drafts::default(),
             dirty: BTreeSet::new(),
+            now: 0,
             screen: crate::new_id(),
             known: BTreeMap::new(),
             unsaved: Vec::new(),
@@ -171,6 +180,10 @@ impl Replica {
     /// この画面の番号を決める。書く前に呼ぶ。
     pub fn set_screen(&mut self, screen: Id) {
         self.screen = screen;
+    }
+
+    pub fn set_now(&mut self, now: u64) {
+        self.now = self.now.max(now);
     }
 
     pub fn seq(&self) -> u64 {
@@ -200,13 +213,13 @@ impl Replica {
             let draft = drafts.remove(&id);
             let draft = draft.filter(|(by, draft)| draft.covers(paragraph, *by, self.seq));
             let text = match draft {
-                Some((_, draft)) => &draft.text,
-                None => &paragraph.shown(self.me, locked).text,
+                Some((_, draft)) => draft.text.clone()?,
+                None => paragraph.text.clone(),
             };
             Some(Line {
                 id,
                 order: paragraph.order.clone(),
-                text: text.clone()?,
+                text,
             })
         });
         let mut lines: Vec<Line> = paragraphs.collect();
@@ -232,14 +245,6 @@ impl Replica {
         join(&self.lines(of))
     }
 
-    /// どの版を残すか選んでいない段落のある、話や付箋。
-    pub fn split(&self) -> impl Iterator<Item = (Id, &Paragraph)> {
-        let paragraphs = self.view.paragraphs.iter();
-        paragraphs
-            .filter(|(_, paragraph)| paragraph.is_split())
-            .map(|(id, paragraph)| (*id, paragraph))
-    }
-
     // --- 仮の文 ---
 
     /// まだ番号の決まっていない、自分が書いた段落の、いまの文。ほかの端末に、仮の文として見せる。
@@ -257,17 +262,13 @@ impl Replica {
             else {
                 continue;
             };
-            // 初めの変更が指す版は、番号が決まっている。
-            drafts.entry(*id).or_insert_with(|| {
-                let paragraph = self.view.paragraph(*id);
-                let shown = paragraph.map(|p| p.shown(self.me, self.view.locked(*of)));
-                Draft {
-                    id: *id,
-                    of: *of,
-                    order: order.clone(),
-                    base: *base,
-                    text: shown.and_then(|version| version.text.clone()),
-                }
+            // 初めの変更が指す段落は、番号が決まっている。
+            drafts.entry(*id).or_insert_with(|| Draft {
+                id: *id,
+                of: *of,
+                order: order.clone(),
+                base: *base,
+                text: self.view.paragraph(*id).map(|p| p.text.clone()),
             });
         }
         drafts.into_values().collect()
@@ -299,7 +300,7 @@ impl Replica {
     /// 項目を書く。もう同じ値なら、何もしない。
     pub fn set(&mut self, id: Id, field: Field, value: Option<Value>) {
         if !self.view.erased(id) && self.view.field(id, field) != value.as_ref() {
-            self.write(Op::Set(id, field, value));
+            self.write(Op::Set { id, field, value });
         }
     }
 
@@ -316,7 +317,7 @@ impl Replica {
 
     /// `shown` を見せていた欄で、文が `text` になった。変わった段落だけを書き、欄が見せている段落を返す。
     ///
-    /// 見せていたあとにほかの端末が書いた段落は、置き換えずに両方を残す。
+    /// 見せていたあとにほかの端末が書いた段落は、置き換える。
     pub fn edit(&mut self, of: Id, shown: &[Line], text: &str) -> Vec<Line> {
         let texts: Vec<&str> = text.split('\n').collect();
         let same = |(line, text): &(&Line, &&str)| *line.text == ***text;
@@ -376,15 +377,10 @@ impl Replica {
     }
 
     fn write_line(&mut self, of: Id, line: &Line, text: Option<Arc<str>>) {
-        let locked = self.view.locked(of);
-        let version = self
-            .view
-            .paragraph(line.id)
-            .map(|paragraph| paragraph.shown(self.me, locked));
-        // 見せていたあとに、ほかの端末や同じ端末のほかの画面が書いていれば、その版を見ていたことにしない。
-        let mut base = version
-            .filter(|version| version.text.as_ref() == Some(&line.text))
-            .map_or(0, |version| version.seq);
+        // 見せていたあとに、ほかの端末や同じ端末のほかの画面が書いていれば、それを見ていたことにしない。
+        let old = self.view.paragraph(line.id);
+        let seen = old.filter(|old| old.text == line.text);
+        let mut base = seen.map_or(0, |old| old.seq);
         // 仮の文を消した。残っている文があればそれを消し、まだ無ければ、残るまで見せない。
         if text.is_none() && base == 0 {
             let drafts = self.drafts.of(of);
@@ -393,7 +389,7 @@ impl Replica {
             match (draft, self.view.paragraph(line.id)) {
                 (Some(_), None) => return self.drafts.hide(line.id),
                 (Some((by, draft)), Some(paragraph)) if draft.covers(paragraph, *by, self.seq) => {
-                    base = paragraph.versions[0].seq;
+                    base = paragraph.seq;
                 }
                 _ => {}
             }
@@ -405,63 +401,115 @@ impl Replica {
             base,
             text,
         });
-        self.unite(line.id);
     }
 
-    /// まだ番号の決まっていない版がほかの版と同じ文なら、選んだことにしてまとめる。
+    // --- バージョン ---
+
+    /// いまの全部を、バージョンとして残す。
+    pub fn keep(&mut self) -> Id {
+        let id = crate::new_id();
+        self.write(Op::Keep {
+            id,
+            why: Why::Asked,
+            at: self.now,
+        });
+        self.close_wide();
+        id
+    }
+
+    /// 送れないでいる間にほかの端末が書き進めていたら、オンラインの中身に合わせる。`before` は、続きを受け取る前の
+    /// 写し。
     ///
-    /// 当てる決まりは変えないので、どの版の Fuminel でも同じ結果になる。
-    fn unite(&mut self, id: Id) {
-        let Some(paragraph) = self.view.paragraph(id) else {
+    /// 合わせる前の中身は、丸ごとバージョンに残す。同じなら残さない。自分で残したか消したバージョンは、そのままに
+    /// する。
+    pub fn set_aside(&mut self, before: &Self) {
+        let sent = before.sent.as_ref().map(digest);
+        let is_led = self.lasts.iter().any(|(by, last)| {
+            let count = before.lasts.get(by).map_or(0, |last| last.count);
+            // 加わり直す前の番号で送ったものが、いま届いた。
+            let own = *by == self.me || Some(last.digest) == sent && last.count == count + 1;
+            last.count > count && !own
+        });
+        if !is_led || !self.is_pending() {
             return;
-        };
-        let versions = &paragraph.versions;
-        if versions.len() < 2 || self.view.locked(paragraph.of) {
-            return;
         }
-        let pending = queued(self.closed.len());
-        let same = |mine: &Version| {
-            let same = versions.iter().filter(|version| version.text == mine.text);
-            let seen: Vec<u64> = same.map(|version| version.seq).collect();
-            (mine.seq > pending && seen.len() > 1).then_some((mine.seq, seen))
-        };
-        if let Some((keep, seen)) = versions.iter().rev().find_map(same) {
-            self.stack(Op::Choose { id, keep, seen });
+        let batches = self.sent.take().into_iter();
+        let batches = batches.chain(std::mem::take(&mut self.closed));
+        let batches = batches.chain([std::mem::take(&mut self.open)]);
+        let mine: Vec<Op> = batches.flat_map(|batch| batch.ops).collect();
+        // 残している途中の分は、残し終えたときに外す。
+        self.unsaved.truncate(self.saving);
+        self.dirty.extend(LOCAL.map(String::from));
+        self.revision += 1;
+        self.show_all();
+        let of = before.view.lines.keys().chain(self.view.lines.keys());
+        let of = of.map(|of| (*of, self.revision));
+        self.texts.extend(of);
+        let shown = &before.view;
+        let changed = mine.iter().any(|op| !op.is_version());
+        for op in mine {
+            match op {
+                Op::Keep { id, .. } | Op::Carry(id, ..) => self.carry(id, shown),
+                Op::Forget(id) if self.view.snapshots.contains_key(&id) => {
+                    self.write(Op::Forget(id));
+                }
+                _ => {}
+            }
+        }
+        if changed && !shown.is_same(&self.view) {
+            let copy = shown.copy(self.me, Why::Offline, self.now);
+            let id = copy.snapshots().map(|(id, _)| id).next();
+            self.carry(id.expect("いま入れた"), &copy);
+        }
+        self.close_wide();
+    }
+
+    /// `from` のバージョンを、そのまま入れる。
+    fn carry(&mut self, id: Id, from: &State) {
+        let found = from.snapshots.get(&id);
+        let found = found.filter(|_| !self.view.snapshots.contains_key(&id));
+        if let Some(snapshot) = found {
+            let blobs = from.blobs_of(snapshot);
+            self.write(Op::Carry(id, snapshot.clone(), blobs));
         }
     }
 
-    /// ぶつかった段落の版から、`keep` 番を選ぶ。いま見えているほかの版は、ゴミ箱に移す。
-    pub fn choose(&mut self, id: Id, keep: u64) {
-        if let Some(paragraph) = self.view.paragraph(id) {
-            let seen = paragraph
-                .versions
-                .iter()
-                .map(|version| version.seq)
-                .collect();
-            self.write(Op::Choose { id, keep, seen });
+    /// 中にあるものごと消す。元に戻すときに [`Self::undelete`] に渡す写しを返す。
+    pub fn delete(&mut self, id: Id) -> Option<Deleted> {
+        self.view.place(id)?;
+        let part = self.view.part_with(id);
+        let mut copy = part.copy(self.me, Why::Asked, self.now);
+        let (_, from) = copy.snapshots.pop_first()?;
+        self.write(Op::Delete(id));
+        self.close_wide();
+        Some(Deleted {
+            id,
+            blobs: copy.blobs.into_iter().collect(),
+            from,
+        })
+    }
+
+    /// 消したものを、元に戻す。ほかの端末がもう戻していれば、何もしない。
+    pub fn undelete(&mut self, deleted: Deleted) {
+        let Deleted { id, from, blobs } = deleted;
+        if self.view.place(id).is_none() {
+            self.write(Op::Undelete { id, from, blobs });
+            self.close_wide();
         }
     }
 
-    /// ゴミ箱にあるものを、完全に消す。章は、中の話ごと消す。元に戻せない。
-    ///
-    /// ゴミ箱に無ければ、何もせずに `false` を返す。
-    pub fn erase(&mut self, id: Id) -> bool {
-        if !self.view.trashed(id) {
-            return false;
+    /// バージョンの中身に戻す。`only` があれば、その1つだけを戻す。
+    pub fn restore_version(&mut self, version: Id, only: Option<Id>) {
+        if self.view.snapshots.contains_key(&version) {
+            self.write(Op::Restore { version, only });
+            self.close_wide();
         }
-        let inside = self.view.children().remove(&Parent::Node(id));
-        for id in inside.into_iter().flatten().chain([id]) {
-            self.write(Op::Set(id, Field::Erased, Some(Value::Flag(true))));
-        }
-        true
     }
 
-    /// 選ばれなかった版を、完全に消す。番号は [`State::scraps`] のもの。元に戻せない。
-    pub fn drop_scrap(&mut self, (id, seq): (Id, u64)) {
-        if let Some(scrap) = self.view.scraps.get(&(id, seq)) {
-            let digest = hash(scrap.text.as_bytes());
-            self.write(Op::Drop { id, digest });
-        }
+    /// バージョンを消す。元に戻せない。
+    pub fn forget(&mut self, version: Id) {
+        self.write(Op::Forget(version));
+        self.close_wide();
     }
 
     fn write(&mut self, op: Op) {
@@ -472,20 +520,30 @@ impl Replica {
     /// 残し終えるまで、変更を覚えておく。打ち続けているときは、1つにまとめる。
     fn keep_unsaved(&mut self, op: &Op) {
         let seen: Vec<_> = match op {
-            Op::Write { id, .. } | Op::Choose { id, .. } => {
-                let versions = self.view.paragraph(*id).map(|p| &p.versions);
-                let versions = versions.into_iter().flatten();
-                versions.map(|v| (v.seq, v.text.clone())).collect()
+            Op::Write { id, .. } => {
+                let old = self.view.paragraph(*id);
+                old.map(|p| (p.seq, Some(p.text.clone())))
+                    .into_iter()
+                    .collect()
             }
-            Op::Set(id, field @ Field::Wrote(_), _) => vec![(self.wrote(*id, *field), None)],
-            Op::Set(..) | Op::Drop { .. } => Vec::new(),
+            Op::Set {
+                id,
+                field: field @ Field::Wrote(_),
+                ..
+            } => vec![(self.wrote(*id, *field), None)],
+            _ => Vec::new(),
         };
         let last = self.unsaved[self.saving..].last_mut();
         let last = last.filter(|last| !last.fixed);
         match (last.map(|last| &mut last.op), op) {
-            (Some(Op::Set(id, field, value)), Op::Set(new_id, new_field, new))
-                if (*id, *field) == (*new_id, *new_field) =>
-            {
+            (
+                Some(Op::Set { id, field, value }),
+                Op::Set {
+                    id: new_id,
+                    field: new_field,
+                    value: new,
+                },
+            ) if (*id, *field) == (*new_id, *new_field) => {
                 let mut new = new.clone();
                 if let (Some(Value::Number(sum)), Some(Value::Number(new)), [(before, _)]) =
                     (&*value, &mut new, &seen[..])
@@ -545,51 +603,53 @@ impl Replica {
 
     /// 同じ段落の変更がまだ無いときに、送る前の変更に加える。
     fn stack_new(&mut self, op: Op) {
-        self.view.apply_op(&op, self.me, Batch::SELF);
-        self.touch(&op);
+        self.lay(&op);
         self.open.ops.push(op);
         self.dirty.insert("open".into());
     }
 
+    /// 見せる中身に、変更を1つ重ねる。
+    fn lay(&mut self, op: &Op) {
+        self.wide |= self.is_broad(op);
+        self.laid.insert(key(op));
+        self.view.apply_op(op, self.me, Batch::SELF);
+        self.touch(op);
+    }
+
     /// 送る前の変更に加える。
     fn stack(&mut self, op: Op) {
-        if self.collides(&op) {
-            self.close();
-        }
-        self.view.apply_op(&op, self.me, Batch::SELF);
-        self.touch(&op);
+        self.lay(&op);
         let key = key(&op);
-        self.open.push(op);
+        let moves = matches!(&op, Op::Set { field, .. } if *field == Field::Place);
+        let before = self.open.len();
+        let known = match key {
+            Key::Paragraph(id) => {
+                let earlier = self.sent.iter().chain(&self.closed);
+                let mut earlier = earlier.flat_map(|batch| &batch.ops);
+                self.confirmed.paragraph(id).is_some() || earlier.any(|op| self::key(op) == key)
+            }
+            _ => false,
+        };
+        if let Op::Write { id, text: None, .. } = &op {
+            agree(&mut self.open, *id, &self.confirmed);
+        }
+        self.open.push(op, known);
         self.dirty.insert("open".into());
-        // 選んだあとに書いたときなど、同じ段落に変更がいくつもあると、前の変更が当たったかどうかで結果が変わる。
+        // まとめて無くなった変更の跡を残さない。無い章に入れて章を戻してから、ほかの章に入れたときも同じ。
+        let undone = self.open.len() < before || moves && self.wide && self.open.len() == before;
+        // 同じ段落に変更がいくつもあると、前の変更が当たったかどうかで結果が変わる。
         // まとめたあとの変更で作り直す。
-        if self
-            .open
-            .ops
-            .iter()
-            .filter(|op| self::key(op) == key)
-            .count()
-            > 1
-        {
+        let same = |op: &&Op| self::key(op) == key;
+        if undone || self.open.ops.iter().filter(same).count() > 1 {
             self.replay(&BTreeSet::new());
         }
     }
 
-    /// 書き足しているまとまりに、同じ段落の、見ていなかった版がある。
-    fn collides(&self, op: &Op) -> bool {
-        let Op::Write {
-            id,
-            base,
-            text: Some(text),
-            ..
-        } = op
-        else {
-            return false;
-        };
-        let other =
-            |version: &Version| version.seq == Batch::SELF && version.text.as_ref() != Some(text);
-        let paragraph = self.view.paragraph(*id);
-        *base != Batch::SELF && paragraph.is_some_and(|p| p.versions.iter().any(other))
+    /// 全部に効く変更は、当て直すのに時間がかかる。区切っておき、書くたびに当て直さないようにする。
+    fn close_wide(&mut self) {
+        if self.open.ops.iter().any(|op| key(op) == Key::All) {
+            self.close();
+        }
     }
 
     /// 書き足しているまとまりを区切り、送る順番を待たせる。
@@ -599,7 +659,7 @@ impl Replica {
         self.replay(&BTreeSet::new());
     }
 
-    /// まだ送っていない変更が版の番号 `from` を指す所を、`to` に替える。
+    /// まだ送っていない変更が段落の番号 `from` を指す所を、`to` に替える。
     fn renumber(&mut self, from: u64, to: u64) {
         self.open.renumber(from, to);
         self.dirty.insert("open".into());
@@ -613,18 +673,31 @@ impl Replica {
         self.revision += 1;
         let of = match op {
             Op::Write { of, .. } => Some(*of),
-            Op::Choose { id, .. } => self.view.paragraph(*id).map(|paragraph| paragraph.of),
-            // ロックすると、見せる版が変わる。
-            Op::Set(id, Field::Locked, _) => {
-                self.texts.values_mut().for_each(|at| *at = self.revision);
+            // ロックすると、仮の文を見せなくなる。
+            Op::Set {
+                id,
+                field: Field::Locked,
+                ..
+            } => {
+                self.touch_all();
                 Some(*id)
             }
-            Op::Set(id, Field::Erased, _) => Some(*id),
-            Op::Set(..) | Op::Drop { .. } => None,
+            Op::Delete(_) | Op::Restore { .. } | Op::Undelete { .. } => {
+                self.touch_all();
+                None
+            }
+            _ => None,
         };
         if let Some(of) = of {
             self.texts.insert(of, self.revision);
         }
+    }
+
+    /// どの文も、変わったかもしれない。
+    fn touch_all(&mut self) {
+        let of = self.view.lines.keys().chain(self.texts.keys());
+        let of: BTreeSet<Id> = of.copied().collect();
+        self.texts = of.into_iter().map(|of| (of, self.revision)).collect();
     }
 
     // --- 番号を決める ---
@@ -632,15 +705,6 @@ impl Replica {
     /// 送るまとまりと、それがこの端末の何番目か。もう送ってあれば、番号が決まるまで同じものを返す。
     pub fn outgoing(&mut self) -> Option<(u64, &Batch)> {
         if self.sent.is_none() && self.is_pending() {
-            // 書いたあとで、同じ文の版が届いていることがある。
-            let mine = self.closed.iter().chain([&self.open]);
-            let written = mine.flat_map(|batch| &batch.ops).filter_map(|op| match op {
-                Op::Write { id, .. } => Some(*id),
-                _ => None,
-            });
-            for id in written.collect::<BTreeSet<_>>() {
-                self.unite(id);
-            }
             if self.closed.is_empty() {
                 self.closed.push(std::mem::take(&mut self.open));
             }
@@ -657,47 +721,50 @@ impl Replica {
         self.sent.as_ref().map(|sent| (count, sent))
     }
 
-    /// 送ると決めたまとまりを、書き足しているまとまりに戻す。クラウドが容量のために断ったときに呼ぶ。
+    /// 送ると決めたまとまりを、書き足しているまとまりに戻す。クラウドが断ったときに呼ぶ。
     ///
-    /// あとから消したものがあれば、一緒に送れる小さいまとまりになる。
-    pub fn unsend(&mut self) {
-        let Some(sent) = &self.sent else { return };
-        let writes = |id: &Id| {
-            let same = |op: &Op| matches!(op, Op::Write { id: each, .. } if each == id);
-            sent.ops.iter().any(same)
-        };
-        // 1つのまとまりには、同じ段落の版を1つしか入れられない。
-        let apart = |op: &Op| {
-            let Op::Write { id, base, text, .. } = op else {
-                return false;
-            };
-            text.is_some() && *base != SENT && *base != Batch::SELF && writes(id)
-        };
-        if self.has_queue() || self.open.ops.iter().any(apart) {
-            return self.shrink();
+    /// 容量がいっぱいで断られたなら `full`。順番を待っているまとまりも1つにまとめ、空きを作る変更を一緒に送る。
+    /// 大きすぎて断られたなら、まとめない。
+    pub fn unsend(&mut self, full: bool) {
+        if self.sent.is_none() {
+            return;
         }
-        let mut whole = self.sent.take().unwrap_or_default();
-        self.open.renumber(SENT, Batch::SELF);
-        for op in std::mem::take(&mut self.open).ops {
-            whole.push(op);
+        if self.has_queue() {
+            self.shrink();
+            if !full {
+                return;
+            }
+        }
+        for from in (0..self.closed.len()).map(queued).chain([SENT]) {
+            self.renumber(from, Batch::SELF);
+        }
+        let sent = self.sent.take().into_iter();
+        let batches = sent.chain(std::mem::take(&mut self.closed));
+        let batches: Vec<Batch> = batches.chain([std::mem::take(&mut self.open)]).collect();
+        let mut whole = Batch::default();
+        for op in batches.into_iter().flat_map(|batch| batch.ops) {
+            let known =
+                matches!(&op, Op::Write { id, .. } if self.confirmed.paragraph(*id).is_some());
+            if let Op::Write { id, text: None, .. } = &op {
+                agree(&mut whole, *id, &self.confirmed);
+            }
+            whole.push(op, known);
         }
         self.open = whole;
-        self.dirty.extend(["sent".into(), "open".into()]);
+        self.dirty
+            .extend(["sent".into(), "closed".into(), "open".into()]);
         self.replay(&BTreeSet::new());
+        self.close_wide();
     }
 
     /// 送ると決めたまとまりから、あとで消したか、短く書き直した文を除く。
     fn shrink(&mut self) {
+        self.drop_deleted();
         let Some(mut sent) = self.sent.take() else {
             return;
         };
         let later = || self.closed.iter().chain([&self.open]);
         let later = later().flat_map(|batch| &batch.ops);
-        let erased = later.clone().filter_map(|op| match op {
-            Op::Set(id, Field::Erased, _) => Some(*id),
-            _ => None,
-        });
-        let erased: BTreeSet<Id> = erased.collect();
         let written = later.filter_map(|op| match op {
             Op::Write { id, .. } => Some(*id),
             _ => None,
@@ -706,15 +773,54 @@ impl Replica {
         for id in written {
             self.rewrite(&mut sent, id);
         }
-        sent.ops
-            .retain(|op| !matches!(op, Op::Write { of, .. } if erased.contains(of)));
         self.sent = Some(sent).filter(|sent| !sent.is_empty());
         self.dirty
             .extend(["sent".into(), "closed".into(), "open".into()]);
         self.replay(&BTreeSet::new());
     }
 
-    /// 段落 `id` をあとで書き直した変更が、`sent` で書いた版の続きだけなら、初めからその文を書いたことにする。
+    /// まだ送っていない変更から、あとで消した話の文と、あとで消したバージョンを除く。
+    ///
+    /// 残すバージョンに入る文は除かない。
+    fn drop_deleted(&mut self) {
+        let confirmed = &self.confirmed.snapshots;
+        let batches = || self.sent.iter().chain(&self.closed).chain([&self.open]);
+        let ops = || batches().flat_map(|batch| &batch.ops);
+        let restored = |version: &Id| {
+            let is_same =
+                |op: &Op| matches!(op, Op::Restore { version: each, .. } if each == version);
+            ops().any(is_same)
+        };
+        let gone: BTreeSet<Id> = ops()
+            .filter_map(|op| match op {
+                Op::Forget(id) if !confirmed.contains_key(id) && !restored(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let is_gone = |op: &Op| match op {
+            Op::Keep { id, .. } | Op::Carry(id, ..) | Op::Forget(id) => gone.contains(id),
+            _ => false,
+        };
+        let copies = |op: &Op| {
+            let copies = matches!(op, Op::Keep { .. } | Op::Carry(..) | Op::Restore { .. });
+            copies && !is_gone(op)
+        };
+        // ここまでの文は、バージョンに入る。
+        let last = ops().enumerate().filter(|(_, op)| copies(op)).last();
+        let last = last.map_or(0, |(at, _)| at + 1);
+        let view = &self.view;
+        let mut at = 0;
+        let batches = self.sent.iter_mut().chain(&mut self.closed);
+        for batch in batches.chain([&mut self.open]) {
+            batch.ops.retain(|op| {
+                at += 1;
+                let written = matches!(op, Op::Write { of, .. } if view.erased(*of));
+                !(is_gone(op) || written && at > last)
+            });
+        }
+    }
+
+    /// 段落 `id` をあとで書き直した変更が、`sent` で書いたものの続きだけなら、初めからその文を書いたことにする。
     fn rewrite(&mut self, sent: &mut Batch, id: Id) {
         let is_same = |op: &Op| key(op) == Key::Paragraph(id);
         let mut found = (0..sent.ops.len()).filter(|at| is_same(&sent.ops[*at]));
@@ -726,9 +832,9 @@ impl Replica {
             return;
         }
         let (mut last, mut end, mut barred) = (SENT, None, false);
-        for (at, batch) in self.closed.iter().chain([&self.open]).enumerate() {
-            let me = match at < self.closed.len() {
-                true => queued(at),
+        for (index, batch) in self.closed.iter().chain([&self.open]).enumerate() {
+            let me = match index < self.closed.len() {
+                true => queued(index),
                 false => Batch::SELF,
             };
             for op in &batch.ops {
@@ -751,6 +857,8 @@ impl Replica {
                 }
             }
         }
+        agree(sent, id, &self.confirmed);
+        let op = sent.ops[first].clone();
         let Op::Write { base, text, .. } = &mut sent.ops[first] else {
             return;
         };
@@ -758,9 +866,20 @@ impl Replica {
         let Some(end) = end.filter(|end| length(end) < length(text)) else {
             return;
         };
-        match *base == 0 && end.is_none() {
-            true => drop(sent.ops.remove(first)),
-            false => *text = end,
+        match end {
+            Some(end) => *text = Some(end),
+            None if *base == 0 && self.confirmed.paragraph(id).is_none() => {
+                sent.ops.remove(first);
+            }
+            // まとめて消すときと同じく、ほかの端末の文に勝ってから消す。
+            None => {
+                *text = Some("".into());
+                let mut op = op;
+                if let Op::Write { base, text, .. } = &mut op {
+                    (*base, *text) = (Batch::SELF, None);
+                }
+                sent.ops.push(op);
+            }
         }
         for batch in self.closed.iter_mut().chain([&mut self.open]) {
             batch.ops.retain(|op| !is_same(op));
@@ -825,26 +944,34 @@ impl Replica {
     }
 
     fn confirm(&mut self, batch: &Batch, by: Id, seq: u64) {
-        // 当てる前と後の、どちらの場所も残し直す。
-        let mut parts: BTreeSet<String> =
-            batch.ops.iter().filter_map(|op| self.part_of(op)).collect();
-        // 捨てたものは増えるだけなので、長さで分かる。
-        for op in &batch.ops {
-            if let Op::Set(id, Field::Erased, _) = op {
-                parts.insert(text_part(*id));
-            }
-            if op.erases() || matches!(op, Op::Drop { .. }) {
-                parts.extend(["scraps".into(), ERASED.into()]);
-            }
+        let mut parts: BTreeSet<String> = batch.ops.iter().flat_map(parts_of).collect();
+        if batch.ops.iter().any(Op::erases) {
+            parts.insert(ERASED.into());
         }
         let broad = batch.ops.iter().any(|op| self.is_broad(op));
-        let scrapped = |state: &State| state.scraps().map(|(_, s)| s.text.len()).sum::<usize>();
-        let before = scrapped(&self.confirmed);
+        let before = broad.then(|| self.confirmed.clone());
+        let versions = self.confirmed.snapshots.clone();
+        let blobs: BTreeSet<u64> = self.confirmed.blobs.keys().copied().collect();
         self.confirmed.apply(batch, by, seq);
-        parts.extend(batch.ops.iter().filter_map(|op| self.part_of(op)));
-        if scrapped(&self.confirmed) != before {
-            parts.insert("scraps".into());
+        if let Some(before) = before {
+            parts.insert("fields".into());
+            let of = before.lines.keys().chain(self.confirmed.lines.keys());
+            let same = |of: &&Id| {
+                let look = |state: &State| -> Vec<_> {
+                    let paragraphs = state.paragraphs(**of);
+                    paragraphs.map(|(id, p)| (id, p.seq)).collect()
+                };
+                look(&before) == look(&self.confirmed)
+            };
+            parts.extend(of.filter(|of| !same(of)).map(|of| text_part(*of)));
         }
+        let state = &self.confirmed;
+        let ids = versions.keys().chain(state.snapshots.keys());
+        let changed = ids.filter(|id| versions.get(id) != state.snapshots.get(id));
+        parts.extend(changed.map(|id| version_part(*id)));
+        let gone = blobs.iter().filter(|key| !state.blobs.contains_key(key));
+        let new = state.blobs.keys().filter(|key| !blobs.contains(key));
+        parts.extend(gone.chain(new).map(|key| blob_part(*key)));
         let last = Last {
             count: self.next_count(by),
             seq,
@@ -871,20 +998,15 @@ impl Replica {
 
     /// 変更の書いてある所のほかも変わる。
     fn is_broad(&self, op: &Op) -> bool {
-        let gone = |chapter: &Id| self.confirmed.erased(*chapter);
-        op.erases()
-            || matches!(op, Op::Set(_, _, Some(Value::Place(Parent::Node(chapter), _))) if gone(chapter))
-    }
-
-    /// 変更が当たる部分の名前。
-    fn part_of(&self, op: &Op) -> Option<String> {
-        Some(match op {
-            Op::Set(_, Field::Wrote(hour), _) => wrote_part(*hour),
-            Op::Set(..) => "fields".into(),
-            Op::Write { of, .. } => text_part(*of),
-            Op::Choose { id, .. } => text_part(self.confirmed.paragraph(*id)?.of),
-            Op::Drop { .. } => "scraps".into(),
-        })
+        let gone = |chapter: &Id| self.confirmed.place(*chapter).is_none();
+        match op {
+            Op::Delete(_) | Op::Restore { .. } | Op::Undelete { .. } => true,
+            Op::Set {
+                value: Some(Value::Place(Parent::Node(chapter), _)),
+                ..
+            } => gone(chapter),
+            _ => false,
+        }
     }
 
     // --- クラウドの部分 ---
@@ -911,7 +1033,7 @@ impl Replica {
         names.map(|name| (name.clone(), self.part(name))).collect()
     }
 
-    /// 完全に消したものが、クラウドにまだ残っている。部分を替えると消える。
+    /// 消したものが、クラウドにまだ残っている。部分を替えると消える。
     pub fn has_erased(&self) -> bool {
         self.cloud.changed.contains_key(ERASED)
     }
@@ -1010,7 +1132,6 @@ impl Replica {
             _ if name == "fields" => state
                 .fields
                 .retain(|(_, field), _| matches!(field, Field::Wrote(_))),
-            _ if name == "scraps" => state.scraps.clear(),
             _ if name == "lasts" => self.lasts.clear(),
             _ if name == "trace" => self.trace = Default::default(),
             _ if name == "sent" => self.sent = None,
@@ -1022,6 +1143,14 @@ impl Replica {
             Some(("p", of)) => {
                 let of = Id::from_str_radix(of, 16).unwrap_or_default();
                 state.paragraphs.retain(|_, paragraph| paragraph.of != of);
+            }
+            Some(("v", id)) => {
+                let id = Id::from_str_radix(id, 16).unwrap_or_default();
+                state.snapshots.remove(&id);
+            }
+            Some(("b", key)) => {
+                let key = u64::from_str_radix(key, 16).unwrap_or_default();
+                state.blobs.remove(&key);
             }
             _ => {}
         }
@@ -1041,33 +1170,30 @@ impl Replica {
             .chain(&self.closed)
             .chain([&self.open])
             .flat_map(|batch| &batch.ops);
+        let laid: BTreeSet<Key> = mine.clone().map(key).collect();
+        let wide = mine.clone().any(|op| self.is_broad(op));
         let mut keys = keys.clone();
-        keys.extend(mine.clone().map(key));
-        if mine.clone().any(|op| self.is_broad(op)) {
+        keys.extend(std::mem::replace(&mut self.laid, laid.clone()));
+        keys.extend(laid);
+        if std::mem::replace(&mut self.wide, wide) || wide {
             self.view = self.confirmed.clone();
+        } else {
+            self.view.snapshots = self.confirmed.snapshots.clone();
+            self.view.blobs = self.confirmed.blobs.clone();
         }
         for key in keys {
             match key {
-                Key::Field(id, field) => match self.confirmed.field(id, field) {
-                    Some(value) => {
-                        self.view.fields.insert((id, field), value.clone());
-                    }
-                    None => {
-                        self.view.fields.remove(&(id, field));
-                    }
-                },
-                Key::Paragraph(id) => {
-                    match self.confirmed.paragraph(id) {
-                        Some(paragraph) => self.view.put(id, paragraph.clone()),
-                        None => self.view.take(id),
-                    }
-                    let range = (id, 0)..=(id, u64::MAX);
-                    self.view.scraps.retain(|key, _| !range.contains(key));
-                    let scraps = self.confirmed.scraps.range(range);
-                    self.view
-                        .scraps
-                        .extend(scraps.map(|(key, scrap)| (*key, scrap.clone())));
+                Key::All => {}
+                Key::Field(id, field) => {
+                    match self.confirmed.field(id, field) {
+                        Some(value) => self.view.fields.insert((id, field), value.clone()),
+                        None => self.view.fields.remove(&(id, field)),
+                    };
                 }
+                Key::Paragraph(id) => match self.confirmed.paragraph(id) {
+                    Some(paragraph) => self.view.put(id, paragraph.clone()),
+                    None => self.view.take(id),
+                },
             }
         }
         if let Some(sent) = &self.sent {
@@ -1116,17 +1242,15 @@ impl Replica {
         for unsaved in &mut self.unsaved {
             unsaved.fixed = true;
         }
-        let head = [&Head::default()[..], &[DRAFT]].concat();
-        let draft = postcard::to_extend(&self.unsaved, head);
+        let draft = postcard::to_extend(&self.unsaved, vec![DRAFT]);
         Some(draft.expect("メモリに書くだけなので失敗しない"))
     }
 
-    /// 画面 `screen` が控えておいた変更のうち、まだ無いものを重ねる。`marks` は、いま端末に残っている印。
+    /// ほかの画面が控えておいた変更のうち、まだ無いものを重ねる。`marks` は、いま端末に残っている印。
     ///
     /// 控えにあった変更のうち、まだ端末に残っていないものの数と、重ねたものがあるかを返す。読めなければ `None`。
     pub fn restore(
         &mut self,
-        screen: Id,
         draft: &[u8],
         marks: impl IntoIterator<Item = (String, Vec<u8>)>,
     ) -> Option<(usize, bool)> {
@@ -1138,7 +1262,9 @@ impl Replica {
             known.is_some_and(|known| count <= *known)
         };
         let before = self.known.clone();
-        let drafted = self.read_draft(screen, draft, &marks)?;
+        let draft = draft.strip_prefix(&[DRAFT])?;
+        let mut drafted: Vec<Unsaved> = postcard::from_bytes(draft).ok()?;
+        drafted.iter_mut().for_each(|unsaved| unsaved.fixed = true);
         let from: BTreeSet<_> = drafted.iter().map(|unsaved| unsaved.from).collect();
         let new = drafted.into_iter();
         let new: Vec<_> = new.filter(|each| !known(&before, each.from)).collect();
@@ -1150,44 +1276,10 @@ impl Replica {
             self.unsaved.push(unsaved.clone());
             self.stack_unsaved(unsaved, &mut keys);
         }
+        self.close_wide();
         let left = self.unsaved.iter();
         let left = left.filter(|unsaved| from.contains(&unsaved.from)).count();
         Some((left, found))
-    }
-
-    fn read_draft(
-        &mut self,
-        screen: Id,
-        draft: &[u8],
-        marks: &BTreeMap<Id, u64>,
-    ) -> Option<Vec<Unsaved>> {
-        let (head, body) = draft.split_first_chunk::<8>()?;
-        if let Some(body) = body.strip_prefix(&[DRAFT]) {
-            let mut drafted: Vec<Unsaved> = postcard::from_bytes(body).ok()?;
-            drafted.iter_mut().for_each(|unsaved| unsaved.fixed = true);
-            return Some(drafted);
-        }
-        // 前の Fuminel の控え。
-        let old: Vec<OldUnsaved> = unpack(body)?;
-        let first = u64::from_be_bytes(*head);
-        let count = first + old.len() as u64;
-        let saved = self.known.get(&screen).max(marks.get(&screen));
-        let is_saved = saved.is_some_and(|saved| count <= *saved);
-        let from = (first + 1..=count).map(|at| {
-            // 終わりの変更は、同じ番号のまま書き足されることがある。この画面の変更として、書き足された分も拾う。
-            match at == count && !is_saved {
-                true => self.number(),
-                false => (screen, at),
-            }
-        });
-        let from: Vec<_> = from.collect();
-        let read = |(from, OldUnsaved { op, seen })| Unsaved {
-            from,
-            op,
-            seen,
-            fixed: true,
-        };
-        Some(from.into_iter().zip(old).map(read).collect())
     }
 
     pub fn saved(&mut self, count: usize) {
@@ -1270,6 +1362,7 @@ impl Replica {
         for unsaved in self.unsaved.clone() {
             self.stack_unsaved(unsaved, &mut keys);
         }
+        self.close_wide();
     }
 
     /// 書き足しているまとまりにある変更の、場所。
@@ -1280,50 +1373,32 @@ impl Replica {
     /// `keys` には [`Self::open_keys`] を渡し、続けて重ねるときは使い回す。
     fn stack_unsaved(&mut self, unsaved: Unsaved, keys: &mut BTreeSet<Key>) {
         let Unsaved { mut op, seen, .. } = unsaved;
-        // 書いたときに見えていた版の、いまの番号。ほかの画面が書き替えていれば、もう無い。
-        let versions = match &op {
-            Op::Write { id, .. } | Op::Choose { id, .. } => self.view.paragraph(*id),
-            Op::Set(..) | Op::Drop { .. } => None,
-        };
-        let versions = versions.map(|paragraph| &paragraph.versions);
-        let now = |seq: u64| {
-            let (_, text) = seen.iter().find(|(at, _)| *at == seq)?;
-            let mut same = versions?.iter().rev().filter(|v| v.text == *text);
-            let exact = same.clone().find(|version| version.seq == seq);
-            Some(exact.or_else(|| same.next())?.seq)
-        };
         match &mut op {
-            Op::Set(id, field @ Field::Wrote(_), Some(Value::Number(count))) => {
+            Op::Set {
+                id,
+                field: field @ Field::Wrote(_),
+                value: Some(Value::Number(count)),
+                ..
+            } => {
                 if let Some((before, _)) = seen.first() {
                     *count = self.wrote(*id, *field) + count.saturating_sub(*before);
                 }
             }
-            Op::Set(..) | Op::Drop { .. } => {}
-            Op::Write { base, .. } => *base = now(*base).unwrap_or(0),
-            Op::Choose {
-                keep, seen: chosen, ..
-            } => {
-                // 残すと決めた版が書き替えられていたら、もう一度選んでもらう。
-                let Some(kept) = now(*keep) else { return };
-                *keep = kept;
-                let texts = seen.iter().filter(|(seq, _)| chosen.contains(seq));
-                let texts: Vec<_> = texts.map(|(_, text)| text).collect();
-                let same = versions.into_iter().flatten();
-                let same = same.filter(|version| texts.contains(&&version.text));
-                *chosen = same.map(|version| version.seq).collect();
+            // 書いたときに見えていた段落の、いまの番号。ほかの画面が書き替えていれば、もう無い。
+            Op::Write { id, base, .. } => {
+                let seen = seen.iter().find(|(at, _)| at == base);
+                let now = self.view.paragraph(*id);
+                let now =
+                    now.filter(|now| seen.is_some_and(|(_, text)| *text == Some(now.text.clone())));
+                *base = now.map_or(0, |now| now.seq);
             }
+            _ => {}
         }
-        let written = match &op {
-            Op::Write { id, .. } => Some(*id),
-            _ => None,
-        };
         // 同じ場所の変更が無ければ、まとめる相手を探さない。段落が多くても遅くしない。
-        match keys.insert(key(&op)) && written.is_some() {
+        let written = matches!(op, Op::Write { .. });
+        match keys.insert(key(&op)) && written {
             true => self.stack_new(op),
             false => self.stack(op),
-        }
-        if let Some(id) = written {
-            self.unite(id);
         }
     }
 
@@ -1342,7 +1417,6 @@ impl Replica {
                 let fields = fields.filter(|((_, field), _)| !matches!(field, Field::Wrote(_)));
                 Some(pack(&fields.collect::<Vec<_>>()))
             }
-            _ if name == "scraps" => Some(pack(&state.scraps)),
             ("w", _) => {
                 let wrote = state.fields.iter().filter(|((_, field), _)| {
                     matches!(field, Field::Wrote(hour) if wrote_part(*hour) == name)
@@ -1353,6 +1427,14 @@ impl Replica {
                 let of = Id::from_str_radix(of, 16).ok()?;
                 let paragraphs: Vec<_> = state.paragraphs(of).collect();
                 (!paragraphs.is_empty()).then(|| pack(&paragraphs))
+            }
+            ("v", id) => {
+                let id = Id::from_str_radix(id, 16).ok()?;
+                state.snapshots.get(&id).map(pack)
+            }
+            ("b", key) => {
+                let key = u64::from_str_radix(key, 16).ok()?;
+                state.blobs.get(&key).map(pack)
             }
             _ => None,
         }
@@ -1369,10 +1451,6 @@ impl Replica {
         }
         replica.confirmed.index();
         replica.show_all();
-        // クラウドにつなぐ前に残したもの。
-        if replica.seq > 0 && replica.lasts.is_empty() {
-            replica.restart();
-        }
         Ok(replica)
     }
 
@@ -1389,86 +1467,45 @@ impl Replica {
         self.lasts.clear();
         self.cloud = Cloud::default();
         self.trace = Default::default();
-        let write = |id: Id, paragraph: &Paragraph, text: &Arc<str>| Op::Write {
-            id,
-            of: paragraph.of,
-            order: paragraph.order.clone(),
-            base: 0,
-            text: Some(text.clone()),
-        };
-        // 1つのまとまりでは段落の版を1つしか書けないので、版の数だけまとまりを分ける。
-        let mut batches = vec![Batch::default()];
-        // ロックしていないのに「段落が無い」という版のあるもの。
-        let mut absent: BTreeMap<Id, Vec<Op>> = BTreeMap::new();
-        for (id, paragraph) in &state.paragraphs {
-            let locked = state.locked(paragraph.of);
-            let mut versions: Vec<_> = paragraph.versions.iter().collect();
-            if !locked {
-                // どの版も自分が書いたことになり、終わりのものが見えるので、いま見せている版を終わりに置く。
-                let shown = paragraph.shown(self.me, locked);
-                versions.sort_by_key(|v| (v.text.is_some(), std::ptr::eq(*v, shown)));
-            }
-            for (at, version) in versions.into_iter().enumerate() {
-                let Some(text) = &version.text else { continue };
-                if batches.len() <= at {
-                    batches.push(Batch::default());
-                }
-                let op = write(*id, paragraph, text);
-                if at == 1 && !locked && paragraph.versions.iter().any(|v| v.text.is_none()) {
-                    absent.entry(paragraph.of).or_default().push(op);
-                } else {
-                    batches[at].ops.push(op);
-                }
-            }
-        }
-        // 「段落が無い」という版は、ロックした所に書いたときにだけできる。
-        for (of, ops) in absent {
-            let lock = |value| Op::Set(of, Field::Locked, value);
-            let ops = [vec![lock(Some(Value::Flag(true)))], ops].concat();
-            batches[1].ops.extend(ops);
-            let before = state.field(of, Field::Locked).cloned();
-            batches[1].ops.push(lock(before));
-        }
-        // 捨てたものは、同じ段落に2度書いて、もう一度捨てる。何度直しても増えないように、番号は中身から決める。
-        for scrap in state.scraps.values() {
-            let id = hash(&pack(scrap));
-            for (base, text) in [
-                (0, Some(scrap.text.clone())),
-                (0, Some("".into())),
-                (Batch::SELF, None),
-            ] {
-                batches[0].ops.push(Op::Write {
-                    id,
-                    of: scrap.of,
-                    order: Order::default(),
-                    base,
-                    text,
-                });
-            }
-        }
         // 初めからロックしてあると、本文を足せない。
         let (locks, fields): (Vec<_>, Vec<_>) = state
             .fields
             .iter()
             .filter(|((_, field), _)| *field != Field::Erased)
-            .map(|((id, field), value)| Op::Set(*id, *field, Some(value.clone())))
-            .partition(|op| matches!(op, Op::Set(_, Field::Locked, _)));
-        batches[0].ops.splice(0..0, fields);
-        batches[0].ops.extend(locks);
-        // 消したものは、クラウドに残っていても消えるように、ゴミ箱に入れてから消す。章は、中の話より後でないと
-        // 消えないので、2度くり返す。
+            .map(|(key, value)| Op::Set {
+                id: key.0,
+                field: key.1,
+                value: Some(value.clone()),
+            })
+            .partition(|op| {
+                matches!(
+                    op,
+                    Op::Set {
+                        field: Field::Locked,
+                        ..
+                    }
+                )
+            });
+        let texts = state.paragraphs.iter().map(|(id, paragraph)| Op::Write {
+            id: *id,
+            of: paragraph.of,
+            order: paragraph.order.clone(),
+            base: 0,
+            text: Some(paragraph.text.clone()),
+        });
+        let versions = state
+            .snapshots
+            .iter()
+            .map(|(id, version): (_, &Arc<Snapshot>)| {
+                Op::Carry(*id, version.clone(), state.blobs_of(version))
+            });
         let erased = state.fields.keys();
         let erased = erased.filter(|(_, field)| *field == Field::Erased);
-        let erased: Vec<Id> = erased.map(|(id, _)| *id).collect();
-        for id in erased.iter().chain(&erased) {
-            batches[0].ops.extend([
-                Op::Set(*id, Field::Trashed, Some(Value::Text("".into()))),
-                Op::Set(*id, Field::Erased, Some(Value::Flag(true))),
-            ]);
-        }
-        batches.retain(|batch| !batch.is_empty());
-        self.open = batches.pop().unwrap_or_default();
-        self.closed = batches;
+        // ほかの端末が書いたものが消えないように、バージョンを先に入れる。
+        let ops = versions.chain(fields).chain(texts).chain(locks);
+        let ops = ops.chain(erased.map(|(id, _)| Op::Delete(*id)));
+        self.open = Batch { ops: ops.collect() };
+        self.closed = Vec::new();
         self.seq = 0;
         self.dirty.extend(LOCAL.map(String::from));
         self.revision += 1;
@@ -1486,8 +1523,11 @@ impl Replica {
             _ => "fields".into(),
         });
         let texts = state.lines.keys().map(|of| text_part(*of));
-        let others = ["fields", "scraps", "lasts"].map(String::from);
-        fields.chain(texts).chain(others).collect()
+        let versions = state.snapshots.keys().map(|id| version_part(*id));
+        let blobs = state.blobs.keys().map(|key| blob_part(*key));
+        let others = ["fields", "lasts"].map(String::from);
+        let names = fields.chain(texts).chain(versions).chain(blobs);
+        names.chain(others).collect()
     }
 
     fn read(&mut self, name: &str, bytes: &[u8]) -> Option<()> {
@@ -1500,20 +1540,20 @@ impl Replica {
             _ if name == "sent" => self.sent = Some(unpack(bytes)?),
             _ if name == "closed" => self.closed = unpack(bytes)?,
             _ if name == "open" => self.open = unpack(bytes)?,
-            _ if name == "scraps" => state.scraps = unpack(bytes)?,
             _ if name == "fields" => state.fields.extend(unpack::<Vec<_>>(bytes)?),
             _ if name.starts_with(MARK) => {
                 let mark = read_mark(name, bytes).into_iter().collect();
                 self.see_marks(&mark);
             }
             ("w", _) => state.fields.extend(unpack::<Vec<_>>(bytes)?),
-            ("p", _) => {
-                let paragraphs: Vec<(Id, Paragraph)> = unpack(bytes)?;
-                // 版の無い段落は作らないので、あれば壊れている。
-                if paragraphs.iter().any(|(_, p)| p.versions.is_empty()) {
-                    return None;
-                }
-                state.paragraphs.extend(paragraphs);
+            ("p", _) => state.paragraphs.extend(unpack::<Vec<_>>(bytes)?),
+            ("v", id) => {
+                let id = Id::from_str_radix(id, 16).ok()?;
+                state.snapshots.insert(id, unpack(bytes)?);
+            }
+            ("b", key) => {
+                let key = u64::from_str_radix(key, 16).ok()?;
+                state.blobs.insert(key, unpack(bytes)?);
             }
             _ => return None,
         }
@@ -1521,20 +1561,56 @@ impl Replica {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
     Field(Id, Field),
     Paragraph(Id),
+    /// 全部に効くか、バージョンだけのもの。
+    All,
+}
+
+/// 段落 `id` に、確定したものと同じ文を書いていれば、それを見て書いたことにする。あとで消したときに残らない。
+fn agree(batch: &mut Batch, id: Id, confirmed: &State) {
+    let Some(now) = confirmed.paragraph(id) else {
+        return;
+    };
+    for op in &mut batch.ops {
+        if let Op::Write {
+            id: each,
+            base,
+            text: Some(text),
+            ..
+        } = op
+            && *each == id
+            && *text == now.text
+        {
+            *base = now.seq;
+        }
+    }
 }
 
 fn key(op: &Op) -> Key {
     match op {
-        Op::Set(id, field, _) => Key::Field(*id, *field),
-        Op::Write { id, .. } | Op::Choose { id, .. } | Op::Drop { id, .. } => Key::Paragraph(*id),
+        Op::Set { id, field, .. } => Key::Field(*id, *field),
+        Op::Write { id, .. } => Key::Paragraph(*id),
+        _ => Key::All,
     }
 }
 
-/// 完全に消したものがあることを、替える部分の一覧に残しておく名前。中身は無い。
+/// 変更が当たる部分の名前。広い所に効くものは、当てる前後を比べて探す。
+fn parts_of(op: &Op) -> Vec<String> {
+    match op {
+        Op::Set {
+            field: Field::Wrote(hour),
+            ..
+        } => vec![wrote_part(*hour)],
+        Op::Set { .. } => vec!["fields".into()],
+        Op::Write { of, .. } => vec![text_part(*of)],
+        _ => Vec::new(),
+    }
+}
+
+/// 消したものがあることを、替える部分の一覧に残しておく名前。中身は無い。
 const ERASED: &str = "erased";
 
 /// 端末にだけ残す部分。
@@ -1548,8 +1624,7 @@ fn is_local(name: &str) -> bool {
 fn read_mark(name: &str, bytes: &[u8]) -> Option<(Id, u64)> {
     let screen = Id::from_str_radix(name.strip_prefix(MARK)?, 16).ok()?;
     let count = u64::from_be_bytes(bytes.try_into().ok()?);
-    // 前の Fuminel は、引き取った控えの数を書かなかった。あとから書き足された分があるかもしれない。
-    (count < u64::MAX).then_some((screen, count))
+    Some((screen, count))
 }
 
 /// まとまりの中身の照合値（FNV-1a）。偽物を見つけるのは暗号の仕事で、ここでは取り違えだけを見つける。
@@ -1565,6 +1640,14 @@ pub(crate) fn hash(bytes: &[u8]) -> u64 {
 
 fn text_part(of: Id) -> String {
     format!("p{of:016x}")
+}
+
+fn version_part(id: Id) -> String {
+    format!("v{id:016x}")
+}
+
+fn blob_part(key: u64) -> String {
+    format!("b{key:016x}")
 }
 
 /// 書いた字数は、月ごとに分けて残す。

@@ -194,9 +194,9 @@ impl EventEmitter<OpenRight> for Desk {}
 impl Desk {
     pub fn new(outline: Entity<Outline>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let events = [
-            // タブに出す話の名前を合わせ、ゴミ箱に入れた話のタブを閉じる。
+            // タブに出す話の名前を合わせ、消した話のタブを閉じる。
             cx.observe(&outline, |desk, _, cx| {
-                desk.close_trashed(cx);
+                desk.close_gone(cx);
                 cx.notify();
             }),
             cx.subscribe_in(
@@ -365,9 +365,9 @@ impl Desk {
         }
     }
 
-    fn close_trashed(&mut self, cx: &mut Context<Self>) {
+    fn close_gone(&mut self, cx: &mut Context<Self>) {
         let outline = self.outline.read(cx);
-        let trashed = self.panes.iter().enumerate().find_map(|(index, pane)| {
+        let found = self.panes.iter().enumerate().find_map(|(index, pane)| {
             let tab = pane.tabs.iter().position(|tab| {
                 let Page::Text(editor) = &tab.page;
                 !outline.has(editor.read(cx).id())
@@ -375,11 +375,11 @@ impl Desk {
             Some((index, tab))
         });
         let gone = |held: Held| matches!(held, Held::Listed(id) if !outline.has(id));
-        if trashed.is_some() || self.drag.as_ref().is_some_and(|drag| gone(drag.held)) {
+        if found.is_some() || self.drag.as_ref().is_some_and(|drag| gone(drag.held)) {
             self.let_go(cx);
         }
         // 1つ閉じるたびに目次から知らせが来るので、残りはそのときに閉じる。
-        if let Some((pane, tab)) = trashed {
+        if let Some((pane, tab)) = found {
             self.close_tab(pane, tab, cx);
         }
     }

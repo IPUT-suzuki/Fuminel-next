@@ -8,7 +8,7 @@ use std::{
 use fuminel_core::{Batch, Draft, Part, Replica};
 use fuminel_crypto::{DocKey, Master, sha256};
 use fuminel_protocol::{
-    Doc, LARGEST, LIVE, Mark, Opened, Sealed, Tag, ToClient, ToServer, decode, encode,
+    Doc, LARGEST, LIBRARY, LIVE, Mark, Opened, Sealed, Tag, ToClient, ToServer, decode, encode,
 };
 
 /// 変更がこれより多くたまったら、クラウドの部分を替える。
@@ -33,7 +33,7 @@ impl fmt::Display for Trouble {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
             Self::Sealed => "クラウドの中身を開けませんでした",
-            Self::Erased => "この作品は、クラウドから完全に消されています",
+            Self::Erased => "この作品は、ほかの端末で削除されました",
             Self::Large => "一度に書き足した文が大きすぎて、送れません。減らすと、同期が戻ります",
             Self::Newer => "新しい Fuminel で書かれています。画面を読み直してください",
         })
@@ -97,6 +97,10 @@ struct Link {
     asking: usize,
     /// 続きを受け取り終えて、送れる。
     live: bool,
+    /// つながったばかりで、まだ続きを受け取り終えていない。
+    returning: bool,
+    /// 送れないでいる間にほかの端末が書き進めていたら、手元の分をバージョンに移す。本棚は、項目ごとに合わせる。
+    aside: bool,
     others: bool,
     /// ほかの端末に見せている、書いている途中の文。
     flowed: Vec<Draft>,
@@ -128,6 +132,8 @@ impl Docs {
             asked: seq,
             asking: before.as_ref().map_or(0, |link| link.asking) + 1,
             live: false,
+            returning: before.as_ref().is_none_or(|link| link.returning),
+            aside: doc != LIBRARY,
             // サーバーでは開いたままなので、ほかの端末のことは、変わるまで伝えてこない。
             others: before.as_ref().is_some_and(|link| link.others),
             flowed: before.map(|link| link.flowed).unwrap_or_default(),
@@ -146,6 +152,13 @@ impl Docs {
 
     pub fn close(&mut self, doc: Doc) -> Option<ToServer> {
         self.0.remove(&doc).map(|_| ToServer::Close { doc })
+    }
+
+    /// 届いた続きを、当てずに捨てた。あとで開き直す。
+    pub fn put_off(&mut self, doc: Doc) {
+        if let Some(link) = self.0.get_mut(&doc) {
+            link.asking = link.asking.saturating_sub(1);
+        }
     }
 
     /// 接続が切れた。
@@ -332,7 +345,16 @@ impl Docs {
             }
             // 続きを受け取る前に届いたものは、続きの中にも入っている。
             ToClient::Batch { .. } if !link.live => return None,
-            ToClient::Batch { sealed, .. } => link.batch(&sealed, replica),
+            ToClient::Batch { sealed, .. } => {
+                // つながっていても、残せないでいる間は、オフラインと同じに扱う。
+                let stuck = link.aside && (link.full || link.large.is_some());
+                let before = (stuck && replica.is_pending()).then(|| replica.clone());
+                let result = link.batch(&sealed, replica);
+                if let (Ok(()), Some(before)) = (&result, before) {
+                    replica.set_aside(&before);
+                }
+                result
+            }
             ToClient::Kept { seq, .. } => {
                 let pushed = link.pushing.take();
                 link.log_size += pushed.as_ref().map_or(0, |(_, size, _)| *size);
@@ -380,7 +402,9 @@ impl Docs {
         };
         match result {
             Ok(()) => None,
-            Err(Problem::Gap) => Some(self.open(doc, master, replica)),
+            Err(Problem::Gap | Problem::Behind | Problem::Forked) => {
+                Some(self.open(doc, master, replica))
+            }
             Err(Problem::Trouble(trouble)) => {
                 link.live = false;
                 link.trouble = Some(trouble);
@@ -394,6 +418,10 @@ impl Docs {
 enum Problem {
     /// 番号が続いていない。開き直して、続きを受け取る。
     Gap,
+    /// クラウドが、手元より前の状態に戻っている。端末にあるものを、すべて送り直す。
+    Behind,
+    /// 番号はそろっていても、中身が違う。前の状態に戻ったあとで、ほかの端末が書いている。
+    Forked,
     Trouble(Trouble),
 }
 
@@ -454,20 +482,38 @@ impl Link {
         })
     }
 
+    /// 続きを受け取る。オンラインのほうが進んでいたら、手元でまだ送っていないものを、バージョンに移す。
     fn opened(&mut self, opened: Opened, replica: &mut Replica) -> Result<(), Problem> {
-        // クラウドが前の状態に戻っていたら、端末にあるものをすべて送り直す。
-        if opened.head < self.asked {
-            replica.restart();
-            return Err(Problem::Gap);
+        let before = (self.aside && self.returning).then(|| replica.clone());
+        let result = self.catch_up(opened, replica);
+        match (&result, before) {
+            (Ok(()), Some(before)) => replica.set_aside(&before),
+            // 途中まで合わせたものを混ぜない。
+            (Err(_), Some(before)) => *replica = before,
+            _ => {}
         }
-        // 番号がそろっていても、中身が違えば、戻ったあとでほかの端末が書いている。
+        match result {
+            Ok(()) => self.returning = false,
+            Err(Problem::Behind | Problem::Forked) => {
+                self.returning = matches!(result, Err(Problem::Forked));
+                replica.restart();
+                return Err(Problem::Gap);
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    fn catch_up(&mut self, opened: Opened, replica: &mut Replica) -> Result<(), Problem> {
+        if opened.head < self.asked {
+            return Err(Problem::Behind);
+        }
         let known = replica.trace(self.asked);
         if opened.base <= self.asked
             && known.is_some()
             && opened.mark.is_some_and(|mark| known != Some(mark))
         {
-            replica.restart();
-            return Err(Problem::Gap);
+            return Err(Problem::Forked);
         }
         // 照合値を覚えていなければ、ここから覚える。
         if let (None, Some(mark)) = (known, opened.mark)
@@ -482,10 +528,8 @@ impl Link {
                 return Err(Trouble::Sealed.into());
             }
             let parts = self.parts(opened.parts, replica)?;
-            // 前の状態に戻ったあとで、ほかの端末が書き進めている。
             if replica.is_forked(&parts).map_err(|_| Trouble::Newer)? {
-                replica.restart();
-                return Err(Problem::Gap);
+                return Err(Problem::Forked);
             }
             let adopted = replica.adopt(opened.base, parts);
             adopted.map_err(|_| Trouble::Newer)?;
@@ -495,11 +539,8 @@ impl Link {
         }
         for sealed in &opened.log {
             match self.batch(sealed, replica) {
-                // 続きのはずなのに合わない。前の状態に戻ったあとで、ほかの端末が書いている。
-                Err(Problem::Gap) if replica.seq() > 0 => {
-                    replica.restart();
-                    return Err(Problem::Gap);
-                }
+                // 続きのはずなのに合わない。
+                Err(Problem::Gap) if replica.seq() > 0 => return Err(Problem::Forked),
                 Err(Problem::Gap) => return Err(Trouble::Sealed.into()),
                 result => result?,
             }
@@ -617,6 +658,18 @@ mod tests {
             };
             self.docs.receive(DOC, kept, master, &mut self.replica);
         }
+    }
+
+    /// いまの文と、バージョンに移した文。
+    fn all_text(replica: &Replica) -> String {
+        let state = replica.state();
+        let versions = state.snapshots().map(|(id, _)| {
+            let version = state.at_version(id).unwrap();
+            let lines = version.paragraphs(EPISODE).map(|(_, p)| p.text.to_string());
+            lines.collect::<Vec<_>>().join("\n")
+        });
+        let all = versions.chain([replica.text(EPISODE)]);
+        all.collect::<Vec<_>>().join("\n")
     }
 
     /// 端末2が2度書いて、部分を替えたあとのクラウド。
@@ -787,8 +840,8 @@ mod tests {
         let again = forgotten.hear(opened.clone(), &master);
         assert_eq!(again, Some(ToServer::Open { doc: DOC, seq: 0 }));
         assert_eq!(forgotten.hear(opened, &master), None);
-        let text = forgotten.replica.text(EPISODE);
-        assert!(text.contains('海') && text.contains('空'), "{text}");
+        assert_eq!(forgotten.replica.text(EPISODE), "海");
+        assert!(all_text(&forgotten.replica).contains('空'));
         assert!(forgotten.replica.is_pending());
     }
 
@@ -967,7 +1020,7 @@ mod tests {
         fn push(&mut self) {
             let Device { docs, replica } = &mut self.device;
             if docs.is_full(DOC) {
-                replica.unsend();
+                replica.unsend(true);
             }
             let me = replica.me();
             self.sent.extend(docs.push(DOC, me, replica));
@@ -1067,7 +1120,7 @@ mod tests {
                 let Device { docs, replica } = &peer.device;
                 assert!(docs.is_settled(DOC, replica));
                 assert_eq!(replica.seq(), cloud.head);
-                let text = replica.text(EPISODE);
+                let text = all_text(replica);
                 for each in &written {
                     assert!(text.lines().any(|line| line == each), "{each}\n{text}");
                 }
@@ -1093,7 +1146,7 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_order_is_noticed_and_nothing_is_lost() {
+    fn a_changed_order_is_noticed_and_own_text_is_kept() {
         let master = Master::new();
         let (mut cloud, mut log) = answered(&master);
         assert_eq!(Device::new(3, &master).hear(cloud.read(0), &master), None);
@@ -1138,11 +1191,7 @@ mod tests {
         assert_eq!((asked, answer), (vec![1, 0], None));
         assert_eq!(known.docs.trouble(DOC), None);
         assert!(known.replica.is_pending());
-        let text = known.replica.text(EPISODE);
-        assert!(
-            text.contains("4が書いた") && text.contains("2が書いた"),
-            "{text}"
-        );
+        assert!(all_text(&known.replica).contains("4が書いた"));
     }
 
     #[test]
@@ -1157,7 +1206,7 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(docs.push(DOC, 1, replica), None);
             assert_eq!(docs.trouble(DOC), Some(Trouble::Large));
-            replica.unsend();
+            replica.unsend(true);
         }
         let shown = replica.lines(EPISODE);
         replica.edit(EPISODE, &shown, "海");

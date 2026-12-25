@@ -18,7 +18,6 @@ pub(super) struct Work {
     pub id: WorkId,
     pub title: SharedString,
     pub done: bool,
-    pub trashed: bool,
     /// 最後に開いた時刻と、最後に変えた時刻（1970年からのミリ秒）。
     pub opened: u64,
     pub edited: u64,

@@ -60,12 +60,12 @@ impl Materials {
             _ => {}
         });
         let changed = cx.observe(&outline, |materials, outline, cx| {
-            // ほかの画面で捨てられたら、メニューを閉じる。
+            // ほかの画面で消されたら、メニューを閉じる。
             let outline = outline.read(cx);
             materials.menu.take_if(|(target, _)| match target {
                 Target::Material(id) | Target::NewCategory(id) => !outline.has(*id),
                 Target::Category(name) => {
-                    let mut listed = outline.contents().listed_materials();
+                    let mut listed = outline.contents().materials.iter();
                     !listed.any(|material| material.category == *name)
                 }
             });
@@ -86,7 +86,7 @@ impl Materials {
     /// 使っているカテゴリ。中の資料を足した順に並べる。
     fn categories(&self, cx: &App) -> Vec<SharedString> {
         let mut names: Vec<SharedString> = Vec::new();
-        for material in self.outline.read(cx).contents().listed_materials() {
+        for material in &self.outline.read(cx).contents().materials {
             if !material.category.is_empty() && !names.contains(&material.category) {
                 names.push(material.category.clone());
             }
@@ -150,7 +150,6 @@ impl Materials {
                     Target::NewCategory(_) if title.is_empty() => {}
                     Target::NewCategory(id) => outline.set_category(id, title.into(), cx),
                     Target::Category(name) => {
-                        // ゴミ箱にあるものも変え、戻したときに同じカテゴリに入るようにする。
                         let materials = outline.contents().materials.iter();
                         let inside = materials.filter(|m| m.category == name);
                         let inside: Vec<Id> = inside.map(|m| m.entry.id).collect();
@@ -233,7 +232,7 @@ impl Materials {
                     .separator()
                 };
                 let contents = self.outline.read(cx).contents();
-                let mut listed = contents.listed_materials();
+                let mut listed = contents.materials.iter();
                 let now = listed.find(|m| m.entry.id == id)?.category.clone();
                 let put = |label: SharedString, category: SharedString| {
                     let outline = self.outline.clone();
@@ -251,7 +250,7 @@ impl Materials {
                     rename("新しいカテゴリ", Target::NewCategory(id))
                         .icon(Icon::new(IconName::Plus)),
                 );
-                let trash = self.outline.clone();
+                let delete = self.outline.clone();
                 menu.item(rename("名前を変更", target).icon(Icon::path(PENCIL)))
                     .item(
                         PopupMenuItem::new("カテゴリ")
@@ -263,7 +262,7 @@ impl Materials {
                         PopupMenuItem::new("削除")
                             .icon(Icon::new(IconName::Trash2))
                             .on_select(move |_, cx| {
-                                trash.update(cx, |outline, cx| outline.trash(id, cx))
+                                delete.update(cx, |outline, cx| outline.ask_delete(id, cx))
                             }),
                     )
             }
@@ -414,7 +413,8 @@ impl Materials {
                 .outline
                 .read(cx)
                 .contents()
-                .listed_materials()
+                .materials
+                .iter()
                 .filter(|m| m.category == category)
                 .filter(|m| whole || fold(&m.name()).contains(query))
                 .map(|m| (m.entry.id, m.name()))

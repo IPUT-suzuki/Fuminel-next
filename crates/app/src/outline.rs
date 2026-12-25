@@ -9,15 +9,16 @@ use egpui::{
 use fuminel_core::{Field, Id, Mirror, Parent, Value};
 use fuminel_plugin::fold;
 use gpui::{
-    AnyElement, App, ClickEvent, ClipboardItem, ClipboardKind, Context, Entity, EventEmitter,
-    Focusable, FontWeight, HitboxBehavior, LongPressEvent, MouseDownEvent, Pixels, Point,
-    ScrollHandle, SharedString, Subscription, TouchPhase, Window, canvas, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, Focusable, FontWeight,
+    HitboxBehavior, LongPressEvent, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString,
+    Subscription, TouchPhase, Window, canvas, div, prelude::*, px,
 };
 
 use crate::{
     activity::added,
-    assets::{NOTEBOOK, PENCIL},
+    assets::PENCIL,
     contents::{Chapter, Contents, Entry, Episode, chapter_name, episode_name},
+    display::Display,
     document::Document,
     frame::is_compact,
     rename::Rename,
@@ -87,15 +88,14 @@ pub(crate) struct Grabbed {
     pub moved: bool,
 }
 
-/// 利用者が、ゴミ箱にあるものを完全に消そうとしている。元に戻せないので、画面の枠が確かめてから
-/// [`Outline::erase`] を呼ぶ。
-#[derive(Clone, Copy)]
-pub(crate) enum AskErase {
-    /// 章か話か資料。
-    Entry(Id),
-    /// ぶつかった段落で選ばなかった文。番号は [`fuminel_core::State::scraps`] のもの。
-    Scrap(Id, u64),
+/// 利用者が章か話か資料を消した。[`crate::notices`] が、すぐ元に戻せる札を出す。
+pub(crate) struct Deleted {
+    pub id: Id,
+    pub name: SharedString,
 }
+
+/// 利用者が章か話か資料を消そうとしている。画面の枠が、消してよいか確かめる。
+pub(crate) struct AskDelete(pub Id);
 
 /// 文書が変わった。本文だけが変わったときは、目次を描き直さずに、これだけを知らせる。
 pub(crate) struct Revised;
@@ -121,6 +121,8 @@ pub(crate) struct Outline {
     /// 行の下に出す、名前を変える欄。
     rename: Option<Rename<(Id, Place)>>,
     menu: Option<Menu>,
+    /// 最後に消したものの写し。消した直後の「元に戻す」に使う。
+    deleted: Option<fuminel_core::Deleted>,
     scroll: ScrollHandle,
     /// 次に描くとき、足した章か話の行が見える所まで送る。
     reveal: Option<Id>,
@@ -132,7 +134,8 @@ impl EventEmitter<Grabbed> for Outline {}
 impl EventEmitter<Sent> for Outline {}
 impl EventEmitter<Wrote> for Outline {}
 impl EventEmitter<Revised> for Outline {}
-impl EventEmitter<AskErase> for Outline {}
+impl EventEmitter<Deleted> for Outline {}
+impl EventEmitter<AskDelete> for Outline {}
 
 impl Outline {
     pub fn new(document: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -175,6 +178,7 @@ impl Outline {
             search,
             rename: None,
             menu: None,
+            deleted: None,
             scroll: ScrollHandle::new(),
             reveal: None,
             _events: [events, changed],
@@ -187,7 +191,7 @@ impl Outline {
         if self.revision != replica.revision() {
             self.revision = replica.revision();
             if self.contents.update(replica) {
-                // ほかの画面で捨てられたら、メニューを閉じる。
+                // ほかの画面で消されたら、メニューを閉じる。
                 self.menu = self.menu.filter(|menu| self.shows(menu.id));
                 cx.notify();
             }
@@ -230,9 +234,10 @@ impl Outline {
         cx.notify();
     }
 
-    /// ゴミ箱に入れていない章。
-    fn listed(&self) -> impl Iterator<Item = &Chapter> {
-        self.contents.listed()
+    /// 話の入っている章。
+    pub fn has_inside(&self, id: Id) -> bool {
+        let mut chapters = self.contents.chapters.iter();
+        chapters.any(|chapter| chapter.entry.id == id && !chapter.episodes.is_empty())
     }
 
     /// 一覧に出す名前。
@@ -242,20 +247,20 @@ impl Outline {
 
     /// 章の id と、一覧に出す名前。
     pub fn chapter_names(&self) -> Vec<(Id, SharedString)> {
-        self.listed()
-            .enumerate()
+        let chapters = self.contents.chapters.iter().enumerate();
+        chapters
             .map(|(index, chapter)| (chapter.entry.id, chapter_name(index, chapter)))
             .collect()
     }
 
-    /// 話か資料が、ゴミ箱に入らずに一覧にある。
+    /// 話か資料が一覧にある。
     pub fn has(&self, id: Id) -> bool {
         self.contents.has(id)
     }
 
-    /// 章か話か資料が、ゴミ箱に入らずに一覧にある。
-    fn shows(&self, id: Id) -> bool {
-        self.listed().any(|chapter| chapter.entry.id == id) || self.has(id)
+    /// 章か話か資料が一覧にある。
+    pub fn shows(&self, id: Id) -> bool {
+        self.contents.entry(id).is_some()
     }
 
     /// 話の本文を書き換えられない。
@@ -269,15 +274,7 @@ impl Outline {
         (self.selected == Some(id) && self.locked(id)).then(|| self.name(id))
     }
 
-    /// ぶつかった段落の版から、`keep` 番を残す。
-    pub fn choose(&mut self, paragraph: Id, keep: u64, cx: &mut Context<Self>) {
-        self.change(cx, |document, cx| {
-            document.change(cx, |replica| replica.choose(paragraph, keep))
-        });
-        cx.notify();
-    }
-
-    /// ゴミ箱に入れていない話の、名前と本文。
+    /// 話の、名前と本文。
     pub fn episodes(&self) -> impl Iterator<Item = (Id, SharedString, &SharedString)> {
         self.contents.episodes()
     }
@@ -379,67 +376,53 @@ impl Outline {
         }
     }
 
-    /// ゴミ箱に入れる。章は、中の話ごと入れる。開いているタブは、執筆面の側で閉じる。
-    pub fn trash(&mut self, id: Id, cx: &mut Context<Self>) {
+    /// 消す。章は、中の話ごと消す。開いているタブは、執筆面の側で閉じる。
+    pub fn delete(&mut self, id: Id, cx: &mut Context<Self>) {
         if !self.shows(id) {
             return;
         }
-        let name = Value::Text(self.name(id).into());
-        self.change(cx, |document, cx| {
-            document.set(id, Field::Trashed, Some(name), cx)
+        let name = self.name(id);
+        self.deleted = self.change(cx, |document, cx| {
+            document.change(cx, |replica| replica.delete(id))
         });
+        cx.emit(Deleted { id, name });
     }
 
-    /// 完全に消す前に確かめる、題と文。もうゴミ箱に無ければ `None`。
-    pub fn erase_question(&self, ask: AskErase, cx: &App) -> Option<(String, String)> {
-        let id = match ask {
-            AskErase::Entry(id) => id,
-            AskErase::Scrap(id, seq) => {
-                let state = self.document.read(cx).state();
-                state.scraps().find(|(at, _)| *at == (id, seq))?;
-                return Some(("この文を完全に消しますか".into(), "元に戻せません。".into()));
-            }
-        };
-        let name = self.contents.entry(id)?.trashed.as_ref()?;
-        let chapter = self.contents.chapters.iter().find(|c| c.entry.id == id);
-        let episodes = chapter.map_or(&[][..], |chapter| &chapter.episodes);
-        let inside = match episodes.len() {
-            0 => String::new(),
-            count if episodes.iter().all(|e| e.entry.listed()) => {
-                format!("中の話{count}つも消えます。")
-            }
-            count => format!("先にゴミ箱に入れた話も含めて、中の話{count}つも消えます。"),
-        };
-        Some((
-            format!("「{name}」を完全に消しますか"),
-            format!("{inside}元に戻せません。"),
-        ))
-    }
-
-    /// ゴミ箱にあるものを、完全に消す。章は、中の話ごと消す。元に戻せない。ゴミ箱に無ければ、何もしない。
-    pub fn erase(&mut self, ask: AskErase, cx: &mut Context<Self>) {
-        self.change(cx, |document, cx| {
-            document.change(cx, |replica| match ask {
-                AskErase::Entry(id) => {
-                    replica.erase(id);
-                }
-                AskErase::Scrap(id, seq) => replica.drop_scrap((id, seq)),
-            })
-        });
-    }
-
-    /// ゴミ箱から元の場所に戻す。話の章もゴミ箱にあれば、章も戻す。
-    fn restore(&mut self, id: Id, cx: &mut Context<Self>) {
-        let has = |chapter: &&Chapter| chapter.episodes.iter().any(|e| e.entry.id == id);
-        let chapter = self.contents.chapters.iter().find(has);
-        let chapter = chapter.map(|chapter| chapter.entry.id);
-        if let Some(chapter) = chapter {
-            self.folded.remove(&chapter);
+    /// 確かめる窓を出してから消す。利用者が窓を出さないことにしていれば、すぐ消す。
+    pub fn ask_delete(&mut self, id: Id, cx: &mut Context<Self>) {
+        match Display::get(cx).confirms {
+            true => cx.emit(AskDelete(id)),
+            false => self.delete(id, cx),
         }
+    }
+
+    /// 最後に消したものを、元に戻す。
+    pub fn undo_delete(&mut self, cx: &mut Context<Self>) {
+        if let Some(deleted) = self.deleted.take() {
+            self.change(cx, |document, cx| {
+                document.change(cx, |replica| replica.undelete(deleted))
+            });
+        }
+    }
+
+    /// いまの作品を、バージョンとして残す。
+    pub fn keep_version(&mut self, cx: &mut Context<Self>) {
         self.change(cx, |document, cx| {
-            for id in [Some(id), chapter].into_iter().flatten() {
-                document.set(id, Field::Trashed, None, cx);
-            }
+            document.change(cx, |replica| replica.keep())
+        });
+    }
+
+    /// 作品を、バージョンの中身に戻す。`only` があれば、その話か資料だけ。
+    pub fn restore_version(&mut self, version: Id, only: Option<Id>, cx: &mut Context<Self>) {
+        self.change(cx, |document, cx| {
+            document.change(cx, |replica| replica.restore_version(version, only))
+        });
+    }
+
+    /// バージョンを消す。元に戻せない。
+    pub fn forget_version(&mut self, version: Id, cx: &mut Context<Self>) {
+        self.change(cx, |document, cx| {
+            document.change(cx, |replica| replica.forget(version))
         });
     }
 
@@ -506,16 +489,13 @@ impl Outline {
 
     /// 新しい話を足す章。最後に押した章か、選んでいる話の章。どちらも無ければ終わりの章。
     fn chapter_to_fill(&self) -> Option<Id> {
-        let id = |chapter: &Chapter| chapter.entry.id;
-        self.listed()
-            .map(id)
-            .find(|id| Some(*id) == self.chapter)
-            .or_else(|| {
-                self.listed()
-                    .find(|c| c.listed().any(|e| Some(e.entry.id) == self.selected))
-                    .map(id)
-            })
-            .or_else(|| self.listed().last().map(id))
+        let chapters = &self.contents.chapters;
+        let pressed = |c: &&Chapter| Some(c.entry.id) == self.chapter;
+        let selected = |e: &Episode| Some(e.entry.id) == self.selected;
+        let has_selected = |c: &&Chapter| c.episodes.iter().any(selected);
+        let found = chapters.iter().find(pressed);
+        let found = found.or_else(|| chapters.iter().find(has_selected));
+        found.or(chapters.last()).map(|chapter| chapter.entry.id)
     }
 
     fn open_menu(&mut self, id: Id, place: Place, at: Point<Pixels>, cx: &mut Context<Self>) {
@@ -606,7 +586,7 @@ impl Outline {
             ("ピン留めを外す", IconName::PinOff),
         );
         let menu = PopupMenu::new("outline-menu", at);
-        let menu = if self.listed().any(|chapter| chapter.entry.id == id) {
+        let menu = if self.contents.chapters.iter().any(|c| c.entry.id == id) {
             let outline = outline.clone();
             menu.item(
                 PopupMenuItem::new("話を追加")
@@ -636,7 +616,7 @@ impl Outline {
             )
             .separator()
         };
-        let (rename, trash, close) = (outline.clone(), outline.clone(), outline);
+        let (rename, delete, close) = (outline.clone(), outline.clone(), outline);
         Some(
             menu.item(
                 PopupMenuItem::new("名前を変更")
@@ -654,7 +634,9 @@ impl Outline {
             .item(
                 PopupMenuItem::new("削除")
                     .icon(Icon::new(IconName::Trash2))
-                    .on_select(move |_, cx| trash.update(cx, |outline, cx| outline.trash(id, cx))),
+                    .on_select(move |_, cx| {
+                        delete.update(cx, |outline, cx| outline.ask_delete(id, cx))
+                    }),
             )
             .on_close(move |_, cx| close.update(cx, |outline, cx| outline.close_menu(cx))),
         )
@@ -763,13 +745,14 @@ impl Outline {
         let mut rows = Vec::new();
         let mut new = None;
         let mut number = 0;
-        for (index, chapter) in self.listed().enumerate() {
+        for (index, chapter) in self.contents.chapters.iter().enumerate() {
             let name = chapter_name(index, chapter);
             let whole = hit(&name);
             let first = number;
-            number += chapter.listed().count();
+            number += chapter.episodes.len();
             let episodes: Vec<_> = chapter
-                .listed()
+                .episodes
+                .iter()
                 .enumerate()
                 .map(|(i, episode)| (episode, episode_name(first + i, episode)))
                 .filter(|(_, name)| whole || hit(name))
@@ -800,13 +783,13 @@ impl Outline {
         let place = Place::Pinned;
         let mut rows = Vec::new();
         let mut number = 0;
-        for (index, chapter) in self.listed().enumerate() {
+        for (index, chapter) in self.contents.chapters.iter().enumerate() {
             let open = chapter.entry.pinned && self.pins_open.contains(&chapter.entry.id);
             if chapter.entry.pinned {
                 let name = chapter_name(index, chapter);
                 rows.push(self.chapter_row(chapter, place, name, !open, cx));
             }
-            for episode in chapter.listed() {
+            for episode in &chapter.episodes {
                 // 開いた章の中に出した話は、二重に出さない。
                 if open || episode.entry.pinned {
                     let name = episode_name(number, episode);
@@ -822,118 +805,6 @@ impl Outline {
 /// 行の名前。
 pub(crate) fn row_name(name: SharedString) -> impl IntoElement {
     div().flex_1().min_w_0().truncate().child(name)
-}
-
-fn erase_button(outline: &Entity<Outline>, ask: AskErase) -> IconButton {
-    let id = match ask {
-        AskErase::Entry(id) => ("erase", id),
-        AskErase::Scrap(id, seq) => ("erase-scrap", id ^ seq),
-    };
-    let outline = outline.clone();
-    IconButton::new(id, Icon::new(IconName::Trash2), "完全に消す")
-        .on_click(move |_, _, cx| outline.update(cx, |_, cx| cx.emit(ask)))
-}
-
-/// ゴミ箱に入れたものの行。`inside` は、名前の後ろに出す、一緒に戻るものの数。
-fn trashed_row(
-    outline: &Entity<Outline>,
-    id: Id,
-    icon: Icon,
-    name: SharedString,
-    inside: Option<impl IntoElement>,
-    cx: &App,
-) -> ListRow {
-    let restore = outline.clone();
-    ListRow::new(("trashed", id))
-        .child(icon.size(px(14.)).color(cx.theme().text_muted))
-        .child(row_name(name))
-        .children(inside)
-        .trailing(
-            IconButton::new(("restore", id), Icon::new(IconName::Undo2), "戻す").on_click(
-                move |_, _, cx| restore.update(cx, |outline, cx| outline.restore(id, cx)),
-            ),
-        )
-        .trailing(erase_button(outline, AskErase::Entry(id)))
-}
-
-/// ゴミ箱に入れた章と話の一覧。資料があれば、その後ろに分けて並べる。
-pub(crate) fn trash(outline: &Entity<Outline>, cx: &App) -> impl IntoElement + use<> {
-    let mut rows = Vec::new();
-    for chapter in &outline.read(cx).contents.chapters {
-        let episodes = chapter
-            .episodes
-            .iter()
-            .map(|e| (&e.entry, IconName::FileText));
-        for (entry, icon) in std::iter::once((&chapter.entry, IconName::Folder)).chain(episodes) {
-            let Some(name) = entry.trashed.clone() else {
-                continue;
-            };
-            let id = entry.id;
-            // 章と一緒に戻る話の数。先にゴミ箱に入れた話は、別の行に出る。
-            let inside = (id == chapter.entry.id).then(|| chapter.listed().count());
-            let inside = inside.filter(|count| *count > 0).map(|count| {
-                div()
-                    .flex_none()
-                    .text_size(px(12.))
-                    .text_color(cx.theme().text_muted)
-                    .child(format!("話{count}つ"))
-            });
-            let row = trashed_row(outline, id, Icon::new(icon), name, inside, cx);
-            rows.push(row);
-        }
-    }
-    // ぶつかった段落で、選ばなかった文。置く場所はもう無いので、写して使ってもらう。
-    let state = outline.read(cx).document.read(cx).state();
-    for ((id, seq), scrap) in state.scraps() {
-        let text = SharedString::from(scrap.text.to_string());
-        let line: String = text.chars().take(60).filter(|c| *c != '\n').collect();
-        rows.push(
-            ListRow::new(SharedString::from(format!("scrap-{id}-{seq}")))
-                .child(
-                    Icon::new(IconName::FileText)
-                        .size(px(14.))
-                        .color(cx.theme().text_muted),
-                )
-                .child(row_name(line.into()))
-                .trailing(
-                    IconButton::new(
-                        ("copy-scrap", id ^ seq),
-                        Icon::new(IconName::Copy),
-                        "コピー",
-                    )
-                    .on_click(move |_, _, cx| {
-                        cx.write_clipboard(
-                            ClipboardKind::Standard,
-                            ClipboardItem::new_string(text.to_string()),
-                        )
-                    }),
-                )
-                .trailing(erase_button(outline, AskErase::Scrap(id, seq))),
-        );
-    }
-    let materials = outline.read(cx).contents.materials.iter();
-    let materials: Vec<_> = materials
-        .filter_map(|material| {
-            let name = material.entry.trashed.clone()?;
-            let (id, icon) = (material.entry.id, Icon::path(NOTEBOOK));
-            Some(trashed_row(outline, id, icon, name, None::<gpui::Div>, cx))
-        })
-        .collect();
-    let empty = rows.is_empty();
-    div()
-        .id("trashed-outline")
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .text_size(px(13.))
-        .children(rows)
-        .when(empty, |list| {
-            list.child(PanelNote::new("何も入っていません。"))
-        })
-        .when(!materials.is_empty(), |list| {
-            list.child(div().pt(px(6.)).child(PanelHeading::new("資料")))
-                .children(materials)
-        })
 }
 
 /// 指では、長押ししてから話か資料をつかむ。すぐ動かすと、一覧を送る。

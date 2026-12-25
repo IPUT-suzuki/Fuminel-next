@@ -70,6 +70,8 @@ pub(crate) struct Display {
     pub vertical: bool,
     /// カーソルを乗せると、左の帯を広げてボタンの名前を出す。
     pub widens: bool,
+    /// 章・話・資料を消す前に、消してよいか確かめる。
+    pub confirms: bool,
     gothic: Loading,
     mincho: Loading,
 }
@@ -86,6 +88,7 @@ impl Default for Display {
             measure: 40.,
             vertical: false,
             widens: true,
+            confirms: true,
             gothic: Loading::NotYet,
             mincho: Loading::NotYet,
         }
@@ -149,6 +152,7 @@ impl Display {
                 ("font", "mincho") => display.chosen = Face::Mincho,
                 ("vertical", "true") => display.vertical = true,
                 ("widens", "false") => display.widens = false,
+                ("confirms", "false") => display.confirms = false,
                 ("size", value) => display.size = number(value, SIZE).unwrap_or(display.size),
                 ("leading", value) => {
                     display.leading = number(value, LEADING).unwrap_or(display.leading);
@@ -170,8 +174,8 @@ impl Display {
         };
         let font = self.chosen.id();
         format!(
-            "brightness={brightness} size={} font={font} leading={} measure={} vertical={} widens={}",
-            self.size, self.leading, self.measure, self.vertical, self.widens
+            "brightness={brightness} size={} font={font} leading={} measure={} vertical={} widens={} confirms={}",
+            self.size, self.leading, self.measure, self.vertical, self.widens, self.confirms
         )
     }
 }

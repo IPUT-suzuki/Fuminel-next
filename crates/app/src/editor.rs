@@ -1,5 +1,7 @@
 //! 話か資料の本文を、横書きか縦書きで書く欄。
 
+use std::rc::Rc;
+
 use egpui::{
     ActiveTheme, TextHistory, TextInput, TextInputEvent,
     scrollbar::{self, Scrollbar},
@@ -26,6 +28,8 @@ pub(crate) struct Editor {
     /// 欄が見せている文。
     mirror: Mirror,
     body: Body,
+    /// 変換の途中の間だけ持つ印。
+    composing: Option<Rc<()>>,
     _outline: Subscription,
     _display: Subscription,
 }
@@ -72,6 +76,7 @@ impl Editor {
             } else {
                 Self::horizontal(&text, text.len(), window, cx)
             },
+            composing: None,
             _outline: changed,
             _display: cx.observe_global::<Display>(|editor, cx| editor.follow_display(cx)),
         };
@@ -155,8 +160,13 @@ impl Editor {
             Body::Vertical(input, _) => input.read(cx).is_composing(),
         };
         if composing {
+            if self.composing.is_none() {
+                let document = self.outline.read(cx).document().clone();
+                self.composing = Some(document.update(cx, |document, _| document.compose()));
+            }
             return;
         }
+        self.composing = None;
         if self.value(cx) != self.mirror.text() {
             let text = self.value(cx).to_owned();
             // 元に戻した文とやり直した文は、書いたときに数えてある。

@@ -17,7 +17,7 @@ use fuminel_crypto::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// 形を変えたら増やす。サーバーと違えば、画面を読み直してもらう。
-pub const VERSION: u16 = 7;
+pub const VERSION: u16 = 8;
 /// 端末から送る1つのかたまりの上限。これより大きいものは分けて送る。
 pub const CHUNK: usize = 64 << 10;
 /// 端末から送る1つの全体の上限。
