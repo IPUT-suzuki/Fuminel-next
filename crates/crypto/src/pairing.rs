@@ -262,7 +262,7 @@ impl Approver {
             _ => return None,
         };
         let key = wrap_key(&*self.shared, secret, &self.digest, &self.claim);
-        Some(seal::seal(&key, b"pairing", &*master.to_bytes(), 1))
+        Some(seal::seal(&key, b"pairing", &master.to_bytes(), 1))
     }
 }
 

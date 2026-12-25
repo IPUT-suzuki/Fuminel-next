@@ -75,6 +75,7 @@ fn main() {
         a_new_device_is_approved_by_number,
         a_new_device_is_approved_by_scanning_or_denied,
         a_removed_device_is_cut_at_once,
+        a_removed_device_cannot_read_what_comes_after,
         an_open_device_alone_cannot_lock_the_owner_out,
         what_one_device_writes_reaches_the_other,
         devices_that_come_and_go_end_in_the_same_state,
@@ -310,11 +311,7 @@ fn identity(account: Account, device: u64, master: Master) -> Identity {
 }
 
 fn create(identity: &Identity, recovery: &Recovery) -> ToServer {
-    ToServer::Create {
-        device: new_device(identity.device, &identity.signer, "Chrome\n".into()),
-        recovery: recovery.signer().public(),
-        wrapped: recovery.wrap(&identity.account, &identity.master),
-    }
+    identity.create("Chrome\n".into(), recovery)
 }
 
 struct Wire(
@@ -465,10 +462,11 @@ async fn second(world: &World, first: &Identity, recovery: &Recovery, device: u6
     let new = new_device(device, &signer, "iPhone".into());
     let message = recover(recovery, &nonce, &first.account, new);
     wire.send(&message).await;
-    let Some(ToClient::Joined { wrapped }) = wire.next().await else {
+    let Some(ToClient::Joined { wrapped, given }) = wire.next().await else {
         panic!("復元コードで入れない");
     };
-    let master = recovery.unwrap(&first.account, &wrapped).unwrap();
+    let master = recovery.unwrap(&first.account, &wrapped, given.as_deref());
+    let master = master.unwrap();
     Identity {
         account: first.account,
         device,
@@ -591,6 +589,7 @@ async fn a_new_device_is_approved_by_number(world: World) {
         id,
         claim: claim.clone(),
         wrapped,
+        generation: 0,
     };
     let ended = |approved| Some(ToClient::AskEnded { id, approved });
     old.send(&approve(vec![])).await;
@@ -657,7 +656,14 @@ async fn a_new_device_is_approved_by_scanning_or_denied(world: World) {
     assert!(approver.scanned(&scanned));
     let wrapped = approver.wrap(&mine.master, None).unwrap();
     let (id, claim) = (scanned.id, approver.claim().clone());
-    old.send(&ToServer::Approve { id, claim, wrapped }).await;
+    let generation = 0;
+    let approve = ToServer::Approve {
+        id,
+        claim,
+        wrapped,
+        generation,
+    };
+    old.send(&approve).await;
     let Some(ToClient::Approved { claim, wrapped }) = new.next().await else {
         panic!("承認が届かない");
     };
@@ -711,13 +717,41 @@ async fn a_new_device_is_approved_by_scanning_or_denied(world: World) {
     assert_eq!(again.next().await, refused);
 }
 
+/// 新しい主鍵を渡す相手を尋ね、`device` を外す頼みを作る。
+async fn rotation(wire: &mut Wire, mine: &Identity, device: u64) -> ToServer {
+    wire.send(&ToServer::RemoveDevice(device)).await;
+    loop {
+        if let Some(ToClient::Holders {
+            generation,
+            devices,
+            recovery,
+        }) = wire.next().await
+        {
+            let rotate = mine.rotate(device, generation, devices, &recovery.unwrap());
+            return rotate.unwrap();
+        }
+    }
+}
+
+/// `device` を外し、新しい主鍵を受け取る。
+async fn remove(wire: &mut Wire, mine: &mut Identity, device: u64) {
+    wire.send(&mine.register()).await;
+    let rotate = rotation(wire, mine, device).await;
+    wire.send(&rotate).await;
+    loop {
+        if let Some(ToClient::Rekeyed { wrapped }) = wire.next().await {
+            return assert!(mine.rekey(&wrapped));
+        }
+    }
+}
+
 async fn a_removed_device_is_cut_at_once(world: World) {
-    let (mine, recovery) = world.found().await;
+    let (mut mine, recovery) = world.found().await;
     let lost = second(&world, &mine, &recovery, 2).await;
     let (mut wire, _) = world.known(&mine).await;
     let (mut gone, _) = world.known(&lost).await;
     wire.send(&world.proof(&mine.account, "otp", 0)).await;
-    wire.send(&ToServer::RemoveDevice(2)).await;
+    remove(&mut wire, &mut mine, 2).await;
     let removed = Some(ToClient::Refused(Refusal::Removed));
     assert_eq!(gone.next().await, removed);
     assert_eq!(gone.next().await, None);
@@ -731,18 +765,99 @@ async fn a_removed_device_is_cut_at_once(world: World) {
     assert_eq!(first, ToClient::Refused(Refusal::Unknown));
 }
 
+/// 端末を外すと、残りの端末と復元コードだけが、そのあとに書いたものを読める。
+async fn a_removed_device_cannot_read_what_comes_after(world: World) {
+    let (mine, recovery) = world.found().await;
+    let lost = second(&world, &mine, &recovery, 2).await;
+    let away = second(&world, &mine, &recovery, 3).await;
+    let before = away.master.generation();
+    let mut a = Writer::open(&world, mine).await;
+    a.replica.add(EPISODE, Parent::Root);
+    a.write("海");
+    a.settle().await;
+    let (mut wire, _) = world.known(&away).await;
+    wire.send(&away.register()).await;
+    let mut away = Writer::open(&world, away).await;
+    away.settle().await;
+    drop((wire, away.wire.0.close(None).await));
+
+    let (mut wire, _) = world.known(&a.identity).await;
+    wire.send(&world.proof(&a.identity.account, "otp", 0)).await;
+    wire.send(&a.identity.register()).await;
+    // 尋ねてから加わった端末があれば、尋ね直す。
+    let late = rotation(&mut wire, &a.identity, 2).await;
+    second(&world, &a.identity, &recovery, 4).await;
+    wire.send(&late).await;
+    while !matches!(wire.next().await, Some(ToClient::Holders { .. })) {}
+    remove(&mut wire, &mut a.identity, 2).await;
+    // 開いている画面にも、そのあとの変更より先に届く。
+    loop {
+        if let Some(ToClient::Rekeyed { .. }) = a.wire.next().await {
+            break;
+        }
+    }
+    a.docs.rekey(&a.identity.master);
+    a.write("海\n空");
+    a.settle().await;
+
+    let sql = "select device, count, bytes from fuminel.batches where doc = $1 order by seq desc";
+    let last = sqlx::query_as(sql).bind(WORK as i64);
+    let (device, count, bytes): (i64, i64, Vec<u8>) =
+        last.fetch_one(&world.pool().await).await.unwrap();
+    let reads = |master: &Master| {
+        let key = master.doc(WORK);
+        key.open_batch(device as u64, count as u64, &bytes)
+            .is_some()
+    };
+    assert!(reads(&a.identity.master) && !reads(&lost.master));
+
+    // 離れていた端末は、つないだときに受け取る。
+    let (_, first) = world.known(&away.identity).await;
+    let ToClient::Welcome { keys, .. } = first else {
+        panic!("つながらない");
+    };
+    assert_eq!(keys.generation, before + 1);
+    assert!(keys.recoverable && away.identity.rekey(&keys.wrapped.unwrap()));
+    away.reconnect(&world).await;
+    away.settle().await;
+    assert_eq!(away.text(), "海\n空");
+    // 復元コードは、24語のまま使える。
+    let back = second(&world, &a.identity, &recovery, 5).await;
+    assert!(reads(&back.master));
+    let mut back = Writer::open(&world, back).await;
+    back.settle().await;
+    assert_eq!(back.text(), "海\n空");
+    // 受け取る鍵の無かった端末は、一緒に外れている。
+    let sql = "select count(*) from fuminel.removed where id in (2, 4)";
+    let gone: i64 = sqlx::query_scalar(sql)
+        .fetch_one(&world.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(gone, 2);
+
+    // 行き違いに届いた、前の主鍵を包んだものは預からない。
+    let new = Recovery::new();
+    wire.send(&lost.set_recovery(&new)).await;
+    let words = second(&world, &a.identity, &recovery, 6).await;
+    assert!(reads(&words.master));
+    wire.send(&a.identity.set_recovery(&new)).await;
+    while !matches!(wire.next().await, Some(ToClient::Recovery(_))) {}
+    assert!(reads(&second(&world, &a.identity, &new, 7).await.master));
+}
+
 /// 開いたままの端末を触られても、メールの番号が無ければ、ほかの端末を外すことも、復元コードを替えることも、
 /// アカウントを消すこともできない。
 async fn an_open_device_alone_cannot_lock_the_owner_out(world: World) {
-    let (mine, recovery) = world.found().await;
+    let (mut mine, recovery) = world.found().await;
     second(&world, &mine, &recovery, 2).await;
     let new = Recovery::new();
+    let (mut wire, _) = world.known(&mine).await;
+    wire.send(&world.proof(&mine.account, "otp", 0)).await;
+    wire.send(&mine.register()).await;
     let grave = [
         ToServer::RemoveDevice(2),
-        ToServer::SetRecovery {
-            public: new.signer().public(),
-            wrapped: new.wrap(&mine.account, &mine.master),
-        },
+        rotation(&mut wire, &mine, 2).await,
+        mine.set_recovery(&new),
         ToServer::DeleteAccount,
     ];
     let bad = [
@@ -765,9 +880,9 @@ async fn an_open_device_alone_cannot_lock_the_owner_out(world: World) {
     }
     let (mut wire, _) = world.known(&mine).await;
     wire.send(&world.proof(&mine.account, "otp", 0)).await;
-    wire.send(&grave[0]).await;
+    remove(&mut wire, &mut mine, 2).await;
     assert!(matches!(wire.next().await, Some(ToClient::Devices(devices)) if devices.len() == 1));
-    wire.send(&grave[1]).await;
+    wire.send(&mine.set_recovery(&new)).await;
     let replaced = ToClient::Recovery(sha256(&new.signer().public()));
     assert_eq!(wire.next().await, Some(replaced));
     // ログアウトは、確かめ直さなくてもできる。
@@ -1129,7 +1244,7 @@ async fn what_is_kept_is_told_with_its_mark_and_the_space_used(world: World) {
 
 /// 登録できる端末と、外した記録の数には、上限がある。もう登録のある端末は、入り直せる。
 async fn an_account_has_a_limited_number_of_devices(world: World) {
-    let (mine, recovery) = world.found().await;
+    let (mine, words) = world.found().await;
     let pool = world.pool().await;
     let account = uuid::Uuid::from_bytes(mine.account);
     for sql in [
@@ -1140,11 +1255,11 @@ async fn an_account_has_a_limited_number_of_devices(world: World) {
         let fill = sqlx::query(sql).bind(account);
         fill.execute(&pool).await.unwrap();
     }
-    second(&world, &mine, &recovery, 2).await;
+    second(&world, &mine, &words, 2).await;
     let (mut wire, nonce, _) = world.stranger(&mine.account).await;
     for (device, signer) in [(3, &Signer::new()), (mine.device, &mine.signer)] {
         let new = new_device(device, signer, "x".into());
-        wire.send(&recover(&recovery, &nonce, &mine.account, new))
+        wire.send(&recover(&words, &nonce, &mine.account, new))
             .await;
         let answer = wire.next().await;
         match device {
@@ -1154,7 +1269,18 @@ async fn an_account_has_a_limited_number_of_devices(world: World) {
     }
     let (mut wire, _) = world.known(&mine).await;
     wire.send(&world.proof(&mine.account, "otp", 0)).await;
-    wire.send(&ToServer::RemoveDevice(2)).await;
+    let mut rotate = rotation(&mut wire, &mine, 2).await;
+    let ToServer::Rotate {
+        devices, recovery, ..
+    } = &mut rotate
+    else {
+        unreachable!()
+    };
+    // 足しただけの端末も、残す。
+    for (_, given) in devices {
+        *given = Some(recovery.clone());
+    }
+    wire.send(&rotate).await;
     while !matches!(wire.next().await, Some(ToClient::Devices(_))) {}
     let (count, last): (i64, bool) =
         sqlx::query_as("select count(*), bool_or(id = 2) from fuminel.removed")
@@ -1162,7 +1288,7 @@ async fn an_account_has_a_limited_number_of_devices(world: World) {
             .await
             .unwrap();
     assert_eq!((count, last), (1000, true));
-    second(&world, &mine, &recovery, 3).await;
+    second(&world, &mine, &words, 3).await;
 }
 
 /// まだ承認されていない端末も、ログインの期限で切る。
@@ -1197,7 +1323,14 @@ async fn a_device_with_a_taken_number_is_not_added(world: World) {
     assert!(approver.scanned(&newcomer.scan().unwrap()));
     let wrapped = approver.wrap(&mine.master, None).unwrap();
     let claim = approver.claim().clone();
-    old.send(&ToServer::Approve { id, claim, wrapped }).await;
+    let generation = 0;
+    let approve = ToServer::Approve {
+        id,
+        claim,
+        wrapped,
+        generation,
+    };
+    old.send(&approve).await;
     let taken = Some(ToClient::Refused(Refusal::Taken));
     assert_eq!(new.next().await, taken);
     let approved = false;
@@ -1404,5 +1537,5 @@ async fn devices_that_do_not_read_share_what_is_sent(world: World) {
     wire.send(&ToServer::Close { doc: WORK }).await;
     wire.send(&world.proof(&mine.account, "otp", 0)).await;
     wire.send(&ToServer::RemoveDevice(99)).await;
-    while !matches!(wire.next().await, Some(ToClient::Devices(_))) {}
+    while !matches!(wire.next().await, Some(ToClient::Holders { .. })) {}
 }

@@ -10,7 +10,7 @@
 //! 中身の封は `fuminel-crypto` がする。サーバーに見えるのは、番号と大きさだけ。
 
 use fuminel_crypto::{
-    Account,
+    Account, Given, Holder,
     pairing::{Claim, Request},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -99,16 +99,31 @@ pub enum ToServer {
     Erase {
         doc: Doc,
     },
-    /// メールの番号でログインし直した印（JWT）。この接続で、下の3つをしてよいことを示す。
+    /// メールの番号でログインし直した印（JWT）。この接続で、下の操作をしてよいことを示す。
     Prove {
         token: String,
     },
-    /// 端末を外す。自分を外すときだけは、[`ToServer::Prove`] が要らない。
+    /// 端末を外す。自分なら、すぐに外れる。ほかの端末なら、新しい主鍵を渡す相手（[`ToClient::Holders`]）が
+    /// 返るので、[`ToServer::Rotate`] で外す。
     RemoveDevice(u64),
+    /// 端末 `remove` を外し、残りに新しい主鍵を渡す。
+    Rotate {
+        remove: u64,
+        /// いまの主鍵の世代。ほかの端末が先に新しくしていたら断られる。
+        generation: u64,
+        /// 残りのすべての端末。渡せなかった端末は `None` で、一緒に外れる。
+        devices: Vec<(u64, Option<Given>)>,
+        recovery: Given,
+    },
+    /// この端末が、新しい主鍵を受け取る鍵。
+    Register(Holder),
     /// 復元コードを作り直した。
     SetRecovery {
         public: Vec<u8>,
         wrapped: Vec<u8>,
+        holder: Holder,
+        /// 包んだ主鍵の世代。
+        generation: u64,
     },
     /// アカウントとクラウドの中身を、すべて消す。
     DeleteAccount,
@@ -122,6 +137,8 @@ pub enum ToServer {
         id: u64,
         claim: Claim,
         wrapped: Vec<u8>,
+        /// 包んだ主鍵の世代。
+        generation: u64,
     },
     Deny {
         id: u64,
@@ -133,6 +150,7 @@ pub enum ToServer {
         device: NewDevice,
         recovery: Vec<u8>,
         wrapped: Vec<u8>,
+        holder: Holder,
     },
     /// 復元コードで入る。署名は、復元コードから作った鍵でする。
     Recover {
@@ -156,6 +174,17 @@ pub struct NewDevice {
     pub id: u64,
     pub public: Vec<u8>,
     pub label: String,
+}
+
+/// 主鍵の、いまの様子。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Keys {
+    pub generation: u64,
+    /// この端末に宛てて包まれた、いまの主鍵。加わってから新しくされていなければ `None`。
+    pub wrapped: Option<Vec<u8>>,
+    /// この端末と復元コードの、受け取る鍵があるか。
+    pub registered: bool,
+    pub recoverable: bool,
 }
 
 /// 番号の付いた、変更のまとまり。
@@ -220,6 +249,7 @@ pub enum ToClient {
         asks: Vec<(Request, String)>,
         /// 復元コードの公開の鍵の照合値。控えが正しいかを、端末の中で確かめられる。
         recovery: [u8; 32],
+        keys: Keys,
     },
     /// この端末はまだ承認されていない。
     New {
@@ -273,6 +303,16 @@ pub enum ToClient {
     Devices(Vec<Device>),
     /// 復元コードが替わった。
     Recovery([u8; 32]),
+    /// 端末を外すときに、新しい主鍵を渡す相手。
+    Holders {
+        generation: u64,
+        devices: Vec<(u64, Option<Holder>)>,
+        recovery: Option<Holder>,
+    },
+    /// 端末が外れ、主鍵が新しくなった。この端末に宛てて包まれている。このあとに届くものは、新しい主鍵で読む。
+    Rekeyed {
+        wrapped: Vec<u8>,
+    },
     /// 本人と確かめていないので、頼まれたことをしなかった。
     Unproven,
 
@@ -299,6 +339,8 @@ pub enum ToClient {
     /// アカウントができたか、復元コードが合った。包んだ主鍵が入っている。つなぎ直すと使える。
     Joined {
         wrapped: Vec<u8>,
+        /// 復元コードを作ったあとで新しくされた主鍵。
+        given: Option<Vec<u8>>,
     },
     Claimed(Claim),
     /// 承認された。つなぎ直すと使える。

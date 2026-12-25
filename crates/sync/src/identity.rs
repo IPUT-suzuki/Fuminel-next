@@ -1,6 +1,6 @@
 //! この端末の鍵。
 
-use fuminel_crypto::{Account, Master, Signer};
+use fuminel_crypto::{Account, Holder, Master, Receiver, Recovery, Signer};
 use fuminel_protocol::{Doc, NewDevice, SIGN_HELLO, SIGN_RECOVER, ToServer, VERSION, signed};
 use serde::{Deserialize, Serialize};
 
@@ -61,6 +61,71 @@ impl Identity {
             device: Some((self.device, self.signer.sign(SIGN_HELLO, &message))),
         }
     }
+
+    fn receiver(&self) -> Receiver {
+        Receiver::device(self.device, &self.signer)
+    }
+
+    /// この端末が、新しい主鍵を受け取る鍵を届ける。
+    pub fn register(&self) -> ToServer {
+        ToServer::Register(self.receiver().holder(&self.account, &self.master))
+    }
+
+    /// この端末に渡された、新しい主鍵に替える。いまの主鍵の続きでなければ `false`。
+    pub fn rekey(&mut self, wrapped: &[u8]) -> bool {
+        let master = self.receiver().open(&self.account, wrapped);
+        let master = master.filter(|master| master.follows(&self.master));
+        master.map(|master| self.master = master).is_some()
+    }
+
+    /// 主鍵を新しくして残りに渡し、端末 `remove` を外す。復元コードに渡せなければ、24語で戻せなくなるので `None`。
+    pub fn rotate(
+        &self,
+        remove: u64,
+        generation: u64,
+        devices: Vec<(u64, Option<Holder>)>,
+        recovery: &Holder,
+    ) -> Option<ToServer> {
+        if generation != self.master.generation() {
+            return None;
+        }
+        let next = self.master.next();
+        let give = |who, holder: &Holder| self.master.give(&next, &self.account, who, holder);
+        let recovery = give(None, recovery)?;
+        let left = devices.into_iter().filter(|(device, _)| *device != remove);
+        let give = |(device, holder): (u64, Option<Holder>)| {
+            (
+                device,
+                holder.and_then(|holder| give(Some(device), &holder)),
+            )
+        };
+        Some(ToServer::Rotate {
+            remove,
+            generation,
+            devices: left.map(give).collect(),
+            recovery,
+        })
+    }
+
+    /// 復元コードを替える。
+    pub fn set_recovery(&self, recovery: &Recovery) -> ToServer {
+        ToServer::SetRecovery {
+            public: recovery.signer().public(),
+            wrapped: recovery.wrap(&self.account, &self.master),
+            holder: recovery.receiver().holder(&self.account, &self.master),
+            generation: self.master.generation(),
+        }
+    }
+
+    /// この端末を初めての端末として、アカウントを作る。
+    pub fn create(&self, label: String, recovery: &Recovery) -> ToServer {
+        ToServer::Create {
+            device: new_device(self.device, &self.signer, label),
+            recovery: recovery.signer().public(),
+            wrapped: recovery.wrap(&self.account, &self.master),
+            holder: recovery.receiver().holder(&self.account, &self.master),
+        }
+    }
 }
 
 /// 加わる端末として送るもの。
@@ -74,7 +139,7 @@ pub fn new_device(device: u64, signer: &Signer, label: String) -> NewDevice {
 
 /// 復元コードで入る。
 pub fn recover(
-    recovery: &fuminel_crypto::Recovery,
+    recovery: &Recovery,
     nonce: &[u8; 32],
     account: &Account,
     device: NewDevice,

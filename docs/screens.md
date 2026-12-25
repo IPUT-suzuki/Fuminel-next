@@ -236,7 +236,7 @@ flowchart LR
 
 | 写真 | 画面と、そこからの行き先 |
 |---|---|
-| <img src="screens/account-remove.png" width="420" alt="端末を外しますか"> | **端末を外しますか**（`account-remove`）<br>コード：`Ask::RemoveDevice`<br><br>「外す」で `account-prove` へ。外された端末は `login-removed` になる。 |
+| <img src="screens/account-remove.png" width="420" alt="端末を外しますか"> | **端末を外しますか**（`account-remove`）<br>コード：`Ask::RemoveDevice`<br><br>「外す」で `account-prove` へ。外された端末は `login-removed` になる。前の Fuminel で作った復元コードのままなら、「外す」の代わりに、先に作り直すように伝える。 |
 | <img src="screens/account-prove.png" width="420" alt="メールの番号で確かめます"> | **メールの番号で確かめます**（`account-prove`）<br>コード：`settings/prove.rs`<br><br>ほかの端末を外す、復元コードを作り直す、アカウントを削除する前に出る。右のボタンの名前は、確かめたあとにすること。番号が違えば、同じ窓でわけを出す。 |
 | <img src="screens/account-check.png" width="420" alt="控えを確かめる"> | **控えを確かめる**（`account-check`）<br>コード：`Ask::CheckWords`<br><br>正しければ `account-checked` へ。違えば同じ窓でわけを出す。 |
 | <img src="screens/account-checked.png" width="420" alt="控えは正しいです"> | **控えは正しいです**（`account-checked`）<br>コード：`settings/account.rs`<br><br>「閉じる」で設定へ。 |

@@ -14,7 +14,7 @@ use std::{
 
 use axum::body::Bytes;
 use fuminel_crypto::{
-    Account, PUBLIC_SIZE,
+    Account, Given, Holder, PUBLIC_SIZE,
     pairing::{Request, Route},
     sha256, verify,
 };
@@ -26,7 +26,7 @@ use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::{
     login::{Login, Session, is_proven},
-    store::{Added, Kept, Store},
+    store::{Added, Kept, Store, Words},
 };
 
 /// 1つのアカウントで、同時につなげる数。
@@ -52,8 +52,10 @@ const WHOLE_ASKS: usize = 50;
 const ASKS_IN: Duration = Duration::from_secs(600);
 /// 封をしたまとまりは、これより小さくならない。
 const SMALLEST: usize = 512;
-/// 包んだ主鍵の大きさの上限。
-const WRAPPED: usize = 1024;
+/// 包んだ主鍵の大きさの上限。前の鍵も入るので、端末を外すたびに32バイト増える。約470回は外せる。
+const WRAPPED: usize = 16 << 10;
+/// 主鍵を受け取る公開の鍵の大きさの上限。
+const HOLDER: usize = 2048;
 /// 承認する端末の返事の大きさの上限。
 const CLAIM: usize = 2048;
 /// 部分の目録の大きさの上限。
@@ -426,7 +428,7 @@ impl Hub {
                     link.send(&ToClient::New { exists });
                 }
                 Some(device) => {
-                    let overview = self.store.overview(&account).await?;
+                    let overview = self.store.overview(&account, device).await?;
                     // 証明を確かめたあと、ここに来るまでに外されたかもしれない。
                     if overview.devices.iter().all(|each| each.id != device) {
                         return Err(Leave::Refused(Refusal::Removed));
@@ -442,6 +444,7 @@ impl Hub {
                             .map(|ask| (ask.request.clone(), ask.label.clone()))
                             .collect(),
                         recovery: sha256(&overview.recovery),
+                        keys: overview.keys,
                     };
                     inside.tell([&link].into_iter(), &welcome);
                 }
@@ -501,7 +504,9 @@ impl Hub {
         // 開いたままの端末を触られただけで、作品を消されたり、持ち主が締め出されたりしないようにする。
         let grave = match &message {
             ToServer::RemoveDevice(device) => *device != me,
-            ToServer::SetRecovery { .. } | ToServer::DeleteAccount => true,
+            ToServer::Rotate { .. } | ToServer::SetRecovery { .. } | ToServer::DeleteAccount => {
+                true
+            }
             _ => false,
         };
         if grave
@@ -645,15 +650,70 @@ impl Hub {
                     room.tell_known(&ToClient::Usage(usage));
                 }
             }
-            ToServer::RemoveDevice(device) => {
-                self.store.remove_device(account, device).await?;
-                room.remove(Some(device), Refusal::Removed);
+            ToServer::RemoveDevice(device) if device == me => {
+                self.store.remove_device(account, me).await?;
+                room.remove(Some(me), Refusal::Removed);
                 let devices = self.store.devices(account).await?;
                 room.tell_known(&ToClient::Devices(devices));
             }
-            ToServer::SetRecovery { public, wrapped } => {
+            ToServer::RemoveDevice(_) => self.tell_holders(&room, seat).await?,
+            ToServer::Rotate {
+                remove,
+                generation,
+                devices,
+                recovery,
+            } => {
+                let given = devices.iter().filter_map(|(_, given)| given.as_ref());
+                if given
+                    .chain([&recovery])
+                    .any(|given| given.wrapped.len() > WRAPPED)
+                {
+                    return Err(Leave::Refused(Refusal::Broken));
+                }
+                let holders = self.store.holders(account).await?;
+                let left = holders.devices.iter().map(|(id, _)| *id);
+                let left: HashSet<_> = left.filter(|id| *id != remove).collect();
+                let given: HashSet<_> = devices.iter().map(|(id, _)| *id).collect();
+                // 相手を尋ねてから、端末が加わるか外れるかした。ここで進めると、加わった端末が開けなくなる。
+                if remove == me
+                    || generation != holders.generation
+                    || given != left
+                    || holders.recovery.is_none()
+                {
+                    return self.tell_holders(&room, seat).await;
+                }
+                let rotating = self.store.rotate(account, remove, &devices, &recovery);
+                rotating.await?;
+                room.remove(Some(remove), Refusal::Removed);
+                for (device, given) in devices {
+                    let Some(Given { wrapped, .. }) = given else {
+                        room.remove(Some(device), Refusal::Removed);
+                        continue;
+                    };
+                    let links = room.links.iter().filter(|link| link.device == Some(device));
+                    room.tell(links, &ToClient::Rekeyed { wrapped });
+                }
+                let devices = self.store.devices(account).await?;
+                room.tell_known(&ToClient::Devices(devices));
+            }
+            ToServer::Register(holder) => {
+                check_holder(&holder)?;
+                self.store.register(account, me, &holder).await?;
+            }
+            ToServer::SetRecovery {
+                public,
+                wrapped,
+                holder,
+                generation,
+            } => {
                 check_sizes(&public, &wrapped)?;
-                self.store.set_recovery(account, &public, &wrapped).await?;
+                check_holder(&holder)?;
+                // 行き違いに主鍵が新しくなった。前の主鍵を預かると、24語で新しいものを読めなくなる。
+                if generation != self.store.generation(account).await? {
+                    return Ok(());
+                }
+                let setting = self.store.set_recovery(account, &public, &wrapped, &holder);
+                setting.await?;
                 room.tell_known(&ToClient::Recovery(sha256(&public)));
             }
             ToServer::DeleteAccount => {
@@ -688,7 +748,12 @@ impl Hub {
                 let others = room.known().filter(|link| link.id != seat.id);
                 others.for_each(|link| link.send(&ended));
             }
-            ToServer::Approve { id, claim, wrapped } => {
+            ToServer::Approve {
+                id,
+                claim,
+                wrapped,
+                generation,
+            } => {
                 if encode(&claim).len() > CLAIM || wrapped.len() > WRAPPED {
                     return Err(Leave::Refused(Refusal::Broken));
                 }
@@ -705,6 +770,14 @@ impl Hub {
                     reply(&room, &ToClient::AskEnded { id, approved });
                     return Ok(());
                 };
+                // 行き違いに主鍵が新しくなった。前の主鍵では、もう何も読めない。
+                if generation != self.store.generation(account).await? {
+                    if let Some(link) = room.link(ask.from) {
+                        link.send(&ToClient::Denied);
+                    }
+                    room.end_ask(&ask, false);
+                    return Ok(());
+                }
                 let added = self.add(account, &ask).await?;
                 if let Some(refusal) = why(&added) {
                     if let Some(link) = room.link(ask.from) {
@@ -739,6 +812,18 @@ impl Hub {
         Ok(())
     }
 
+    /// 新しい主鍵を渡す相手を、頼んだ端末に伝える。
+    async fn tell_holders(&self, room: &Room, seat: &Seat) -> Result<(), Leave> {
+        let holders = self.store.holders(&seat.account).await?;
+        let message = ToClient::Holders {
+            generation: holders.generation,
+            devices: holders.devices,
+            recovery: holders.recovery,
+        };
+        room.tell(room.link(seat.id).into_iter(), &message);
+        Ok(())
+    }
+
     async fn add(&self, account: &Account, ask: &Ask) -> Result<Added, Leave> {
         let device = NewDevice {
             id: ask.request.device,
@@ -760,12 +845,19 @@ impl Hub {
                 device,
                 recovery,
                 wrapped,
+                holder,
             } => {
                 let device = check_device(device)?;
                 check_sizes(&recovery, &wrapped)?;
-                let made = self.store.create(account, &device, &recovery, &wrapped);
+                check_holder(&holder)?;
+                let made = self
+                    .store
+                    .create(account, &device, &recovery, &wrapped, &holder);
                 match made.await {
-                    Ok(true) => ToClient::Joined { wrapped },
+                    Ok(true) => ToClient::Joined {
+                        wrapped,
+                        given: None,
+                    },
                     Ok(false) => ToClient::Refused(Refusal::Exists),
                     // ログインの利用者が、もう消えている。
                     Err(sqlx::Error::Database(error)) if error.is_foreign_key_violation() => {
@@ -779,16 +871,18 @@ impl Hub {
                 let message = signed(&seat.nonce, account, device.id, &device.public);
                 let kept = self.store.recovery(account).await?;
                 match kept {
-                    Some((public, wrapped))
-                        if verify(&public, SIGN_RECOVER, &message, &signature) =>
-                    {
+                    Some(Words {
+                        public,
+                        wrapped,
+                        given,
+                    }) if verify(&public, SIGN_RECOVER, &message, &signature) => {
                         let added = self.store.add_device(account, &device).await?;
                         if let Some(refusal) = why(&added) {
                             ToClient::Refused(refusal)
                         } else {
                             let devices = self.store.devices(account).await?;
                             room.tell_known(&ToClient::Devices(devices));
-                            ToClient::Joined { wrapped }
+                            ToClient::Joined { wrapped, given }
                         }
                     }
                     _ => ToClient::Refused(Refusal::Recovery),
@@ -882,6 +976,13 @@ fn check_parts(parts: &[(Tag, Option<Vec<u8>>)], manifest: &[u8]) -> Result<(), 
 fn check_sizes(public: &[u8], wrapped: &[u8]) -> Result<(), Leave> {
     check_public(public)?;
     match wrapped.len() <= WRAPPED {
+        true => Ok(()),
+        false => Err(Leave::Refused(Refusal::Broken)),
+    }
+}
+
+fn check_holder(holder: &Holder) -> Result<(), Leave> {
+    match holder.public.len() <= HOLDER {
         true => Ok(()),
         false => Err(Leave::Refused(Refusal::Broken)),
     }

@@ -538,16 +538,17 @@ impl Gate {
         let work = async move |gate: WeakEntity<Self>, cx: &mut AsyncApp| {
             let (session, wire, ..) = Self::dial(&gate, cx).await?;
             let (device, signer) = login::newcomer(cx).await?;
-            let master = Master::new();
+            let identity = Identity {
+                account: session.account,
+                device,
+                signer,
+                master: Master::new(),
+            };
             let label = cx.update(|cx| host::get(cx).label());
-            let create = made.read_with(cx, |words, _| ToServer::Create {
-                device: new_device(device, &signer, label),
-                recovery: words.recovery().signer().public(),
-                wrapped: words.recovery().wrap(&session.account, &master),
-            });
+            let create = made.read_with(cx, |words, _| identity.create(label, words.recovery()));
             wire.sender.send(&create);
             Self::joined(&wire, cx).await?;
-            Self::finish(&gate, session, (device, signer), master, cx).await
+            Self::finish(&gate, session, identity, cx).await
         };
         let back = |gate: &mut Self, cx: &mut Context<Self>| {
             let written = cx.subscribe(&words, |gate, words, _: &Written, cx| {
@@ -559,9 +560,9 @@ impl Gate {
     }
 
     /// 加わったという返事を待ち、包まれた主鍵を受け取る。
-    async fn joined(wire: &Wire, cx: &AsyncApp) -> Result<Vec<u8>, Stuck> {
+    async fn joined(wire: &Wire, cx: &AsyncApp) -> Result<(Vec<u8>, Option<Vec<u8>>), Stuck> {
         match wire.next(PATIENCE, cx).await {
-            Some(ToClient::Joined { wrapped }) => Ok(wrapped),
+            Some(ToClient::Joined { wrapped, given }) => Ok((wrapped, given)),
             Some(ToClient::Refused(refusal)) => Err(refused(refusal)),
             _ => Err(Stuck::Login(LoginError::Other)),
         }
@@ -571,16 +572,9 @@ impl Gate {
     async fn finish(
         gate: &WeakEntity<Self>,
         session: Session,
-        (device, signer): (u64, Signer),
-        master: Master,
+        identity: Identity,
         cx: &mut AsyncApp,
     ) -> Result<(), Stuck> {
-        let identity = Identity {
-            account: session.account,
-            device,
-            signer,
-            master,
-        };
         login::keep_identity(&identity, cx).await?;
         Self::enter(gate, session, identity, cx).await;
         Ok(())
@@ -684,10 +678,15 @@ impl Gate {
                 let new = new_device(device, &signer, label);
                 wire.sender
                     .send(&recover(&recovery, &nonce, &session.account, new));
-                let wrapped = Self::joined(&wire, cx).await?;
-                let master = recovery.unwrap(&session.account, &wrapped);
-                let master = master.ok_or_else(|| refused(Refusal::Recovery))?;
-                Self::finish(&gate, session, (device, signer), master, cx).await
+                let (wrapped, given) = Self::joined(&wire, cx).await?;
+                let master = recovery.unwrap(&session.account, &wrapped, given.as_deref());
+                let identity = Identity {
+                    account: session.account,
+                    device,
+                    signer,
+                    master: master.ok_or_else(|| refused(Refusal::Recovery))?,
+                };
+                Self::finish(&gate, session, identity, cx).await
             };
             let error: SharedString = match work(cx).await {
                 Ok(()) => return,
@@ -752,8 +751,13 @@ impl Gate {
                             return Ok(());
                         }
                         let master = newcomer.open_scanned(&claim, &wrapped);
-                        let master = master.ok_or_else(broken)?;
-                        return Self::finish(&gate, session, (device, signer), master, cx).await;
+                        let identity = Identity {
+                            account: session.account,
+                            device,
+                            signer,
+                            master: master.ok_or_else(broken)?,
+                        };
+                        return Self::finish(&gate, session, identity, cx).await;
                     }
                     Some(ToClient::Denied) => {
                         // 断られたときは、ログインも取り消されている。次に使う前に確かめる。
@@ -796,10 +800,13 @@ impl Gate {
         // クラウドには、もう加わっている。ここでは通信をせず、鍵を残せなければ同じ画面でもう一度試せるようにする。
         let work = async move |gate: WeakEntity<Self>, cx: &mut AsyncApp| {
             let (newcomer, signer, wrapped) = &*approved;
-            let master = newcomer.open_confirmed(wrapped).ok_or_else(broken)?;
-            let device = newcomer.request().device;
-            let signer = Signer::from_seed(signer.seed());
-            Self::finish(&gate, session, (device, signer), master, cx).await
+            let identity = Identity {
+                account: session.account,
+                device: newcomer.request().device,
+                signer: Signer::from_seed(signer.seed()),
+                master: newcomer.open_confirmed(wrapped).ok_or_else(broken)?,
+            };
+            Self::finish(&gate, session, identity, cx).await
         };
         let back = |gate: &mut Self, _: &mut Context<Self>| gate.step = Step::Number(code, true);
         self.run("鍵を受け取っています", back, work, cx);

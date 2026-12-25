@@ -12,13 +12,17 @@
 //! - 復元コード（[`Recovery`]）：24語。主鍵を包み、クラウドに預ける
 //! - 端末の鍵（[`Signer`]）：端末ごとに1つ。サーバーにつなぐときの証明に使う
 //! - 新しい端末には、承認する端末が主鍵を包んで渡す（[`pairing`]）
+//! - 端末を外すと、主鍵を新しくし、残りの端末と復元コードだけに渡す（[`Receiver`]）。外した端末の鍵では、
+//!   そのあとに書いたものを読めない
 
+mod holder;
 mod master;
 pub mod pairing;
 mod recovery;
 mod seal;
 mod sign;
 
+pub use holder::{Given, Holder, Receiver};
 pub use master::{DocKey, Master};
 pub use recovery::{BadWords, Recovery};
 pub use sign::{PUBLIC_SIZE, SIGNATURE_SIZE, Signer, verify};

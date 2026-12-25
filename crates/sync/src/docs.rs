@@ -148,6 +148,13 @@ impl Docs {
         self.0.clear();
     }
 
+    /// 主鍵が新しくなった。前の鍵で封をしたものも、そのまま読める。
+    pub fn rekey(&mut self, master: &Master) {
+        for (doc, link) in &mut self.0 {
+            link.key = master.doc(*doc);
+        }
+    }
+
     /// 続きを受け取り終えて、送るものも残っていない。
     pub fn is_settled(&self, doc: Doc, replica: &Replica) -> bool {
         let link = self.0.get(&doc);

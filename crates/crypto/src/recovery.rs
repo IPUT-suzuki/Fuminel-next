@@ -7,7 +7,7 @@ use std::fmt;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::{Account, Master, Secret, Signer, derive, random, seal};
+use crate::{Account, Master, Receiver, Secret, Signer, derive, random, seal};
 
 /// 復元コードの単語の数。
 const COUNT: usize = 24;
@@ -97,12 +97,30 @@ impl Recovery {
 
     /// クラウドに預けるために、主鍵を包む。
     pub fn wrap(&self, account: &Account, master: &Master) -> Vec<u8> {
-        seal::seal(&self.key(), &about(account), &*master.0, 1)
+        seal::seal(&self.key(), &about(account), &master.to_bytes(), 1)
     }
 
-    pub fn unwrap(&self, account: &Account, wrapped: &[u8]) -> Option<Master> {
+    /// 預けた主鍵を開ける。`given` は、そのあとで新しくされて [`Receiver`] に渡された主鍵。
+    ///
+    /// `given` はサーバーにも作れるので、預けた主鍵の続きでなければ `None`。
+    pub fn unwrap(
+        &self,
+        account: &Account,
+        wrapped: &[u8],
+        given: Option<&[u8]>,
+    ) -> Option<Master> {
         let bytes = Zeroizing::new(seal::open(&self.key(), &about(account), wrapped)?);
-        Master::from_bytes(&bytes)
+        let first = Master::from_bytes(&bytes)?;
+        let Some(given) = given else {
+            return Some(first);
+        };
+        let master = self.receiver().open(account, given)?;
+        master.follows(&first).then_some(master)
+    }
+
+    /// 端末を外したときに、新しい主鍵を受け取る鍵。
+    pub fn receiver(&self) -> Receiver {
+        Receiver::new(None, &*self.0)
     }
 
     /// 復元コードを知っていることを、サーバーに示す鍵。コードそのものは送らない。
@@ -172,9 +190,12 @@ mod tests {
         let (made, master, account) = (Recovery::new(), Master::new(), [1; 16]);
         let wrapped = made.wrap(&account, &master);
         let again = Recovery::parse(&made.words().join(" ")).unwrap();
-        assert_eq!(*again.unwrap(&account, &wrapped).unwrap().0, *master.0);
-        assert!(again.unwrap(&[2; 16], &wrapped).is_none());
-        assert!(Recovery::new().unwrap(&account, &wrapped).is_none());
+        assert_eq!(
+            *again.unwrap(&account, &wrapped, None).unwrap().now,
+            *master.now
+        );
+        assert!(again.unwrap(&[2; 16], &wrapped, None).is_none());
+        assert!(Recovery::new().unwrap(&account, &wrapped, None).is_none());
         assert_eq!(again.signer().public(), made.signer().public());
     }
 }

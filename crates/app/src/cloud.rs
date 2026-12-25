@@ -14,7 +14,7 @@ use fuminel_crypto::{
     pairing::{Answer, Approver, Request, Route, Scanned},
     sha256,
 };
-use fuminel_protocol::{Device, Doc, Mark, Refusal, ToClient, ToServer, Usage};
+use fuminel_protocol::{Device, Doc, Keys, Mark, Refusal, ToClient, ToServer, Usage};
 use fuminel_sync::{
     Docs, Identity, LIBRARY, Trouble, doc_of,
     login::{Config, LoginError, Session},
@@ -305,6 +305,10 @@ pub(crate) struct Cloud {
     replaced: bool,
     /// 本人と確かめたときの印と、その時刻。つなぎ直したときに、また送る。
     proof: Option<(String, u64)>,
+    /// 外すように頼んだ端末。新しい主鍵を渡す相手が届いたら、外す。
+    removing: Option<u64>,
+    /// 復元コードにも、新しい主鍵を渡せる。
+    recoverable: bool,
 }
 
 impl EventEmitter<CloudEvent> for Cloud {}
@@ -361,6 +365,8 @@ impl Cloud {
                     renewing: None,
                     replaced: false,
                     proof: None,
+                    removing: None,
+                    recoverable: false,
                 };
                 cloud.connect(cx);
                 cloud
@@ -494,6 +500,7 @@ impl Cloud {
         self.behind.clear();
         self.stuck.clear();
         self.sending.clear();
+        self.removing = None;
         for watched in self.watched.values_mut() {
             watched.push = None;
             watched.staging = false;
@@ -595,7 +602,14 @@ impl Cloud {
                     _ => halt(Halt::Login, cx),
                 };
             }
-            ToClient::Welcome { .. } => {}
+            ToClient::Welcome { ref keys, .. } => {
+                let followed = cloud.update(cx, |cloud, cx| cloud.follow(keys, cx));
+                match followed {
+                    Ok(true) => {}
+                    Ok(false) => return halt(Halt::Unknown, cx),
+                    Err(_) => return After::Stop,
+                }
+            }
             _ => return After::Retry,
         }
         let welcomed = cloud.update(cx, |cloud, cx| {
@@ -654,6 +668,7 @@ impl Cloud {
                 devices,
                 asks,
                 recovery,
+                keys,
             } => {
                 self.heads = docs
                     .into_iter()
@@ -664,10 +679,14 @@ impl Cloud {
                 self.asks = asks;
                 self.hear_recovery(recovery, cx);
                 self.send_proof();
+                self.recoverable = keys.recoverable;
+                if !keys.registered {
+                    self.send(&self.identity.register());
+                }
                 // 頼みが届く前に切れていた。
                 match self.leaving {
                     Some(Leaving::Deleted) => (self.leaving, self.undone) = (None, true),
-                    Some(_) => self.remove_device(self.identity.device),
+                    Some(_) => self.send(&ToServer::RemoveDevice(self.me())),
                     None => {}
                 }
                 let open: Vec<_> = self.watched.keys().copied().collect();
@@ -682,9 +701,32 @@ impl Cloud {
                 }
             }
             ToClient::Devices(devices) => self.hear_devices(devices, cx),
-            ToClient::Recovery(recovery) => self.hear_recovery(recovery, cx),
+            ToClient::Recovery(recovery) => {
+                self.recoverable = true;
+                self.hear_recovery(recovery, cx);
+            }
+            ToClient::Holders {
+                generation,
+                devices,
+                recovery,
+            } => {
+                let rotate = self.removing.zip(recovery).and_then(|(remove, recovery)| {
+                    self.identity.rotate(remove, generation, devices, &recovery)
+                });
+                if let Some(rotate) = rotate {
+                    self.send(&rotate);
+                }
+            }
+            ToClient::Rekeyed { wrapped } => {
+                self.removing = None;
+                if !self.rekey(&wrapped, cx) {
+                    // つなぎ直しても開けなければ、そこで止まる。
+                    self.connect(cx);
+                }
+            }
             ToClient::Unproven => {
                 self.proof = None;
+                self.removing = None;
                 if self.leaving == Some(Leaving::Deleted) {
                     (self.leaving, self.undone) = (None, true);
                 }
@@ -1145,8 +1187,37 @@ impl Cloud {
         }
     }
 
-    pub fn remove_device(&self, id: u64) {
+    /// ほかの端末を外す。残りの端末と復元コードに新しい主鍵を渡し、外した端末の鍵では、このあと書いたものを
+    /// 読めなくする。
+    pub fn remove_device(&mut self, id: u64) {
+        self.removing = Some(id);
         self.send(&ToServer::RemoveDevice(id));
+    }
+
+    /// 復元コードにも新しい主鍵を渡せる。前の Fuminel で作った復元コードには渡せない。
+    pub fn is_recoverable(&self) -> bool {
+        self.recoverable
+    }
+
+    /// つながったときに、離れている間に新しくなった主鍵を受け取る。いまの主鍵が分からなければ `false`。
+    fn follow(&mut self, keys: &Keys, cx: &mut Context<Self>) -> bool {
+        if keys.generation == self.identity.master.generation() {
+            return true;
+        }
+        let wrapped = keys.wrapped.as_ref();
+        wrapped.is_some_and(|wrapped| self.rekey(wrapped, cx))
+            && keys.generation == self.identity.master.generation()
+    }
+
+    /// 新しい主鍵に替えて、端末に残す。残せなくても、次につないだときにまた受け取れる。
+    fn rekey(&mut self, wrapped: &[u8], cx: &mut Context<Self>) -> bool {
+        if !self.identity.rekey(wrapped) {
+            return false;
+        }
+        self.docs.rekey(&self.identity.master);
+        let keeping = login::keep_master(&self.identity, cx);
+        cx.spawn(async move |_, _| keeping.await).detach();
+        true
     }
 
     fn known_devices(&self) -> String {
@@ -1199,13 +1270,8 @@ impl Cloud {
 
     /// 復元コードを替える。
     pub fn set_recovery(&mut self, recovery: &Recovery) {
-        let Identity {
-            account, master, ..
-        } = &self.identity;
-        let public = recovery.signer().public();
-        let wrapped = recovery.wrap(account, master);
-        self.renewing = Some(sha256(&public));
-        self.send(&ToServer::SetRecovery { public, wrapped });
+        self.renewing = Some(sha256(&recovery.signer().public()));
+        self.send(&self.identity.set_recovery(recovery));
     }
 
     /// クラウドにある復元コードの照合値が届いた。前に見たものと違えば、利用者に知らせる。
@@ -1259,7 +1325,9 @@ impl Cloud {
         let pushing = self.push_all(cx);
         cx.spawn(async move |cloud, cx| {
             pushing.await;
-            let _ = cloud.update(cx, |cloud, _| cloud.remove_device(cloud.identity.device));
+            let _ = cloud.update(cx, |cloud, _| {
+                cloud.send(&ToServer::RemoveDevice(cloud.me()));
+            });
         })
         .detach();
     }
@@ -1397,7 +1465,13 @@ impl Cloud {
             let claim = approving.approver.claim().clone();
             let device = approving.approver.request().device;
             self.know_device(device, cx);
-            self.send(&ToServer::Approve { id, claim, wrapped });
+            let generation = self.identity.master.generation();
+            self.send(&ToServer::Approve {
+                id,
+                claim,
+                wrapped,
+                generation,
+            });
         }
     }
 

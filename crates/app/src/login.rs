@@ -243,6 +243,12 @@ pub(crate) async fn keep_identity(identity: &Identity, cx: &AsyncApp) -> Result<
     keep(SIGNER, None, cx).await
 }
 
+/// 新しくなった主鍵を残す。
+pub(crate) fn keep_master(identity: &Identity, cx: &App) -> host::WriteRequest {
+    let name = identity_name(&identity.account);
+    host::get(cx).keep(&name, Some(identity.to_bytes()))
+}
+
 /// 端末から、鍵とログインの印を消す。
 pub(crate) fn forget(account: &Account, cx: &App) -> Vec<host::WriteRequest> {
     let host = host::get(cx);

@@ -300,7 +300,7 @@ impl Settings {
     fn finish(&mut self, grave: Grave, cloud: &Entity<Cloud>, cx: &mut Context<Self>) {
         self.ask = match grave {
             Grave::RemoveDevice(id) => {
-                cloud.read(cx).remove_device(id);
+                cloud.update(cx, |cloud, _| cloud.remove_device(id));
                 None
             }
             Grave::RenewWords => {
@@ -420,12 +420,18 @@ impl Settings {
             state.is_recovery(words.read(cx).recovery())
         };
         let body = self.ask.as_ref().map(|ask| match ask {
+            Ask::RemoveDevice(_, label) if !cloud.read(cx).is_recoverable() => content(
+                format!("「{label}」を外す前に"),
+                "先に、復元コードを作り直してください。前の Fuminel で作った復元コードのままだと、\
+                 端末を外したあとに書いたものを、復元コードで戻せなくなります。",
+            )
+            .child(actions().child(close("閉じる"))),
             Ask::RemoveDevice(id, label) => {
                 let id = *id;
                 content(
                     format!("「{label}」を外しますか"),
                     "その端末は、次につながったときに鍵が消え、作品を開けなくなります。もう一度使うには、ログインと承認が要ります。\
-                     作品の写しは、その端末の画面で消すまで残ります。\
+                     作品の写しは、その端末の画面で消すまで残ります。外したあとに書いたものは、その端末では読めません。\
                      なくした端末や盗まれた端末なら、外したあとで、復元コードも作り直してください。",
                 )
                 .child(actions().child(close("やめる")).child(grave(

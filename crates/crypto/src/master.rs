@@ -1,5 +1,7 @@
 //! 主鍵と、作品ごとの鍵。
 
+use zeroize::Zeroizing;
+
 use crate::{Secret, derive, random, seal};
 
 /// 変更のまとまりは、この長さの倍数にそろえる。
@@ -8,29 +10,84 @@ const BATCH_UNIT: usize = 512;
 const PART_UNIT: usize = 4096;
 
 /// 主鍵。これがあれば、そのアカウントの原稿をすべて読める。
-pub struct Master(pub(crate) Secret);
+///
+/// 端末を外すと新しくする。前の鍵で封をしたものも読めるように、前の鍵も一緒に持つ。
+pub struct Master {
+    pub(crate) now: Secret,
+    /// 前の鍵。古い順。
+    before: Vec<Secret>,
+}
 
 impl Master {
     pub fn new() -> Self {
-        Self(Secret::new(random()))
+        Self {
+            now: Secret::new(random()),
+            before: Vec::new(),
+        }
     }
 
-    /// この端末に残すための中身。必ず、端末の鍵の置き場で守る。
-    pub fn to_bytes(&self) -> Secret {
-        self.0.clone()
+    /// 新しくした主鍵。いまの鍵からは分からない。
+    pub fn next(&self) -> Self {
+        Self {
+            now: Secret::new(random()),
+            before: self.all().cloned().collect(),
+        }
+    }
+
+    /// 何回新しくしたか。
+    pub fn generation(&self) -> u64 {
+        self.before.len() as u64
+    }
+
+    /// `other` か、それを新しくしたものか。
+    ///
+    /// `other` の鍵をすべて知っていないと作れないので、サーバーの作った偽の主鍵は通らない。
+    pub fn follows(&self, other: &Self) -> bool {
+        self.generation() >= other.generation() && self.all().zip(other.all()).all(|(a, b)| a == b)
+    }
+
+    /// すべての鍵。古い順で、終わりがいまの鍵。
+    fn all(&self) -> impl Iterator<Item = &Secret> {
+        self.before.iter().chain([&self.now])
+    }
+
+    /// すべての鍵を並べたもの。端末に残すときは鍵の置き場で守り、渡すときは包む。
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        // 途中で広げると、前の場所に鍵が残る。
+        let mut bytes = Zeroizing::new(Vec::with_capacity((self.before.len() + 1) * 32));
+        self.all().for_each(|key| bytes.extend(**key));
+        bytes
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        Some(Self(Secret::new(bytes.try_into().ok()?)))
+        let (keys, []) = bytes.as_chunks::<32>() else {
+            return None;
+        };
+        let (now, before) = keys.split_last()?;
+        Some(Self {
+            now: Secret::new(*now),
+            before: before.iter().copied().map(Secret::new).collect(),
+        })
     }
 
     /// 文書 `doc` の鍵。ほかの文書の鍵からは分からない。
     pub fn doc(&self, doc: u64) -> DocKey {
-        let make = |use_for: &[u8]| derive(&*self.0, &[], &[use_for, &doc.to_be_bytes()]);
+        let make =
+            |key: &Secret, use_for: &[u8]| derive(&**key, &[], &[use_for, &doc.to_be_bytes()]);
         DocKey {
             doc,
-            seal: make(b"fuminel doc"),
-            name: make(b"fuminel part name"),
+            seal: make(&self.now, b"fuminel doc"),
+            before: self
+                .before
+                .iter()
+                .rev()
+                .map(|key| make(key, b"fuminel doc"))
+                .collect(),
+            // 印が替わると、同じ部分がクラウドに2つできるので、いちばん初めの鍵から作り続ける。
+            name: make(
+                self.before.first().unwrap_or(&self.now),
+                b"fuminel part name",
+            ),
         }
     }
 }
@@ -47,10 +104,17 @@ impl Default for Master {
 pub struct DocKey {
     doc: u64,
     seal: Secret,
+    /// 前の主鍵の封の鍵。新しい順。開けるのにだけ使う。
+    before: Vec<Secret>,
     name: Secret,
 }
 
 impl DocKey {
+    fn open(&self, about: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
+        let mut keys = [&self.seal].into_iter().chain(&self.before);
+        keys.find_map(|key| seal::open(key, about, sealed))
+    }
+
     /// 端末 `device` の `count` 番目の、変更のまとまりに封をする。`seen` は、その端末が最後に見た番号。
     pub fn seal_batch(&self, device: u64, count: u64, seen: u64, bytes: &[u8]) -> Vec<u8> {
         seal::seal(
@@ -68,7 +132,7 @@ impl DocKey {
         count: u64,
         sealed: &[u8],
     ) -> Option<(Option<u64>, Vec<u8>)> {
-        let open = |about: &[u8]| seal::open(&self.seal, &self.batch(about, device, count), sealed);
+        let open = |about: &[u8]| self.open(&self.batch(about, device, count), sealed);
         if let Some(opened) = open(b"batch after") {
             let (seen, bytes) = opened.split_first_chunk()?;
             return Some((Some(u64::from_be_bytes(*seen)), bytes.to_vec()));
@@ -88,7 +152,7 @@ impl DocKey {
 
     /// 名前と中身を返す。
     pub fn open_part(&self, tag: [u8; 16], seq: u64, sealed: &[u8]) -> Option<(String, Vec<u8>)> {
-        let opened = seal::open(&self.seal, &self.part(tag, seq), sealed)?;
+        let opened = self.open(&self.part(tag, seq), sealed)?;
         let (length, rest) = opened.split_first()?;
         let (name, bytes) = rest.split_at_checked(usize::from(*length))?;
         let name = String::from_utf8(name.to_vec()).ok()?;
@@ -101,7 +165,7 @@ impl DocKey {
     }
 
     pub fn open_manifest(&self, seq: u64, sealed: &[u8]) -> Option<Vec<u8>> {
-        seal::open(&self.seal, &self.manifest(seq), sealed)
+        self.open(&self.manifest(seq), sealed)
     }
 
     /// サーバーに見せる、部分の印。元の名前は分からない。
@@ -155,6 +219,27 @@ mod tests {
         let sealed = seal::seal(&key.seal, &about, b"a", BATCH_UNIT - 41);
         assert_eq!(key.open_batch(1, 2, &sealed), Some((None, b"a".to_vec())));
         assert!(key.open_batch(1, 3, &sealed).is_none());
+    }
+
+    #[test]
+    fn a_new_master_reads_the_old_but_not_the_other_way() {
+        let old = Master::new();
+        let new = old.next().next();
+        let (before, after) = (old.doc(7), new.doc(7));
+        let sealed = before.seal_part("p01", 9, b"text");
+        let opened = after.open_part(after.tag("p01"), 9, &sealed).unwrap();
+        assert_eq!(opened.1, b"text");
+        assert_eq!(before.tag("p01"), after.tag("p01"));
+        let sealed = after.seal_batch(1, 2, 5, b"a");
+        assert!(before.open_batch(1, 2, &sealed).is_none());
+        assert!(old.next().doc(7).open_batch(1, 2, &sealed).is_none());
+
+        let kept = Master::from_bytes(&new.to_bytes()).unwrap();
+        assert!(kept.doc(7).open_batch(1, 2, &sealed).is_some());
+        assert_eq!(kept.generation(), 2);
+        assert!(kept.follows(&old) && kept.follows(&new) && !old.follows(&new));
+        assert!(!Master::new().next().next().follows(&old));
+        assert!(Master::from_bytes(&[]).is_none() && Master::from_bytes(&[1; 33]).is_none());
     }
 
     #[test]
