@@ -40,7 +40,8 @@
 | ログインを切り替えられなかったわけと、開き直すボタン | `root.rs` `render` | 対応済み | `Alert`・`Button` |
 | アカウントの削除を待っている間と、届かなかったときの画面 | `root.rs` `deletion` | 対応済み | `Button` |
 | 承認してもらう QR | `qr.rs` | 仮実装 | 未作成 |
-| 24語のコピーとダウンロード、確かめる欄、入力する欄 | `recovery.rs` `NewWords`・`OldWords` | 対応済み | `form::Input`・`form::Textarea`・`Button` |
+| 24語の注意の文、印刷・ダウンロード・コピー、確かめる欄、入力する欄 | `recovery.rs` `NewWords`・`OldWords` | 対応済み | `Alert`・`form::Input`・`form::Textarea`・`Button` |
+| 「Fuminelの暗号化技術」の印と文 | `recovery.rs` `NewWords` | 仮実装 | 行き先のページができたら、リンクの部品にする |
 | 札の中の、Fuminel の印 | `gate.rs` `heading`・`body`、`logo.rs` `mark` | 対象外 | このアプリだけの絵 |
 | ログインの札の枠、24語の並べ方 | `gate.rs` `card`、`recovery.rs` `sheet` | 対象外 | このアプリだけの配置 |
 

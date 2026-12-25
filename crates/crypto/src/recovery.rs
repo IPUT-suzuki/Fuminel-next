@@ -31,9 +31,9 @@ pub enum BadWords {
 impl fmt::Display for BadWords {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Self::Count(count) => write!(f, "24語を入力してください（いまは{count}語です）"),
-            Self::Unknown(at) => write!(f, "{}番目の語が、一覧にありません", at + 1),
-            Self::Mismatch => write!(f, "語か、並ぶ順番が違います"),
+            Self::Count(count) => write!(f, "24個の単語を入力してください（いまは{count}個です）"),
+            Self::Unknown(at) => write!(f, "{}番目の単語が正しくありません", at + 1),
+            Self::Mismatch => write!(f, "単語か、その順番が違います"),
         }
     }
 }
@@ -64,7 +64,7 @@ impl Recovery {
         })
     }
 
-    /// 単語から読む。大文字と小文字、間の空白や改行や番号は気にせず、どの語も先頭の4文字だけでよい。
+    /// 単語から読む。大文字と小文字、間の空白や改行や番号は気にしない。
     pub fn parse(text: &str) -> Result<Self, BadWords> {
         let list = list();
         let text = Zeroizing::new(text.to_lowercase());
@@ -78,10 +78,9 @@ impl Recovery {
         }
         let mut bytes = Zeroizing::new([0_u8; 33]);
         for (at, word) in words().enumerate() {
-            // 一覧の語は、先頭の4文字で見分けられる。
             let index = list
                 .iter()
-                .position(|known| *known == word || word.len() == 4 && known.starts_with(word))
+                .position(|known| *known == word)
                 .ok_or(BadWords::Unknown(at))?;
             for bit in 0..BITS {
                 let to = at * BITS + bit;
@@ -152,16 +151,16 @@ mod tests {
     #[test]
     fn words_are_read_as_people_write_them() {
         let made = Recovery::new();
-        let short: Vec<String> = made
+        let written: Vec<String> = made
             .words()
             .iter()
             .enumerate()
-            .map(|(at, word)| format!("{}. {}", at + 1, word[..word.len().min(4)].to_uppercase()))
+            .map(|(at, word)| format!("{}. {}", at + 1, word.to_uppercase()))
             .collect();
-        assert_eq!(*Recovery::parse(&short.join("\n")).unwrap().0, *made.0);
+        assert_eq!(*Recovery::parse(&written.join("\n")).unwrap().0, *made.0);
         assert_eq!(Recovery::parse("sea").err(), Some(BadWords::Count(1)));
         let mut words = made.words();
-        words[3] = "umi";
+        words[3] = "aban";
         assert_eq!(
             Recovery::parse(&words.join(" ")).err(),
             Some(BadWords::Unknown(3))

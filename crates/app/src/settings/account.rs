@@ -15,7 +15,7 @@ use crate::{
     cloud::{self, Act, Cloud, Halt, LogInAgain},
     host,
     notices::dialog,
-    recovery::{NewWords, OldWords, Typed, Written, actions, note},
+    recovery::{self, NewWords, OldWords, Typed, Written, actions, note, strong},
 };
 
 /// この端末の作品を消さずにログアウトするときに、伝えること。
@@ -329,19 +329,15 @@ impl Settings {
                 },
             ))
         };
-        let content = |title: String, text: &'static str| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .child(note(text, cx))
+        let titled = |title: String| {
+            div().flex().flex_col().gap(px(12.)).child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
         };
+        let content = |title: String, text: &'static str| titled(title).child(note(text, cx));
         let replaced = |words: &Entity<NewWords>| {
             let state = cloud.read(cx);
             state.is_recovery(words.read(cx).recovery())
@@ -397,10 +393,9 @@ impl Settings {
             )
             .child(words.clone())
             .child(actions().child(close("やめる"))),
-            Ask::RenewWords(words, ..) => content(
-                "復元コードを作り直す".into(),
-                "新しい24語を控えて、確かめ終わるまで、前の24語がそのまま使えます。",
-            )
+            Ask::RenewWords(words, ..) => titled("復元コードを作り直す".into()).child(strong(
+                "新しい復元コードの確認が終わるまでは、今までの復元コードを使えます。", cx,
+            ))
             .child(words.clone())
             .child(actions().child(close("やめる"))),
             Ask::SignOut => content(
@@ -460,7 +455,11 @@ impl Settings {
                 Box::new(|cloud, cx| cloud.delete_account(cx)),
             ))),
         });
-        dialog("account-dialog", body.is_some(), 460., cx)
+        let width = match self.ask {
+            Some(Ask::RenewWords(_, false, _)) => recovery::WIDTH,
+            _ => 460.,
+        };
+        dialog("account-dialog", body.is_some(), width, cx)
             .on_open_change(cx.listener(|settings, open: &bool, _, cx| {
                 if !open {
                     settings.ask = None;

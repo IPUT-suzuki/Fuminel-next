@@ -69,7 +69,7 @@ flowchart TD
   retry --> busy
   busy -->|この端末に鍵がある| enter{{前のアカウントの<br>ものが残っている？}}
   busy -->|初めてのアカウント| words[24語を控える Create]
-  words -->|控えました| check[3語を確かめる Create]
+  words -->|次へ進む| check[3語を確かめる Create]
   check -->|24語に戻る| words
   check -->|正しい| enter
   busy -->|ほかの端末で使っている| join[この端末を加える Join]
@@ -98,7 +98,7 @@ flowchart TD
 | <img src="screens/login-code.png" width="420" alt="番号を入力"> | **番号を入力**（`login-code`）<br>コード：`gate.rs` `Step::Code`<br><br>6桁を入力して「次へ」か Enter を押すと、確かめる。「もう一度送る」は60秒たつと押せる。「メールアドレスを変える」で初めの画面へ。 |
 | <img src="screens/login-code-wrong.png" width="420" alt="番号が違う"> | **番号が違う**（`login-code-wrong`）<br>コード：`gate.rs` `enter_code`<br><br>同じ札が赤くなり、もう一度入力できる。 |
 | <img src="screens/login-retry.png" width="420" alt="つながらなかった"> | **つながらなかった**（`login-retry`）<br>コード：`gate.rs` `Step::Retry`<br><br>ログインは済んだが、同期のサーバーにつながらない。加わったあとでログインを端末に残せなかったときと、前のアカウントのものを調べられなかったときも、ここに戻ってわけを出す。「もう一度試す」。 |
-| <img src="screens/login-words.png" width="420" alt="24語を控える"> | **24語を控える**（`login-words`）<br>コード：`gate.rs` `Step::Create`、`recovery.rs` `NewWords`<br><br>コピーかダウンロードをすると「控えました」を押せる。 |
+| <img src="screens/login-words.png" width="420" alt="24語を控える"> | **24語を控える**（`login-words`）<br>コード：`gate.rs` `Step::Create`、`recovery.rs` `NewWords`<br><br>印刷、ダウンロード、コピーのどれかをすると「次へ進む」を押せる。印刷は、24語と使い方を1枚の紙にして、ブラウザの印刷の画面を開く（`apps/web/www/net.js` `print`）。<br>「Fuminelの暗号化技術」は、まだ押せない。**サービスページができたら、暗号化の説明へのリンクにする。** |
 | <img src="screens/login-words-check.png" width="420" alt="3語を確かめる"> | **3語を確かめる**（`login-words-check`）<br>コード：`recovery.rs` `NewWords`<br><br>合っていればアカウントを作り、本棚へ。違えば同じ画面でわけを出す。 |
 | <img src="screens/login-join.png" width="420" alt="この端末を加える"> | **この端末を加える**（`login-join`）<br>コード：`gate.rs` `Step::Join`<br><br>QR、番号、復元コードのどれかへ。 |
 | <img src="screens/login-qr.png" width="420" alt="QR を読んで承認"> | **QR を読んで承認**（`login-qr`）<br>コード：`gate.rs` `Step::Scan`<br><br>ログイン済みのスマホで読むと、スマホに承認の窓（`notice-approve-qr`）が出る。承認されると、押さなくても本棚へ進む。 |

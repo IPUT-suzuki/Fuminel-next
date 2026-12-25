@@ -271,10 +271,10 @@ const scenes = {
 /** 24語を控えて、初めの3語を答える。 */
 async function answer(page) {
   await page.evaluate(() => (globalThis.copied = undefined))
-  await press(page, [460, 464])
+  await press(page, [722, 494])
   await page.waitForFunction(() => globalThis.copied)
   const record = await page.evaluate(() => globalThis.copied)
-  await press(page, [683, 562])
+  await press(page, [550, 602])
   const words = record.trim().split('\n').at(-1).split(' ')
   for (const at of [0, 1, 2]) {
     await page.keyboard.insertText(words[at])
@@ -350,10 +350,10 @@ const cloudScenes = {
     await one.keyboard.press('Enter')
     await pause(3000)
     await shoot(one, 'login-words')
-    await press(one, [460, 464])
-    await press(one, [683, 562])
+    await press(one, [722, 494])
+    await press(one, [550, 602])
     await shoot(one, 'login-words-check')
-    await press(one, [598, 491])
+    await press(one, [700, 484])
     await answer(one)
     await write(one)
 

@@ -19,6 +19,9 @@ use crate::{frame::is_compact, host};
 /// 控えを確かめるために、入れ直してもらう語の数。
 const CHECKS: usize = 3;
 
+/// 控えてもらう画面の幅。文と24語が、低い画面にもなるべく収まるようにする。
+pub(crate) const WIDTH: f32 = 600.;
+
 /// 控えてもらい、確かめ終わった。
 pub(crate) struct Written;
 
@@ -29,8 +32,9 @@ pub(crate) struct NewWords {
     /// 確かめる語の場所（0から）と、入力する欄。見せている間は空。
     checks: Vec<(usize, Entity<TextInput>)>,
     wrong: bool,
-    copied: bool,
+    printed: bool,
     downloaded: bool,
+    copied: bool,
     _events: Vec<Subscription>,
 }
 
@@ -43,8 +47,9 @@ impl NewWords {
             made: ZonedDateTime::now().date(),
             checks: Vec::new(),
             wrong: false,
-            copied: false,
+            printed: false,
             downloaded: false,
+            copied: false,
             _events: Vec::new(),
         }
     }
@@ -94,7 +99,7 @@ impl NewWords {
         let words = self.recovery.words();
         let right = self.checks.iter().all(|(place, input)| {
             let typed = input.read(cx).value().trim().to_lowercase();
-            typed == words[*place] || typed.len() == 4 && words[*place].starts_with(&typed)
+            typed == words[*place]
         });
         match right {
             true => cx.emit(Written),
@@ -134,6 +139,17 @@ impl NewWords {
             .children(words)
     }
 
+    fn print(&mut self, cx: &mut Context<Self>) {
+        let words = self.recovery.words();
+        let enter = format!(
+            "24個の単語を1番から順に、空白で区切って入力します。番号は入力しません。\n　（例：{} …）",
+            words[..4].join(" ")
+        );
+        host::get(cx).print(TITLE, &words, &guide(self.made, &enter));
+        self.printed = true;
+        cx.notify();
+    }
+
     fn copy(&mut self, cx: &mut Context<Self>) {
         let record = record(&self.recovery, self.made);
         cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(record));
@@ -149,8 +165,35 @@ impl NewWords {
     }
 }
 
+const TITLE: &str = "Fuminel の復元コード";
+
 /// まとめて貼り付ける24語の見出し。この後ろには、24語だけを置く。
 const PASTE: &str = "■ まとめて貼り付ける用";
+
+/// 控えに添える説明。`enter` は、24語の入力のしかた。
+fn guide(made: Date, enter: &str) -> String {
+    let (year, month, day) = (made.year(), made.month(), made.day());
+    format!(
+        "\
+作成日：{year}年{month}月{day}日
+
+■ 復元コードとは
+ログインしている端末をすべて紛失したときや、端末が故障したときに、作品を取り戻すための24個の単語です。
+
+■ 保管するときの注意
+・復元コードを紛失した場合は、運営であっても元に戻すことができません。
+・復元コードを知っている人に、作品を読まれるおそれがあります。誰にも見せないでください。
+・端末が故障しても取り出せる場所に、厳重に保管してください。
+　（例：パスワード管理アプリ、鍵のかかる引き出し）
+・復元コードを作り直すと、この控えは使えなくなります。
+
+■ 使い方
+1. 新しい端末で Fuminel を開き、いつものアカウントでログインします。
+2. 「使える端末が無い（復元コード）」を選びます。
+3. {enter}
+"
+    )
+}
 
 /// 控えの文。コピーもダウンロードも、これをそのまま渡す。
 fn record(recovery: &Recovery, made: Date) -> String {
@@ -159,28 +202,15 @@ fn record(recovery: &Recovery, made: Date) -> String {
         .zip(words)
         .map(|(number, word)| format!("{number:>2}. {word}\n"))
         .collect();
+    let guide = guide(
+        made,
+        "いちばん下にある24個の単語を貼り付けます。この文章を全部貼り付けても読み取れます。",
+    );
     format!(
         "\
-Fuminel の復元コード
-作成日：{made}
-
-■ これは何か
-作品を取り戻すための24語です。
-ログインしている端末をすべてなくしたときや、壊れたときに使います。
-
-■ 保管のしかた
-・なくすと、運営でも作品を元に戻せません。
-・だれにも見せないでください。知っている人は、作品を読めるおそれがあります。
-・この端末が壊れても取り出せる所に保管してください。
-　例：パスワード管理アプリ、印刷して鍵のかかる引き出し
-・復元コードを作り直すと、この控えは使えなくなります。
-
-■ 使い方
-1. 新しい端末で Fuminel を開き、いつものアカウントでログインします。
-2. 「使える端末が無い（復元コード）」を選びます。
-3. いちばん下の24語を貼り付けます。この文を全部貼り付けても読み取れます。
-
-■ 番号つき（控えの確認では、ここの番号で聞きます）
+{TITLE}
+{guide}
+■ 番号付きの一覧（控えの確認では、この番号の単語を入力します）
 {numbered}
 {PASTE}
 {}
@@ -198,14 +228,8 @@ impl Render for NewWords {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = div().w_full().flex().flex_col().gap(px(14.));
         if self.checks.is_empty() {
-            let saved = self.copied || self.downloaded;
-            let hint = match (self.copied, self.downloaded) {
-                (_, true) => "ダウンロードしました。ファイルを、安全な所に移してください。",
-                (true, _) => {
-                    "コピーしました。パスワード管理アプリなどに貼り付けて、保存してください。"
-                }
-                _ => "コピーかダウンロードをすると、次へ進めます。どちらも同じ内容です。",
-            };
+            let theme = cx.theme().clone();
+            let saved = self.printed || self.downloaded || self.copied;
             let save = |id: &'static str, label: &'static str, icon: IconName, done: bool| {
                 let icon = if done { IconName::Check } else { icon };
                 Button::new(id)
@@ -215,46 +239,71 @@ impl Render for NewWords {
                     .variant(ButtonVariant::Outline)
                     .full_width(true)
             };
+            let print = save("print-words", "印刷", IconName::Printer, self.printed)
+                .on_click(cx.listener(|words, _, _, cx| words.print(cx)));
+            let download = save(
+                "download-words",
+                "ダウンロード",
+                IconName::Download,
+                self.downloaded,
+            )
+            .on_click(cx.listener(|words, _, _, cx| words.download(cx)));
+            let copy = save("copy-words", "コピー", IconName::Copy, self.copied)
+                .on_click(cx.listener(|words, _, _, cx| words.copy(cx)));
             return body
-                .child(note(
-                    "この24語は、ログインしている端末をすべてなくしたときに、作品を取り戻すためのものです。\
-                     なくすと、運営でも元に戻せません。だれにも見せないでください。",
+                .child(strong(
+                    "復元コードは、ログインしている端末をすべて紛失した場合に使用します。",
                     cx,
                 ))
+                .child(
+                    Alert::new("keep-words").tone(AlertTone::Warning).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(strong(
+                                "復元コードを紛失した場合は、運営であっても元に戻すことができません。",
+                                cx,
+                            ))
+                            .child(strong("復元コードは誰にも見せないようにし、厳重に保管してください。", cx)),
+                    ),
+                )
                 .child(self.sheet(is_compact(window), cx))
                 .child(
                     div()
                         .flex()
                         .gap(px(8.))
-                        .child(
-                            div().flex_1().child(
-                                save("copy-words", "コピー", IconName::Copy, self.copied)
-                                    .on_click(cx.listener(|words, _, _, cx| words.copy(cx))),
-                            ),
-                        )
-                        .child(
-                            div().flex_1().child(
-                                save(
-                                    "download-words",
-                                    "ダウンロード",
-                                    IconName::Download,
-                                    self.downloaded,
-                                )
-                                .on_click(cx.listener(|words, _, _, cx| words.download(cx))),
-                            ),
+                        .children([print, download, copy].map(|save| div().flex_1().child(save))),
+                )
+                .child(strong(
+                    "印刷、ダウンロード、コピーのいずれかを行うと、次へ進めます。\
+                     次のページでは、復元コードが手元にあるかを確認します。",
+                    cx,
+                ))
+                .child(
+                    Button::new("written")
+                        .label("次へ進む")
+                        .full_width(true)
+                        .disabled(!saved)
+                        .on_click(
+                            cx.listener(|words, _, window, cx| words.start_check(window, cx)),
                         ),
                 )
-                .child(note(hint, cx))
+                // 行き先のページがまだ無いので、押しても何も起きない。サービスページができたらリンクにする。
                 .child(
-                    actions().child(
-                        Button::new("written")
-                            .label("控えました")
-                            .size(ButtonSize::Sm)
-                            .disabled(!saved)
-                            .on_click(cx.listener(|words, _, window, cx| {
-                                words.start_check(window, cx)
-                            })),
-                    ),
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(5.))
+                        .text_size(px(12.))
+                        .text_color(theme.text_muted)
+                        .child(
+                            Icon::new(IconName::ShieldCheck)
+                                .size(px(14.))
+                                .color(theme.text_muted),
+                        )
+                        .child(div().underline().child("Fuminelの暗号化技術")),
                 );
         }
         let checks = self.checks.iter().map(|(place, input)| {
@@ -262,18 +311,20 @@ impl Render for NewWords {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(format!("{}番の語", place + 1))
+                .child(format!("{}番目の単語", place + 1))
                 .child(Input::new(input).error(self.wrong))
         });
-        body.child(note(
-            "コピーかファイルを開いて、次の番号の語を入力してください。",
+        body.child(strong(
+            "印刷した紙や保存したファイルを見ながら、次の番号の単語を入力してください。",
             cx,
         ))
         .children(checks)
-        .children(
-            self.wrong
-                .then(|| message("wrong-words", "控えと違います。控えを見直してください。")),
-        )
+        .children(self.wrong.then(|| {
+            message(
+                "wrong-words",
+                "単語が違います。控えをもう一度確認してください。",
+            )
+        }))
         .child(
             actions()
                 .child(
@@ -317,7 +368,7 @@ impl OldWords {
             TextInput::new(window, cx)
                 .multiline(true)
                 .submit_on_enter(true)
-                .placeholder("24語を、順番に入力するか貼り付け")
+                .placeholder("例：apple river stone …")
                 .text_size(px(14.))
         });
         let events = cx.subscribe(&input, |words, _, event, cx| match event {
@@ -367,7 +418,7 @@ impl Render for OldWords {
             .flex_col()
             .gap(px(12.))
             .child(Textarea::new(&self.input).error(self.error.is_some()))
-            .child(note("控えの文を全部貼り付けても読み取れます。手で入力するなら、どの語も先頭の4文字だけで足ります。", cx))
+            .child(note("24個の単語を、1番から順に空白で区切って入力してください。番号は不要です。保存した文章の貼り付けもできます。", cx))
             .children(self.error.clone().map(|error| message("bad-words", error)))
             .child(
                 actions().child(
@@ -387,6 +438,15 @@ pub(crate) fn note(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .text_size(px(13.))
         .text_color(cx.theme().text_secondary)
+        .child(text)
+}
+
+/// 見落とされては困る文。
+pub(crate) fn strong(text: &'static str, cx: &App) -> Div {
+    div()
+        .text_size(px(14.))
+        .line_height(relative(1.6))
+        .text_color(cx.theme().text_primary)
         .child(text)
 }
 
@@ -410,7 +470,7 @@ mod tests {
     fn the_whole_record_and_each_list_in_it_can_be_pasted_back() {
         let recovery = Recovery::new();
         let record = record(&recovery, Date::constant(2026, 12, 23));
-        let numbered = record.split("番号で聞きます）").nth(1).unwrap();
+        let numbered = record.split("単語を入力します）").nth(1).unwrap();
         let numbered = numbered.split(PASTE).next().unwrap();
         for text in [&record, numbered, record.lines().last().unwrap()] {
             assert_eq!(read_record(text).unwrap().words(), recovery.words());

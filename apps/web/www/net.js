@@ -90,3 +90,21 @@ export function download(file, text) {
   Object.assign(document.createElement('a'), { href: url, download: file }).click()
   setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
+
+/** 題、番号を付けた語、文を1枚の紙にして、印刷の画面を開く。紙の形は index.html の `#paper`。 */
+export function print(title, words, text) {
+  const paper = Object.assign(document.createElement('article'), { id: 'paper' })
+  const add = (parent, tag, textContent = '') =>
+    parent.appendChild(Object.assign(document.createElement(tag), { textContent }))
+  add(paper, 'h1', title)
+  const list = add(paper, 'ol')
+  for (const word of words) add(list, 'li', word)
+  add(paper, 'pre', text)
+  // 印刷の画面が開いている間は、ここで止まる。Rust から呼ばれている途中で止めないように、返してから開く。
+  setTimeout(() => {
+    document.querySelector('#paper')?.remove()
+    document.body.append(paper)
+    addEventListener('afterprint', () => paper.remove(), { once: true })
+    window.print()
+  })
+}

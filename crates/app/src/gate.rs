@@ -32,7 +32,7 @@ use crate::{
     login::{self, Kept, Sender, Wire},
     logo,
     qr::qr,
-    recovery::{NewWords, OldWords, Typed, Written, actions, message, note},
+    recovery::{self, NewWords, OldWords, Typed, Written, actions, message, note},
     remains::Remains,
 };
 
@@ -1045,8 +1045,8 @@ impl Gate {
                 .into_any_element(),
             Step::Words(words, _) => column
                 .child(note(
-                    "アカウントを作ったときに控えた24語です。24語も、ログイン済みの端末も無ければ、\
-                     クラウドの作品は運営でも戻せません。",
+                    "アカウントを作ったときに保管した復元コードを入力してください。復元コードも、\
+                     ログイン済みの端末も無い場合は、運営であっても作品を元に戻すことができません。",
                     cx,
                 ))
                 .child(words.clone())
@@ -1165,6 +1165,10 @@ impl Render for Gate {
             Step::Code(_) => self.body(cx),
             _ => self.card(cx).into_any_element(),
         };
+        let width = match self.step {
+            Step::Create(..) => px(recovery::WIDTH),
+            _ => px(400.),
+        };
         div()
             .id("gate")
             .size_full()
@@ -1177,7 +1181,7 @@ impl Render for Gate {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(400.))
+                    .max_w(width)
                     .flex_none()
                     .my_auto()
                     .child(card),

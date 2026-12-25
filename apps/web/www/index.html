@@ -220,6 +220,52 @@
           stroke-dasharray: none;
         }
       }
+
+      /* 印刷する紙（net.js の print）。画面には出さず、印刷するときは、これだけを出す。 */
+      #paper {
+        display: none;
+      }
+      @media print {
+        @page {
+          margin: 18mm;
+        }
+        :root:has(#paper),
+        :root:has(#paper) body {
+          height: auto;
+          overflow: visible;
+          background: none;
+        }
+        body:has(#paper) > :not(#paper) {
+          display: none !important;
+        }
+        #paper {
+          display: block;
+          font: 11pt/1.7 Fuminel, system-ui;
+          color: #000;
+        }
+        #paper h1 {
+          margin: 0 0 6mm;
+          font-size: 20pt;
+          line-height: 1.4;
+          font-weight: 400;
+        }
+        #paper ol {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 3mm 6mm;
+          margin: 0 0 7mm;
+          padding: 6mm 6mm 6mm 14mm;
+          border: 1.5pt solid #000;
+          border-radius: 3mm;
+          font-size: 15pt;
+          line-height: 1.4;
+        }
+        #paper pre {
+          margin: 0;
+          font: inherit;
+          white-space: pre-wrap;
+        }
+      }
     </style>
   </head>
   <body>

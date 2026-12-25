@@ -278,20 +278,31 @@ const cloudTests = {
     await logIn(page, address, 1)
     await shot('cloud-words')
     // 控えるまでは、次へ進めない。
-    await page.mouse.click(683, 562)
+    await page.mouse.click(550, 602)
     await page.waitForTimeout(300)
-    await page.mouse.click(460, 464)
+    await page.mouse.click(722, 494)
     await page.waitForFunction(() => globalThis.copied)
     const record = await page.evaluate(() => globalThis.copied)
     const downloading = page.waitForEvent('download')
-    await page.mouse.click(640, 464)
+    await page.mouse.click(550, 494)
     const file = await downloading
     assert.match(file.suggestedFilename(), /^Fuminel-復元コード-\d{4}-\d\d-\d\d\.txt$/)
     assert.equal(await readFile(await file.path(), 'utf8'), `\ufeff${record}`)
     const words = record.trim().split('\n').at(-1).split(' ')
     assert.equal(words.length, 24)
+    // 印刷の画面は台本から閉じられないので、開く代わりに、紙に出る語を読む。
+    await page.evaluate(() => {
+      window.print = () => {
+        globalThis.printed = [...document.querySelectorAll('#paper li')].map((word) => word.innerText)
+        dispatchEvent(new Event('afterprint'))
+      }
+    })
+    await page.mouse.click(372, 494)
+    await page.waitForFunction(() => globalThis.printed)
+    assert.deepEqual(await page.evaluate(() => globalThis.printed), words)
+    assert(!(await page.evaluate(() => document.querySelector('#paper'))))
     await shot('cloud-saved')
-    await page.mouse.click(683, 562)
+    await page.mouse.click(550, 602)
     await page.waitForTimeout(500)
     for (const word of words.slice(0, 3)) {
       await page.keyboard.insertText(word)
@@ -373,11 +384,11 @@ const cloudTests = {
     for (const sent of [true, false]) {
       const page = await open()
       await logIn(page, `${crypto.randomUUID()}@example.com`, 1)
-      await page.mouse.click(460, 464)
+      await page.mouse.click(722, 494)
       await page.waitForFunction(() => globalThis.copied)
       const record = await page.evaluate(() => globalThis.copied)
       await page.waitForTimeout(500)
-      await page.mouse.click(683, 562)
+      await page.mouse.click(550, 602)
       await page.waitForTimeout(500)
       const words = record.trim().split('\n').at(-1).split(' ')
       for (const at of [0, 1, 2]) {

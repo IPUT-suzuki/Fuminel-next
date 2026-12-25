@@ -73,6 +73,8 @@ pub trait Host {
     fn arrival(&self) -> String;
     /// 文を `file` という名前のファイルにして、利用者に渡す。
     fn download(&self, file: &str, text: &str);
+    /// 題、番号を付けた語、文を1枚の紙に印刷する画面を開く。印刷したかどうかは分からない。
+    fn print(&self, title: &str, words: &[&str], text: &str);
     /// ほかの端末の画面に出す、この端末の名前。
     fn label(&self) -> String;
 }

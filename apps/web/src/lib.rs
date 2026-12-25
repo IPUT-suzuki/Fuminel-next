@@ -72,6 +72,9 @@ extern "C" {
     fn download(this: &Net, file: &str, text: &str);
 
     #[wasm_bindgen(method)]
+    fn print(this: &Net, title: &str, words: Vec<String>, text: &str);
+
+    #[wasm_bindgen(method)]
     fn ask(this: &Net, url: &str, headers: js_sys::Array, body: Option<&str>) -> Promise;
 
     #[wasm_bindgen(method, getter, js_name = Line)]
@@ -408,6 +411,11 @@ impl Host for Browser {
 
     fn download(&self, file: &str, text: &str) {
         self.net.download(file, text);
+    }
+
+    fn print(&self, title: &str, words: &[&str], text: &str) {
+        let words = words.iter().map(|word| word.to_string()).collect();
+        self.net.print(title, words, text);
     }
 
     fn label(&self) -> String {
