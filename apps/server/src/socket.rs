@@ -157,32 +157,11 @@ async fn talk(
     tokio::pin!(end);
     let mut closing = false;
     loop {
-        tokio::select! {
+        let parcel = tokio::select! {
             // 切る前に、送り残しを送る。
             biased;
             () = turned(open, false) => return Ok(()),
-            Some(Parcel { bytes, space }) = seat.out.recv(), if !seat.cut.load(Ordering::Relaxed) => {
-                let mut sending = pin!(send(socket, &bytes));
-                let sent = loop {
-                    tokio::select! {
-                        sent = &mut sending => break sent,
-                        () = turned(open, false) => return Ok(()),
-                        () = &mut end => return Ok(()),
-                        () = seat.close.notified() => {
-                            if seat.cut.load(Ordering::Relaxed) {
-                                return Ok(());
-                            }
-                            // 送り終えてから切る。
-                            closing = true;
-                        }
-                    }
-                };
-                drop(space);
-                if sent.is_none() {
-                    return Ok(());
-                }
-                alive.reset();
-            }
+            Some(parcel) = seat.out.recv(), if !seat.cut.load(Ordering::Relaxed) => parcel,
             () = seat.close.notified(), if !closing => return Ok(()),
             () = std::future::ready(()), if closing => return Ok(()),
             () = &mut end => return Ok(()),
@@ -193,6 +172,7 @@ async fn talk(
                 if send(socket, &encode(&ToClient::Alive)).await.is_none() {
                     return Ok(());
                 }
+                continue;
             }
             chunk = receive(socket) => {
                 let Some(chunk) = chunk else { return Ok(()) };
@@ -218,8 +198,32 @@ async fn talk(
                     held.clear();
                     whole = None;
                 }
+                continue;
             }
+            // すぐ流す文は、受け取るものも、ほかに送るものも無いときに送る。続けて流れてきても、保存を待たせない。
+            parcel = seat.flows.next(seat.id) => parcel,
+        };
+        let Parcel { bytes, space } = parcel;
+        let mut sending = pin!(send(socket, &bytes));
+        let sent = loop {
+            tokio::select! {
+                sent = &mut sending => break sent,
+                () = turned(open, false) => return Ok(()),
+                () = &mut end => return Ok(()),
+                () = seat.close.notified() => {
+                    if seat.cut.load(Ordering::Relaxed) {
+                        return Ok(());
+                    }
+                    // 送り終えてから切る。
+                    closing = true;
+                }
+            }
+        };
+        drop(space);
+        if sent.is_none() {
+            return Ok(());
         }
+        alive.reset();
     }
 }
 

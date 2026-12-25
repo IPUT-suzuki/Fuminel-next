@@ -9,7 +9,8 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::{
-    Batch, Field, Id, Line, Op, Order, Paragraph, Parent, State, Value, Version, text::join,
+    Batch, Draft, Field, Id, Line, Op, Order, Paragraph, Parent, State, Value, Version,
+    draft::Drafts, text::join,
 };
 
 /// 送って、まだ番号が決まっていないまとまりで書いた版を指す番号。
@@ -92,6 +93,8 @@ pub struct Replica {
     trace: (u64, [u8; 8]),
     /// 確定した中身に、自分の変更を重ねたもの。
     view: State,
+    /// ほかの端末が書いている途中の文。`view` には入れない。
+    drafts: Drafts,
     /// 端末にまだ残していない部分の名前。
     dirty: BTreeSet<String>,
     /// この画面の番号。
@@ -144,6 +147,7 @@ impl Replica {
             trace: Default::default(),
             cloud: Cloud::default(),
             view: State::default(),
+            drafts: Drafts::default(),
             dirty: BTreeSet::new(),
             screen: crate::new_id(),
             known: BTreeMap::new(),
@@ -185,19 +189,42 @@ impl Replica {
 
     // --- 読む ---
 
-    /// 話や付箋の、見せる段落。
+    /// 話や付箋の、見せる段落。ほかの端末が書いている途中の文も重ねる。
     pub fn lines(&self, of: Id) -> Vec<Line> {
         let locked = self.view.locked(of);
-        self.view
-            .paragraphs(of)
-            .filter_map(|(id, paragraph)| {
-                Some(Line {
-                    id,
-                    order: paragraph.order.clone(),
-                    text: paragraph.shown(self.me, locked).text.clone()?,
-                })
+        let mut drafts = match locked || self.view.erased(of) {
+            true => BTreeMap::new(),
+            false => self.drafts.of(of),
+        };
+        let paragraphs = self.view.paragraphs(of).filter_map(|(id, paragraph)| {
+            let draft = drafts.remove(&id);
+            let draft = draft.filter(|(by, draft)| draft.covers(paragraph, *by, self.seq));
+            let text = match draft {
+                Some((_, draft)) => &draft.text,
+                None => &paragraph.shown(self.me, locked).text,
+            };
+            Some(Line {
+                id,
+                order: paragraph.order.clone(),
+                text: text.clone()?,
             })
-            .collect()
+        });
+        let mut lines: Vec<Line> = paragraphs.collect();
+        // 残っているのは、この端末にはまだ無い段落。番号の決まった段落が無ければ、消されている。
+        let new = drafts.into_values().filter(|(_, draft)| draft.base == 0);
+        let new = new.filter_map(|(_, draft)| {
+            Some(Line {
+                id: draft.id,
+                order: draft.order.clone(),
+                text: draft.text.clone()?,
+            })
+        });
+        let count = lines.len();
+        lines.extend(new);
+        if lines.len() > count {
+            lines.sort_by(|a, b| (&a.order, a.id).cmp(&(&b.order, b.id)));
+        }
+        lines
     }
 
     /// 話や付箋の文。
@@ -211,6 +238,60 @@ impl Replica {
         paragraphs
             .filter(|(_, paragraph)| paragraph.is_split())
             .map(|(id, paragraph)| (*id, paragraph))
+    }
+
+    // --- 仮の文 ---
+
+    /// まだ番号の決まっていない、自分が書いた段落の、いまの文。ほかの端末に、仮の文として見せる。
+    pub fn drafts(&self) -> Vec<Draft> {
+        let batches = self.sent.iter().chain(&self.closed).chain([&self.open]);
+        let mut drafts = BTreeMap::new();
+        for op in batches.flat_map(|batch| &batch.ops) {
+            let Op::Write {
+                id,
+                of,
+                order,
+                base,
+                ..
+            } = op
+            else {
+                continue;
+            };
+            // 初めの変更が指す版は、番号が決まっている。
+            drafts.entry(*id).or_insert_with(|| {
+                let paragraph = self.view.paragraph(*id);
+                let shown = paragraph.map(|p| p.shown(self.me, self.view.locked(*of)));
+                Draft {
+                    id: *id,
+                    of: *of,
+                    order: order.clone(),
+                    base: *base,
+                    text: shown.and_then(|version| version.text.clone()),
+                }
+            });
+        }
+        drafts.into_values().collect()
+    }
+
+    /// 端末 `by` が接続 `link` で送ってきた仮の文を、前に届いたものと替える。空なら消す。
+    pub fn show_drafts(&mut self, link: u64, by: Id, drafts: Vec<Draft>) {
+        let changed = self.drafts.show(link, by, drafts);
+        self.redraw(changed);
+    }
+
+    /// 仮の文をすべて消す。つながりが切れて、続きが届くか分からないときに呼ぶ。
+    pub fn clear_drafts(&mut self) {
+        let changed = self.drafts.clear();
+        self.redraw(changed);
+    }
+
+    /// 見せる文が変わったことにする。
+    fn redraw(&mut self, changed: BTreeSet<Id>) {
+        if !changed.is_empty() {
+            self.revision += 1;
+            let changed = changed.into_iter().map(|of| (of, self.revision));
+            self.texts.extend(changed);
+        }
     }
 
     // --- 書く ---
@@ -301,9 +382,22 @@ impl Replica {
             .paragraph(line.id)
             .map(|paragraph| paragraph.shown(self.me, locked));
         // 見せていたあとに、ほかの端末や同じ端末のほかの画面が書いていれば、その版を見ていたことにしない。
-        let base = version
+        let mut base = version
             .filter(|version| version.text.as_ref() == Some(&line.text))
             .map_or(0, |version| version.seq);
+        // 仮の文を消した。残っている文があればそれを消し、まだ無ければ、残るまで見せない。
+        if text.is_none() && base == 0 {
+            let drafts = self.drafts.of(of);
+            let draft = drafts.get(&line.id);
+            let draft = draft.filter(|(_, draft)| draft.text.as_ref() == Some(&line.text));
+            match (draft, self.view.paragraph(line.id)) {
+                (Some(_), None) => return self.drafts.hide(line.id),
+                (Some((by, draft)), Some(paragraph)) if draft.covers(paragraph, *by, self.seq) => {
+                    base = paragraph.versions[0].seq;
+                }
+                _ => {}
+            }
+        }
         self.write(Op::Write {
             id: line.id,
             of,
@@ -694,7 +788,7 @@ impl Replica {
     }
 
     /// 端末 `by` が次に送るまとまりの番号。
-    fn next_count(&self, by: Id) -> u64 {
+    pub fn next_count(&self, by: Id) -> u64 {
         self.lasts.get(&by).map_or(0, |last| last.count) + 1
     }
 
@@ -1158,6 +1252,7 @@ impl Replica {
         self.revision = old.revision;
         self.texts = old.texts;
         self.added = old.added;
+        self.drafts = old.drafts;
         self.stack_again(before);
         Ok(())
     }

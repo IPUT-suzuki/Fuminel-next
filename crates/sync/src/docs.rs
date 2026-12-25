@@ -5,10 +5,10 @@ use std::{
     fmt,
 };
 
-use fuminel_core::{Batch, Part, Replica};
+use fuminel_core::{Batch, Draft, Part, Replica};
 use fuminel_crypto::{DocKey, Master, sha256};
 use fuminel_protocol::{
-    Doc, LARGEST, Mark, Opened, Sealed, Tag, ToClient, ToServer, decode, encode,
+    Doc, LARGEST, LIVE, Mark, Opened, Sealed, Tag, ToClient, ToServer, decode, encode,
 };
 
 /// 変更がこれより多くたまったら、クラウドの部分を替える。
@@ -98,6 +98,8 @@ struct Link {
     /// 続きを受け取り終えて、送れる。
     live: bool,
     others: bool,
+    /// ほかの端末に見せている、書いている途中の文。
+    flowed: Vec<Draft>,
     /// 送って、返事を待っているまとまりと、その大きさと照合値。
     pushing: Option<(Batch, u64, Mark)>,
     compacting: bool,
@@ -120,12 +122,15 @@ impl Docs {
     /// 文書を開く。つなぎ直したときと、続きがそろわなかったときにも呼ぶ。
     pub fn open(&mut self, doc: Doc, master: &Master, replica: &Replica) -> ToServer {
         let seq = replica.seq();
+        let before = self.0.remove(&doc);
         let link = Link {
             key: master.doc(doc),
             asked: seq,
-            asking: self.0.get(&doc).map_or(0, |link| link.asking) + 1,
+            asking: before.as_ref().map_or(0, |link| link.asking) + 1,
             live: false,
-            others: false,
+            // サーバーでは開いたままなので、ほかの端末のことは、変わるまで伝えてこない。
+            others: before.as_ref().is_some_and(|link| link.others),
+            flowed: before.map(|link| link.flowed).unwrap_or_default(),
             pushing: None,
             compacting: false,
             full: false,
@@ -220,6 +225,33 @@ impl Docs {
         Some(ToServer::Push { doc, count, bytes })
     }
 
+    /// 書いている途中の文を、ほかの端末にすぐ見せる。見せているものと同じなら `None`。
+    pub fn flow(&mut self, doc: Doc, me: u64, replica: &Replica) -> Option<ToServer> {
+        let link = self.0.get_mut(&doc)?;
+        if !link.live || !link.others {
+            return None;
+        }
+        let count = replica.next_count(me);
+        let mut drafts = replica.drafts();
+        let mut bytes = encode(&(count, &drafts));
+        // 封をして足される分を空けておく。大きすぎれば、前に見せたものも消し、残してから届ける。
+        if bytes.len() > LIVE - 1024 {
+            drafts.clear();
+            bytes = encode(&(count, &drafts));
+        }
+        if drafts == link.flowed {
+            return None;
+        }
+        let bytes = link.key.seal_live(me, &bytes);
+        link.flowed = drafts;
+        Some(ToServer::Live { doc, bytes })
+    }
+
+    /// 書いている途中の文を、ほかの端末に見せている。
+    pub fn is_flowing(&self, doc: Doc) -> bool {
+        self.0.get(&doc).is_some_and(|link| !link.flowed.is_empty())
+    }
+
     /// 変更がたまっているか、完全に消したものがあれば、クラウドの部分を替える。
     pub fn compact(&mut self, doc: Doc, replica: &Replica) -> Option<ToServer> {
         let link = self.0.get_mut(&doc)?;
@@ -276,7 +308,27 @@ impl Docs {
                     // 前の頼みへの返事。いまの番号からの続きではない。
                     return None;
                 }
+                replica.clear_drafts();
                 link.opened(opened, replica)
+            }
+            ToClient::Live { .. } if !link.live => return None,
+            ToClient::Live {
+                link: from,
+                device,
+                bytes,
+                ..
+            } => {
+                let opened = link.key.open_live(device, &bytes);
+                let opened = opened.and_then(|opened| decode::<(u64, Vec<Draft>)>(&opened));
+                // もう残っているまとまりの、途中の文は見せない。サーバーが、古いものを送り直せないようにする。
+                let new = opened.filter(|(count, _)| *count >= replica.next_count(device));
+                // 残すものではないので、開けられなくても同期は止めない。
+                match new {
+                    Some((_, drafts)) => replica.show_drafts(from, device, drafts),
+                    None if bytes.is_empty() => replica.show_drafts(from, device, Vec::new()),
+                    None => {}
+                }
+                return None;
             }
             // 続きを受け取る前に届いたものは、続きの中にも入っている。
             ToClient::Batch { .. } if !link.live => return None,
@@ -310,6 +362,10 @@ impl Docs {
             }
             ToClient::Others { others, .. } => {
                 link.others = others;
+                if !others {
+                    link.flowed.clear();
+                    replica.clear_drafts();
+                }
                 Ok(())
             }
             ToClient::Compacted { seq, manifest, .. } => Manifest::open(&link.key, seq, &manifest)
@@ -328,6 +384,7 @@ impl Docs {
             Err(Problem::Trouble(trouble)) => {
                 link.live = false;
                 link.trouble = Some(trouble);
+                replica.clear_drafts();
                 None
             }
         }
@@ -619,6 +676,76 @@ mod tests {
         let mut reader = Device::new(1, &master);
         reader.hear(unknown, &master);
         assert_eq!(reader.docs.trouble(DOC), Some(Trouble::Sealed));
+    }
+
+    #[test]
+    fn what_is_being_written_is_never_shown_over_what_is_kept() {
+        let master = Master::new();
+        let mut writer = Device::new(1, &master);
+        let mut reader = Device::new(2, &master);
+        let others = ToClient::Others {
+            doc: DOC,
+            others: true,
+        };
+        for device in [&mut writer, &mut reader] {
+            device.hear(Opened::default(), &master);
+            let replica = &mut device.replica;
+            device.docs.receive(DOC, others.clone(), &master, replica);
+        }
+        let write = |writer: &mut Device, text: &str| {
+            let shown = writer.replica.lines(EPISODE);
+            writer.replica.edit(EPISODE, &shown, text);
+        };
+        let show = |reader: &mut Device, live: &ToServer| {
+            let ToServer::Live { bytes, .. } = live.clone() else {
+                panic!("{live:?}");
+            };
+            let live = ToClient::Live {
+                doc: DOC,
+                link: 5,
+                device: 1,
+                bytes,
+            };
+            let replica = &mut reader.replica;
+            reader.docs.receive(DOC, live, &master, replica);
+        };
+        writer.replica.add(EPISODE, Parent::Root);
+        write(&mut writer, "海");
+        let live = writer.docs.flow(DOC, 1, &writer.replica).unwrap();
+        assert_eq!(writer.docs.flow(DOC, 1, &writer.replica), None);
+        show(&mut reader, &live);
+        assert_eq!(reader.replica.text(EPISODE), "海");
+
+        // 開き直しても、ほかの端末がいることと、見せているものを忘れない。
+        writer.docs.open(DOC, &master, &writer.replica);
+        writer.hear(Opened::default(), &master);
+        // 大きすぎるものは流さず、前に見せたものを消す。
+        write(&mut writer, &"波".repeat(LIVE));
+        show(
+            &mut reader,
+            &writer.docs.flow(DOC, 1, &writer.replica).unwrap(),
+        );
+        assert_eq!(reader.replica.text(EPISODE), "");
+        assert_eq!(writer.docs.flow(DOC, 1, &writer.replica), None);
+
+        // 残ったあとで、古いものを送り直しても見せない。
+        write(&mut writer, "空");
+        let push = writer.docs.push(DOC, 1, &mut writer.replica).unwrap();
+        let ToServer::Push { count, bytes, .. } = push else {
+            panic!("{push:?}");
+        };
+        let sealed = Sealed {
+            seq: 1,
+            device: 1,
+            count,
+            bytes,
+        };
+        let batch = ToClient::Batch { doc: DOC, sealed };
+        reader
+            .docs
+            .receive(DOC, batch, &master, &mut reader.replica);
+        show(&mut reader, &live);
+        assert_eq!(reader.replica.text(EPISODE), "空");
     }
 
     #[test]

@@ -291,7 +291,8 @@ impl Outline {
         typed: bool,
         cx: &mut Context<Self>,
     ) {
-        let before = self.contents.text(id);
+        // 目次には、欄にまだ写していない、ほかの端末の文が入っていることがある。
+        let before = mirror.text().to_owned();
         if self.change(cx, |document, cx| document.write(mirror, text, cx))
             && typed
             && !self.contents.is_material(id)

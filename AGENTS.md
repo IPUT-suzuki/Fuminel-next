@@ -64,6 +64,7 @@ fuminel-gpui と fuminel-jlreq は非公開。使う版は `Cargo.toml` の `rev
 ## クラウド
 
 - 作品は、端末で封をしてから送る。サーバーに見せてよいのは、番号と大きさ、端末の名前だけ
+- 書いている途中の文は、ほかの端末も同じ文書を開いている間だけ、残す前に「仮の文」として流す（`crates/core/src/draft.rs`）。見せるときにだけ重ね、残すものや送るものには混ぜない。サーバーでは、データベースにも部屋の錠にも触らずに渡す（`apps/server/src/flow.rs`）
 - `crates/protocol` の形を変えるときは `VERSION` を上げる
 - ログインは Supabase、同期は `apps/server`。端末の側は `crates/app/src/cloud.rs` が1本の接続で行う
 - 元に戻せないこと（鍵の作り直し、削除）は、サーバーの返事が届いてから済んだと出す

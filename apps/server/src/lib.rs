@@ -1,6 +1,7 @@
 //! サーバーの中身。入口は `main.rs`。
 
 mod doors;
+mod flow;
 mod hub;
 mod login;
 mod meter;

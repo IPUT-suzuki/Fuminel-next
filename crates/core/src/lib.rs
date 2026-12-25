@@ -9,12 +9,14 @@
 //! どの端末でも同じ順番で当てるので、同じ中身になる。
 
 mod batch;
+mod draft;
 mod order;
 mod replica;
 mod state;
 mod text;
 
 pub use batch::{Batch, Op};
+pub use draft::Draft;
 pub use order::Order;
 pub use replica::{Gap, MARK, Part, Replica, Unreadable};
 pub use state::{Field, Paragraph, Parent, Scrap, State, Value, Version};

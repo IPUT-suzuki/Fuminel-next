@@ -19,12 +19,13 @@ use fuminel_crypto::{
     sha256, verify,
 };
 use fuminel_protocol::{
-    Doc, LABEL_LENGTH, LIBRARY, NewDevice, PAIRING_SECONDS, Refusal, SIGN_RECOVER, Sealed, Tag,
-    ToClient, ToServer, encode, signed,
+    Doc, LABEL_LENGTH, LIBRARY, LIVE, NewDevice, PAIRING_SECONDS, Refusal, SIGN_RECOVER, Sealed,
+    Tag, ToClient, ToServer, encode, signed,
 };
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::{
+    flow::Flows,
     login::{Login, Session, is_proven},
     store::{Added, Kept, Store, Words},
 };
@@ -86,7 +87,7 @@ pub struct Budget {
 pub type Space = [OwnedSemaphorePermit; 2];
 
 impl Budget {
-    fn new(most: usize, whole: &Arc<Semaphore>) -> Self {
+    pub fn new(most: usize, whole: &Arc<Semaphore>) -> Self {
         Self {
             account: Arc::new(Semaphore::new(most)),
             whole: whole.clone(),
@@ -120,6 +121,8 @@ pub struct Parcel {
 /// 1つのアカウントで、いまつながっている端末。
 struct Room {
     links: Vec<Link>,
+    /// どの接続がどの文書を開いているか。
+    flows: Arc<Flows>,
     asks: Vec<Ask>,
     /// 最近、承認を頼まれた時刻と、頼んだログイン。
     asked: VecDeque<(Instant, String)>,
@@ -135,7 +138,6 @@ struct Link {
     login: String,
     /// メールの番号で、本人と確かめた時刻。
     proven: u64,
-    docs: HashSet<Doc>,
     out: mpsc::Sender<Parcel>,
     close: Arc<Notify>,
     /// ためきれずに切った。続きが抜けるので、もう何も送らない。
@@ -159,11 +161,12 @@ struct Ask {
 pub struct Seat {
     account: Account,
     room: Arc<Mutex<Room>>,
-    id: u64,
+    pub id: u64,
     pub device: Option<u64>,
     pub login: Arc<Session>,
     /// 送りかけのものの枠。
     pub coming: Budget,
+    pub flows: Arc<Flows>,
     token: String,
     nonce: [u8; 32],
     pub out: mpsc::Receiver<Parcel>,
@@ -246,21 +249,24 @@ impl Room {
 
     /// `doc` を開いている、`but` のほかの端末に送る。
     fn tell_others(&self, doc: Doc, but: u64, message: &ToClient) {
+        let here = self.flows.here(doc);
         let others = self.links.iter();
-        let others = others.filter(|link| link.id != but && link.docs.contains(&doc));
+        let others = others.filter(|link| link.id != but && here.contains(&link.id));
         self.tell(others, message);
     }
 
     /// クラウドの部分が替わったことを、替えた端末と、`doc` を開いている端末に伝える。
     fn tell_compacted(&self, doc: Doc, by: u64, seq: u64, manifest: Vec<u8>) {
-        let here = self.links.iter();
-        let here = here.filter(|link| link.id == by || link.docs.contains(&doc));
-        self.tell(here, &ToClient::Compacted { doc, seq, manifest });
+        let here = self.flows.here(doc);
+        let links = self.links.iter();
+        let links = links.filter(|link| link.id == by || here.contains(&link.id));
+        self.tell(links, &ToClient::Compacted { doc, seq, manifest });
     }
 
     /// 1人だけか、ほかにもいるかが変わったら伝える。
     fn tell_company(&self, doc: Doc, came: Option<u64>) {
-        let here = || self.links.iter().filter(|link| link.docs.contains(&doc));
+        let open = self.flows.here(doc);
+        let here = || self.links.iter().filter(|link| open.contains(&link.id));
         let others = here().count() > 1;
         let message = ToClient::Others { doc, others };
         match (came, here().count()) {
@@ -280,7 +286,7 @@ impl Room {
                 link.send(&ToClient::Refused(refusal));
                 link.close.notify_one();
                 link.device = None;
-                left.extend(link.docs.drain());
+                left.extend(self.flows.leave(link.id));
             }
         }
         for doc in left {
@@ -293,8 +299,8 @@ impl Room {
         let Some(at) = self.links.iter().position(|link| link.id == id) else {
             return;
         };
-        let link = self.links.swap_remove(at);
-        for doc in link.docs {
+        self.links.swap_remove(at);
+        for doc in self.flows.leave(id) {
             self.tell_company(doc, None);
         }
         // 頼んだ端末も、番号で確かめていた端末も、いなくなったら終わりにする。
@@ -384,12 +390,14 @@ impl Hub {
                     || room.try_lock().map_or(true, |room| !room.links.is_empty())
             });
             let new = || {
+                let going = Budget::new(GOING, &self.going);
                 Arc::new(Mutex::new(Room {
                     links: Vec::new(),
+                    flows: Arc::new(Flows::new(going.clone())),
                     asks: Vec::new(),
                     asked: VecDeque::new(),
                     coming: Budget::new(COMING, &self.coming),
-                    going: Budget::new(GOING, &self.going),
+                    going,
                 }))
             };
             rooms.entry(account).or_insert_with(new).clone()
@@ -398,7 +406,7 @@ impl Hub {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let close = Arc::new(Notify::new());
         let cut = Arc::new(AtomicBool::new(false));
-        let coming = {
+        let (coming, flows) = {
             let mut inside = room.lock().await;
             // 部屋の中で確かめ、断るのと行き違いに入れないようにする。
             if self.store.is_denied(&account, &login.id).await? {
@@ -417,7 +425,6 @@ impl Hub {
                 device,
                 login: login.id.clone(),
                 proven: 0,
-                docs: HashSet::new(),
                 out: sender,
                 close: close.clone(),
                 cut: cut.clone(),
@@ -450,11 +457,15 @@ impl Hub {
                 }
             }
             inside.links.push(link);
-            inside.coming.clone()
+            if device.is_some() {
+                inside.flows.enter(id);
+            }
+            (inside.coming.clone(), inside.flows.clone())
         };
         Ok(Seat {
             login: Arc::new(login),
             coming,
+            flows,
             account,
             room,
             id,
@@ -482,6 +493,13 @@ impl Hub {
 
     async fn take_known(&self, seat: &Seat, me: u64, message: ToServer) -> Result<(), Leave> {
         let account = &seat.account;
+        if let ToServer::Live { doc, bytes } = message {
+            if !(SMALLEST..=LIVE).contains(&bytes.len()) {
+                return Err(Leave::Refused(Refusal::Broken));
+            }
+            seat.flows.pass(seat.id, me, doc, bytes);
+            return Ok(());
+        }
         if let ToServer::Prove { token } = message {
             let login = self.login.check(&token).await;
             let login = login.filter(|login| login.account == *account);
@@ -534,16 +552,12 @@ impl Hub {
                         space: Some(Arc::new(space)),
                     });
                 }
-                let mut links = room.links.iter_mut();
-                let link = links.find(|link| link.id == seat.id);
-                if link.is_some_and(|link| link.docs.insert(doc)) {
+                if room.flows.open(seat.id, doc) {
                     room.tell_company(doc, Some(seat.id));
                 }
             }
             ToServer::Close { doc } => {
-                let mut links = room.links.iter_mut();
-                let link = links.find(|link| link.id == seat.id);
-                if link.is_some_and(|link| link.docs.remove(&doc)) {
+                if room.flows.close(seat.id, doc) {
                     room.tell_company(doc, None);
                 }
             }

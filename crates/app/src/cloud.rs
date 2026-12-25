@@ -1,7 +1,8 @@
 //! クラウドとの同期。承認済みの端末で、サーバーと1本の接続を保ち、開いている文書の変更をやり取りする。
 //!
-//! 変更はためてから送る。ほかの端末も同じ文書を開いていれば約1秒、この端末だけなら約5秒ごとに、変えた所だけを
-//! 送る。開いていない作品は、つながったときに1つずつ追いつかせる。
+//! 変更はためてから送る。書く手が1秒止まったときと、書き続けている間の5秒ごとに、変えた所だけを送って残す。
+//! ほかの端末も同じ文書を開いていれば、残す前の文も仮の文として流し、すぐに見せる。
+//! 開いていない作品は、つながったときに1つずつ追いつかせる。
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
@@ -32,10 +33,12 @@ use crate::{
     status::Status,
 };
 
-/// ほかの端末も開いているときに、書いてから送るまで待つ長さ。
-const SHARED: Duration = Duration::from_secs(1);
-/// この端末だけで書いているとき。
-const ALONE: Duration = Duration::from_secs(5);
+/// 書く手が止まってから、送るまで待つ長さ。
+const REST: Duration = Duration::from_secs(1);
+/// 書き続けていても、これより長くは待たない。
+const LONGEST: Duration = Duration::from_secs(5);
+/// ほかの端末も開いているときに、書いている途中の文を流す間隔。
+const FLOW: Duration = Duration::from_millis(100);
 /// 書いた字数など、急がないもの。
 const CALM: Duration = Duration::from_secs(30);
 /// 同じ端末のほかの画面が送るはずの変更が、これだけたっても残っていたら、この画面が送る。
@@ -217,6 +220,10 @@ struct Watched {
     document: WeakEntity<Document>,
     /// 次に送る時刻。
     push: Option<Push>,
+    /// 書いている途中の文を、これから流す。
+    flow: Option<Task<()>>,
+    /// 終わりに流した時刻。
+    flowed: Option<Instant>,
     /// 送るまとまりを、端末に残している。
     staging: bool,
     /// 前に送ったものの返事が届いたら、すぐ次を送る。
@@ -228,6 +235,8 @@ struct Watched {
 
 struct Push {
     at: Instant,
+    /// 書き続けていても、この時刻には送る。
+    limit: Instant,
     urgent: bool,
     _timer: Task<()>,
 }
@@ -503,9 +512,18 @@ impl Cloud {
         self.removing = None;
         for watched in self.watched.values_mut() {
             watched.push = None;
+            watched.flow = None;
             watched.staging = false;
             watched.waiting = false;
             watched.settled = false;
+        }
+        // 続きが届かないので、ほかの端末が書いている途中の文は見せない。
+        for doc in self.watched.keys() {
+            if let Some(document) = self.document(*doc) {
+                document.update(cx, |document, cx| {
+                    document.sync(cx, Replica::clear_drafts);
+                });
+            }
         }
         if self
             .approving
@@ -777,6 +795,9 @@ impl Cloud {
         let events = [
             cx.subscribe(document, move |cloud, _, edited: &Edited, cx| {
                 cloud.push_later(doc, edited.urgent, cx);
+                if edited.urgent {
+                    cloud.flow_later(doc, cx);
+                }
             }),
             cx.subscribe(document, move |cloud, document, followed: &Followed, cx| {
                 if followed.back {
@@ -784,6 +805,7 @@ impl Cloud {
                 } else if document.read(cx).replica().is_pending() {
                     cloud.push_in(ELSEWHERE, doc, false, cx);
                 }
+                cloud.flow_on(doc, cx);
                 cloud.settle(doc, cx);
                 if doc == LIBRARY {
                     cloud.finish_erasing(cx);
@@ -801,6 +823,8 @@ impl Cloud {
         let watched = Watched {
             document: document.downgrade(),
             push: None,
+            flow: None,
+            flowed: None,
             staging: false,
             waiting: false,
             settled: false,
@@ -871,6 +895,7 @@ impl Cloud {
             _ => false,
         };
         let kept = matches!(message, ToClient::Kept { .. });
+        let live = matches!(message, ToClient::Live { .. });
         if matches!(message, ToClient::Opened { .. }) {
             // 前に送り終えなかったものがあれば、この画面が送る。
             document.update(cx, |document, _| document.take_charge());
@@ -879,9 +904,14 @@ impl Cloud {
         let answer = document.update(cx, |document, cx| {
             document.sync(cx, |replica| docs.receive(doc, message, master, replica))
         });
+        if live {
+            // 見せるだけのもので、同期は進んでいない。
+            return;
+        }
         if let Some(answer) = answer {
             self.send(&answer);
         }
+        self.flow_on(doc, cx);
         if now || kept && document.read(cx).replica().has_queue() {
             self.push(doc, cx).detach();
         } else if kept {
@@ -1040,17 +1070,35 @@ impl Cloud {
         cx.notify();
     }
 
-    /// 書いたので、しばらくためてから送る。
+    /// 書いたので、しばらくためてから送る。急ぐものなら、書く手が止まるのを待つ。
     fn push_later(&mut self, doc: Doc, urgent: bool, cx: &mut Context<Self>) {
-        let wait = match (urgent, self.docs.has_others(doc)) {
-            (false, _) => CALM,
-            (true, true) => SHARED,
-            (true, false) => ALONE,
-        };
-        self.push_in(wait, doc, urgent, cx);
+        if !urgent {
+            return self.push_in(CALM, doc, false, cx);
+        }
+        let now = Instant::now();
+        let push = self.watched.get(&doc).and_then(|w| w.push.as_ref());
+        let limit = now + LONGEST;
+        let limit = push.map_or(limit, |push| push.limit.min(limit));
+        self.push_at((now + REST).min(limit), limit, doc, true, cx);
     }
 
+    /// `wait` のあとに送る。もっと早く送ることになっていれば、そのままにする。
     fn push_in(&mut self, wait: Duration, doc: Doc, urgent: bool, cx: &mut Context<Self>) {
+        let at = Instant::now() + wait;
+        let push = self.watched.get(&doc).and_then(|w| w.push.as_ref());
+        if push.is_none_or(|push| push.at > at) {
+            self.push_at(at, at, doc, urgent, cx);
+        }
+    }
+
+    fn push_at(
+        &mut self,
+        at: Instant,
+        limit: Instant,
+        doc: Doc,
+        urgent: bool,
+        cx: &mut Context<Self>,
+    ) {
         // つながっていなければ、つないだときに送る。
         if self.sender.is_none() {
             return;
@@ -1058,10 +1106,7 @@ impl Cloud {
         let Some(watched) = self.watched.get_mut(&doc) else {
             return;
         };
-        let at = Instant::now() + wait;
-        if watched.push.as_ref().is_some_and(|push| push.at <= at) {
-            return;
-        }
+        let wait = at.saturating_duration_since(Instant::now());
         let timer = cx.background_executor().timer(wait);
         let pushing = cx.spawn(async move |cloud, cx| {
             timer.await;
@@ -1069,10 +1114,52 @@ impl Cloud {
         });
         watched.push = Some(Push {
             at,
+            limit,
             urgent,
             _timer: pushing,
         });
         cx.notify();
+    }
+
+    /// 書いている途中の文を、ほかの端末に流す。続けて書いている間は、[`FLOW`] ごとにまとめる。
+    fn flow_later(&mut self, doc: Doc, cx: &mut Context<Self>) {
+        if !self.docs.has_others(doc) {
+            return;
+        }
+        let Some(watched) = self.watched.get_mut(&doc) else {
+            return;
+        };
+        if watched.flow.is_some() {
+            return;
+        }
+        let since = watched.flowed.map_or(FLOW, |flowed| flowed.elapsed());
+        let timer = cx.background_executor().timer(FLOW.saturating_sub(since));
+        watched.flow = Some(cx.spawn(async move |cloud, cx| {
+            timer.await;
+            let _ = cloud.update(cx, |cloud, cx| {
+                if let Some(watched) = cloud.watched.get_mut(&doc) {
+                    (watched.flow, watched.flowed) = (None, Some(Instant::now()));
+                }
+                cloud.flow(doc, cx);
+            });
+        }));
+    }
+
+    /// 流してある文を、残ったあとの様子に合わせる。
+    fn flow_on(&mut self, doc: Doc, cx: &mut Context<Self>) {
+        if self.docs.is_flowing(doc) {
+            self.flow(doc, cx);
+        }
+    }
+
+    fn flow(&mut self, doc: Doc, cx: &mut Context<Self>) {
+        let Some(document) = self.document(doc) else {
+            return;
+        };
+        let (me, replica) = (self.identity.device, document.read(cx).replica());
+        if let Some(live) = self.docs.flow(doc, me, replica) {
+            self.send(&live);
+        }
     }
 
     /// ためた変更を、端末に残し終えてから送る。返したものは、送ると終わる。

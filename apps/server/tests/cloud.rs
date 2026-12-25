@@ -93,6 +93,7 @@ fn main() {
         unfinished_messages_have_a_limit,
         devices_that_do_not_read_share_what_is_sent,
         many_accounts_are_saved_together,
+        what_is_being_written_is_shown_before_it_is_kept,
     ];
     let trials = trials
         .into_iter()
@@ -404,6 +405,31 @@ impl Writer {
         }
         if let Some(message) = self.docs.compact(WORK, &self.replica) {
             self.wire.send(&message).await;
+        }
+    }
+
+    /// ほかの端末も開いていると分かるまで待つ。
+    async fn meet(&mut self) {
+        while !self.docs.has_others(WORK) {
+            let message = self.wire.next().await.expect("切れた");
+            self.take(message).await;
+        }
+    }
+
+    /// 書いている途中の文を流す。
+    async fn flow(&mut self) {
+        let live = self
+            .docs
+            .flow(WORK, self.identity.device, &self.replica)
+            .expect("流すものが無い");
+        self.wire.send(&live).await;
+    }
+
+    /// `text` が見えるまで受け取る。
+    async fn see(&mut self, text: &str) {
+        while self.text() != text {
+            let message = self.wire.next().await.expect("切れた");
+            self.take(message).await;
         }
     }
 
@@ -903,10 +929,7 @@ async fn what_one_device_writes_reaches_the_other(world: World) {
     let mut b = Writer::open(&world, theirs).await;
     b.settle().await;
     assert_eq!(b.text(), "海\n空");
-    while !b.docs.has_others(WORK) {
-        let message = b.wire.next().await.unwrap();
-        b.take(message).await;
-    }
+    b.meet().await;
 
     a.write("青い海\n空");
     a.settle().await;
@@ -942,6 +965,51 @@ async fn what_one_device_writes_reaches_the_other(world: World) {
                 .all(|row| !row.windows(sea.len()).any(|at| at == sea))
         );
     }
+}
+
+/// 残す前の文が、ほかの端末の保存も待たずに届き、残らずに切れたら消える。
+async fn what_is_being_written_is_shown_before_it_is_kept(world: World) {
+    let (mine, recovery) = world.found().await;
+    let two = second(&world, &mine, &recovery, 2).await;
+    let three = second(&world, &mine, &recovery, 3).await;
+    let mut a = Writer::open(&world, mine).await;
+    a.replica.add(EPISODE, Parent::Root);
+    a.write("海\n空");
+    a.settle().await;
+    let mut b = Writer::open(&world, two).await;
+    b.settle().await;
+    let mut c = Writer::open(&world, three).await;
+    c.settle().await;
+    a.meet().await;
+    b.meet().await;
+
+    // 端末3の保存が、データベースで止まっている。
+    let pool = world.pool().await;
+    let mut stuck = pool.begin().await.unwrap();
+    let lock = "lock table fuminel.batches in access exclusive mode";
+    stuck.execute(lock).await.unwrap();
+    c.write("海\n空と雲");
+    c.push().await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    a.write("青い海\n空");
+    a.flow().await;
+    b.see("青い海\n空").await;
+    assert!(b.replica.seq() == 1 && !b.replica.is_pending());
+    stuck.rollback().await.unwrap();
+    b.see("青い海\n空と雲").await;
+
+    // 残ったら、流した文は要らなくなる。
+    a.settle().await;
+    b.catch_up(a.replica.seq()).await;
+    a.flow().await;
+    a.write("赤い海\n空と雲");
+    a.flow().await;
+    b.see("赤い海\n空と雲").await;
+
+    // 残す前に切れたら、残っている文に戻る。
+    drop(a);
+    b.see("青い海\n空と雲").await;
+    assert!(b.replica.split().count() == 0 && !b.replica.is_pending());
 }
 
 /// 3台がでたらめに書き、切れ、つなぎ直しても、終わりには同じ中身になる。

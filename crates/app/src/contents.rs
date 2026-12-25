@@ -232,16 +232,6 @@ impl Contents {
             .unwrap_or_default()
     }
 
-    /// 話の本文。
-    pub fn text(&self, id: Id) -> SharedString {
-        let episodes = self.chapters.iter().flat_map(|chapter| &chapter.episodes);
-        episodes
-            .into_iter()
-            .find(|episode| episode.entry.id == id)
-            .map(|episode| episode.text.clone())
-            .unwrap_or_default()
-    }
-
     /// 話の本文を書き換えられない。
     pub fn locked(&self, id: Id) -> bool {
         self.chapters.iter().any(|chapter| {

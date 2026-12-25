@@ -140,6 +140,15 @@ impl DocKey {
         Some((None, open(b"batch")?))
     }
 
+    /// 端末 `device` が書いている途中の文に封をする。残さずに、ほかの端末に流すだけのもの。
+    pub fn seal_live(&self, device: u64, bytes: &[u8]) -> Vec<u8> {
+        seal::seal(&self.seal, &self.live(device), bytes, BATCH_UNIT - 41)
+    }
+
+    pub fn open_live(&self, device: u64, sealed: &[u8]) -> Option<Vec<u8>> {
+        self.open(&self.live(device), sealed)
+    }
+
     /// `seq` 番までの変更を当てた、中身の部分 `name` に封をする。
     pub fn seal_part(&self, name: &str, seq: u64, bytes: &[u8]) -> Vec<u8> {
         seal::seal(
@@ -176,6 +185,11 @@ impl DocKey {
     fn batch(&self, about: &[u8], device: u64, count: u64) -> Vec<u8> {
         let numbers = [self.doc, device, count].map(u64::to_be_bytes);
         [about, numbers.as_flattened()].concat()
+    }
+
+    fn live(&self, device: u64) -> Vec<u8> {
+        let numbers = [self.doc, device].map(u64::to_be_bytes);
+        [b"live", numbers.as_flattened()].concat()
     }
 
     fn manifest(&self, seq: u64) -> Vec<u8> {

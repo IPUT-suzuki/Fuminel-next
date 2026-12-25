@@ -338,6 +338,21 @@ const cloudTests = {
     await page.keyboard.insertText('名前はまだ無い。')
     await until('続きが、2台目に届く', () => kept(other, '名前はまだ無い。'))
 
+    // 書き続けている間も、残す前の文が2台目に出る。残ったあとも、同じ文になる。
+    await page.keyboard.press('Enter')
+    const writing = (async () => {
+      for (const letter of 'とんと見当がつかぬ') {
+        await page.keyboard.insertText(letter)
+        await page.waitForTimeout(400)
+      }
+    })()
+    await page.waitForTimeout(1500)
+    assert.match(await shown(other), /名前はまだ無い。\nとんと/)
+    assert.equal(await kept(other, 'とんと'), false)
+    await writing
+    await until('書き終えた文が、2台目に届く', () => kept(other, 'とんと見当がつかぬ'))
+    assert.match(await shown(other), /名前はまだ無い。\nとんと見当がつかぬ$/)
+
     // つながっていない間に、同じ段落を別々に書く。
     await context.setOffline(true)
     await page.keyboard.insertText('どこで生れたか')

@@ -6,6 +6,7 @@
 //! 2. 端末は、ログインの印と、その値への署名を送る（[`ToServer::Hello`]）
 //! 3. 承認済みの端末なら [`ToClient::Welcome`]、まだなら [`ToClient::New`] が返る
 //! 4. 端末は、文書を開いて続きを受け取り（[`ToServer::Open`]）、変更を送る（[`ToServer::Push`]）
+//! 5. ほかの端末も同じ文書を開いていれば、書いている途中の文も流す（[`ToServer::Live`]）
 //!
 //! 中身の封は `fuminel-crypto` がする。サーバーに見えるのは、番号と大きさだけ。
 
@@ -16,11 +17,13 @@ use fuminel_crypto::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// 形を変えたら増やす。サーバーと違えば、画面を読み直してもらう。
-pub const VERSION: u16 = 6;
+pub const VERSION: u16 = 7;
 /// 端末から送る1つのかたまりの上限。これより大きいものは分けて送る。
 pub const CHUNK: usize = 64 << 10;
 /// 端末から送る1つの全体の上限。
 pub const LARGEST: usize = 32 << 20;
+/// すぐ流す文の上限。これより大きければ流さず、残してから届ける。
+pub const LIVE: usize = 32 << 10;
 /// サーバーから送る1つのかたまりの上限。これより大きいものは、[`ToClient::Part`] に分けて送る。
 pub const PIECE: usize = 256 << 10;
 /// 承認の頼みを待つ時間（秒）。
@@ -71,6 +74,13 @@ pub enum ToServer {
     Push {
         doc: Doc,
         count: u64,
+        bytes: Vec<u8>,
+    },
+    /// 書いている途中の文を、同じ文書を開いているほかの端末に流す。サーバーは残さない。
+    ///
+    /// まだ残っていない文のすべてを毎回入れるので、途中のものが抜けても、次のもので正しくなる。
+    Live {
+        doc: Doc,
         bytes: Vec<u8>,
     },
     /// クラウドの部分を、`seq` 番までの変更を当てたものに替える。
@@ -268,6 +278,15 @@ pub enum ToClient {
         doc: Doc,
         sealed: Sealed,
     },
+    /// ほかの端末が書いている途中の文。同じ接続から前に届いたものと替える。
+    Live {
+        doc: Doc,
+        /// 送ってきた接続の番号と、その端末。
+        link: u64,
+        device: u64,
+        /// 空なら、その接続は切れたか、文書を閉じた。
+        bytes: Vec<u8>,
+    },
     /// 送ったまとまりに番号が付き、クラウドに残った。
     Kept {
         doc: Doc,
@@ -362,6 +381,7 @@ impl ToClient {
         match self {
             Self::Opened { doc, .. }
             | Self::Batch { doc, .. }
+            | Self::Live { doc, .. }
             | Self::Kept { doc, .. }
             | Self::Stale { doc }
             | Self::Full { doc }
