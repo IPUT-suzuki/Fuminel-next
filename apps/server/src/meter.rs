@@ -65,7 +65,15 @@ impl Bucket {
 #[derive(Default)]
 pub struct Quotas {
     knocks: Mutex<HashMap<String, Bucket>>,
-    reads: Mutex<HashMap<Account, Bucket>>,
+    reads: Mutex<HashMap<Reader, Bucket>>,
+}
+
+/// 読み出した量を、だれの分として数えるか。
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum Reader {
+    Account(Account),
+    /// 端末の証明ができなかったログイン。アカウントの分にすると、ログインだけを持つ人が、持ち主を締め出せる。
+    Login(String),
 }
 
 /// `key` の残りを使う。もう戻りきったものは片付ける。
@@ -91,19 +99,20 @@ impl Quotas {
         })
     }
 
-    fn reads<R>(&self, account: &Account, space: u64, act: impl FnOnce(&mut Bucket) -> R) -> R {
+    fn reads<R>(&self, reader: &Reader, space: u64, act: impl FnOnce(&mut Bucket) -> R) -> R {
         let size = space.max(SPACE) as f64 * READS;
-        with(&self.reads, *account, || Bucket::new(size, size / DAY), act)
+        let new = || Bucket::new(size, size / DAY);
+        with(&self.reads, reader.clone(), new, act)
     }
 
     /// データベースから `size` バイトまでを読む前に呼ぶ。読み出しすぎていれば `false`。`space` は、アカウントの容量。
-    pub fn may_read(&self, account: &Account, space: u64, size: u64) -> bool {
-        self.reads(account, space, |bucket| bucket.fill() >= size as f64)
+    pub fn may_read(&self, reader: &Reader, space: u64, size: u64) -> bool {
+        self.reads(reader, space, |bucket| bucket.fill() >= size as f64)
     }
 
     /// `size` バイト読んだ。
-    pub fn has_read(&self, account: &Account, space: u64, size: usize) {
-        self.reads(account, space, |bucket| bucket.take(size as f64));
+    pub fn has_read(&self, reader: &Reader, space: u64, size: usize) {
+        self.reads(reader, space, |bucket| bucket.take(size as f64));
     }
 }
 
@@ -157,17 +166,17 @@ mod tests {
         assert!((0..60).all(|_| quotas.knock("a")));
         assert!(!quotas.knock("a") && quotas.knock("b"));
 
-        let (one, two) = ([1; 16], [2; 16]);
-        let read = |account, space: u64| {
-            let may = quotas.may_read(account, space, space);
-            quotas.has_read(account, space, space as usize);
+        let (one, two) = (Reader::Account([1; 16]), Reader::Login("a".into()));
+        let read = |reader, space: u64| {
+            let may = quotas.may_read(reader, space, space);
+            quotas.has_read(reader, space, space as usize);
             may
         };
         assert!((0..5).all(|_| read(&one, SPACE)));
         assert!(!quotas.may_read(&one, SPACE, SPACE / 10));
         assert!(quotas.may_read(&two, SPACE, SPACE));
         // 容量の大きいアカウントは、その分だけ多く読める。
-        let three = [3; 16];
+        let three = Reader::Account([3; 16]);
         assert!((0..5).all(|_| read(&three, SPACE * 50)));
         // 使いすぎたら、戻るまで何も読めない。
         quotas.has_read(&two, SPACE, 600_000_000);

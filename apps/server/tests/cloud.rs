@@ -97,6 +97,9 @@ fn main() {
         reading_and_connecting_too_much_is_refused,
         only_the_device_itself_changes_when_it_was_seen,
         nothing_is_lost_when_things_fall,
+        a_number_past_the_end_is_refused,
+        what_a_false_device_reads_is_counted,
+        a_silent_database_line_does_not_stop_everyone,
     ];
     let trials = trials
         .into_iter()
@@ -1542,17 +1545,18 @@ async fn a_device_that_does_not_read_is_cut(world: World) {
     };
     wire.send(&push).await;
     while !matches!(wire.next().await, Some(ToClient::Kept { .. })) {}
-    // 30MB の文書を、受け取らずに何度も頼む。
-    for _ in 0..12 {
-        wire.send(&ToServer::Open { doc: WORK, seq: 0 }).await;
-    }
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    // 30MB の文書を、受け取らずに何度も頼む。1つのアカウントが受け取りかけにできるのは、96MiB まで。
+    let mut wires = Vec::new();
     let mut opened = 0;
-    while let Ok(Some(Ok(_))) = timeout(Duration::from_secs(5), wire.0.next()).await {
-        opened += 1;
+    for _ in 0..6 {
+        let (mut wire, _) = world.known(&mine).await;
+        wire.send(&ToServer::Open { doc: WORK, seq: 0 }).await;
+        // 届き始めだけを見る。断られたときは、とても小さい。
+        let first = wire.0.next().await.unwrap().unwrap();
+        opened += usize::from(first.len() > 1_000);
+        wires.push(wire);
     }
-    // 大きなものは、分けて届く。
-    assert!(opened < 12 * 30 * 4, "{opened}");
+    assert_eq!(opened, 3);
 }
 
 /// 送り終えない接続も、大きさの枠を使い、期限が来るまでに枠を超えたら切られる。
@@ -1593,7 +1597,7 @@ async fn devices_that_do_not_read_share_what_is_sent(world: World) {
         lazy.push(wire);
     }
     let (mut wire, _) = world.known(&mine).await;
-    for count in 1..=10 {
+    async fn push(wire: &mut Wire, count: u64) {
         let bytes: Vec<u8> = (0..134).flat_map(|_| random::<60_000>()).collect();
         let push = ToServer::Push {
             doc: WORK,
@@ -1602,6 +1606,31 @@ async fn devices_that_do_not_read_share_what_is_sent(world: World) {
         };
         wire.send(&push).await;
         while !matches!(wire.next().await, Some(ToClient::Kept { .. })) {}
+    }
+    /// 切れるまでに届いた変更の数。`most` まで数える。
+    async fn batches(wire: &mut Wire, most: usize) -> usize {
+        let mut count = 0;
+        while count < most
+            && let Some(message) = wire.next().await
+        {
+            count += usize::from(matches!(message, ToClient::Batch { .. }));
+        }
+        count
+    }
+    // 8MB を6個。1つを分け合うので、枠（96MiB）に収まり、だれも切られない。
+    for count in 1..=6 {
+        push(&mut wire, count).await;
+    }
+    assert_eq!(batches(&mut lazy.pop().unwrap(), 6).await, 6);
+    // もう1台が初めから読むと、枠の残りは少ない。残りの9台は、受け取らないままなので切られる。
+    let (mut late, _) = world.known(&mine).await;
+    late.send(&ToServer::Open { doc: WORK, seq: 0 }).await;
+    late.0.next().await.unwrap().unwrap();
+    for count in 7..=9 {
+        push(&mut wire, count).await;
+    }
+    for mut wire in lazy {
+        assert!(batches(&mut wire, 9).await < 9);
     }
     // 送った端末は切られず、続けられる。
     wire.send(&ToServer::Close { doc: WORK }).await;
@@ -1852,4 +1881,104 @@ async fn nothing_is_lost_when_things_fall(mut world: World) {
         sqlx::query_as(sql).fetch_one(&pool).await.unwrap();
     assert_eq!((used, gaps), (real, 0));
     assert!(base > 0, "部分を1度も替えていない");
+}
+
+/// 番号は、データベースに入る大きさまで。超えたものを、初めから全部という意味に取り違えない。
+async fn a_number_past_the_end_is_refused(world: World) {
+    let (mine, _) = world.found().await;
+    for (seq, refused) in [(i64::MAX as u64, false), (1 << 63, true), (u64::MAX, true)] {
+        let (mut wire, _) = world.known(&mine).await;
+        wire.send(&ToServer::Open { doc: WORK, seq }).await;
+        let first = wire.next().await;
+        match refused {
+            true => assert_eq!(first, Some(ToClient::Refused(Refusal::Broken))),
+            false => assert!(matches!(first, Some(ToClient::Opened { .. })), "{first:?}"),
+        }
+    }
+}
+
+/// 端末の証明ができなかったときに読んだ量も数える。持ち主の分にはしない。
+async fn what_a_false_device_reads_is_counted(world: World) {
+    let (mine, _) = world.found().await;
+    // 一覧を約16MB にする。
+    let large = "insert into fuminel.docs (account, id, erased, base_mark)
+        select id, 1000, true, decode(repeat('00', 8000000), 'hex') from fuminel.accounts";
+    world.pool().await.execute(large).await.unwrap();
+    let token = world.token(&mine.account);
+    let false_one = identity(mine.account, mine.device, Master::new());
+    let mut read = 0;
+    loop {
+        let (mut wire, nonce) = world.dial().await;
+        wire.send(&false_one.hello(&nonce, token.clone())).await;
+        match wire.next().await {
+            Some(ToClient::Refused(Refusal::Unknown)) => read += 1,
+            other => break assert_eq!(other, Some(ToClient::Refused(Refusal::TooMany))),
+        }
+    }
+    // つなぐ回数の上限（60回）より先に、読んだ量で断る。
+    assert!((20..50).contains(&read), "{read}");
+    let (_, first) = world.known(&mine).await;
+    assert!(matches!(first, ToClient::Welcome { .. }), "{first:?}");
+}
+
+/// データベースとの線が、切れたと知らされずに途切れても、前の接続に引きずられずに始め直せる。
+async fn a_silent_database_line_does_not_stop_everyone(world: World) {
+    // データベースとの間に、黙らせることのできる中継を置く。
+    let (rest, name) = world.database.rsplit_once('/').unwrap();
+    let (login, host) = rest.rsplit_once('@').unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = listener.local_addr().unwrap();
+    let (silent, listening) = tokio::sync::watch::channel(false);
+    let host = host.to_owned();
+    tokio::spawn(async move {
+        loop {
+            let (mut near, _) = listener.accept().await.unwrap();
+            let mut far = tokio::net::TcpStream::connect(&host).await.unwrap();
+            let mut silent = listening.clone();
+            silent.mark_unchanged();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
+                    // どちらも閉じないで、何も通さなくする。
+                    _ = silent.changed() => std::future::pending::<()>().await,
+                }
+            });
+        }
+    });
+    let _ = world.end.send(());
+    let database = format!("{login}@{relay}/{name}");
+    let (address, _end) = sync(&world.auth, &database).await;
+    until_open(&address).await;
+    let world = World {
+        address,
+        end: oneshot::channel().0,
+        ..world
+    };
+    let (mine, _) = world.found().await;
+    let again = Identity::from_bytes(&mine.to_bytes()).unwrap();
+    let mut writer = Writer::open(&world, mine).await;
+    writer.settle().await;
+
+    // いまある接続だけが黙る。新しい接続は通る。
+    silent.send_replace(true);
+    let start = tokio::time::Instant::now();
+    while is_open(&world.address).await {
+        assert!(
+            start.elapsed() < Duration::from_secs(15),
+            "途切れたことに気づかない"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    while !is_open(&world.address).await {
+        assert!(start.elapsed() < Duration::from_secs(40), "始め直せない");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // 前の接続を待たずに、すぐ読める。
+    let start = tokio::time::Instant::now();
+    Writer::open(&world, again).await.settle().await;
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
 }

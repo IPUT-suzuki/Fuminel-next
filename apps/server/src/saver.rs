@@ -5,14 +5,14 @@
 
 use std::{sync::Arc, time::Duration};
 
-use sqlx::{PgConnection, PgPool, Postgres, pool::PoolConnection};
+use sqlx::{PgConnection, Postgres, pool::PoolConnection};
 use tokio::{
     sync::{Mutex, mpsc, oneshot},
     time::timeout,
 };
 use uuid::Uuid;
 
-use crate::store::Result;
+use crate::store::{Pool, Result};
 
 /// 一度にまとめる数。
 const MOST: usize = 64;
@@ -40,12 +40,12 @@ type Waiting = (Save, oneshot::Sender<Result<()>>);
 
 #[derive(Clone)]
 pub struct Saver {
-    pool: PgPool,
+    pool: Pool,
     queue: mpsc::Sender<Waiting>,
 }
 
 impl Saver {
-    pub fn new(pool: PgPool) -> Self {
+    pub fn new(pool: Pool) -> Self {
         let (queue, waiting) = mpsc::channel(MOST);
         let waiting = Arc::new(Mutex::new(waiting));
         for _ in 0..WORKERS {
@@ -57,7 +57,7 @@ impl Saver {
     /// 残し終えてから返す。
     pub async fn save(&self, save: Save) -> Result<()> {
         if save.bytes.len() > LARGE {
-            let mut connection = self.pool.acquire().await?;
+            let mut connection = self.pool.get().acquire().await?;
             return write(&mut connection, &[save]).await;
         }
         let (answer, answered) = oneshot::channel();
@@ -67,7 +67,7 @@ impl Saver {
     }
 }
 
-async fn work(pool: PgPool, waiting: Arc<Mutex<mpsc::Receiver<Waiting>>>) {
+async fn work(pool: Pool, waiting: Arc<Mutex<mpsc::Receiver<Waiting>>>) {
     let mut group = Vec::new();
     // 返すたびに確かめる1往復を省くために、次が並んでいる間は、同じ接続を持ち続ける。
     let mut held: Option<PoolConnection<Postgres>> = None;
@@ -83,7 +83,7 @@ async fn work(pool: PgPool, waiting: Arc<Mutex<mpsc::Receiver<Waiting>>>) {
         let saving = async {
             let connection = match &mut held {
                 Some(connection) => connection,
-                None => held.insert(pool.acquire().await?),
+                None => held.insert(pool.get().acquire().await?),
             };
             write(connection, &saves).await
         };
@@ -98,8 +98,9 @@ async fn work(pool: PgPool, waiting: Arc<Mutex<mpsc::Receiver<Waiting>>>) {
             Err(sqlx::Error::Database(_)) if saves.len() > 1 => {
                 held = None;
                 for (answer, save) in answers.into_iter().zip(saves) {
-                    let saved = async { write(&mut *pool.acquire().await?, &[save]).await };
-                    let _ = answer.send(saved.await);
+                    let saving = async { write(&mut *pool.get().acquire().await?, &[save]).await };
+                    let saved = timeout(PATIENCE, saving).await;
+                    let _ = answer.send(saved.unwrap_or(Err(sqlx::Error::PoolTimedOut)));
                 }
             }
             // つながらないときは、待つだけ長くなるので、やり直さない。端末がつなぎ直して、続きから送る。

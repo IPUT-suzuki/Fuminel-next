@@ -11,6 +11,8 @@ use fuminel_protocol::{Doc, Mark, Usage};
 
 /// 中身の無い行もデータベースの場所を使うので、1行をこれだけに数える。
 const ROW: u64 = 256;
+/// 1つのアカウントで作れる文書の数。消したものも、行が残るので数える。台帳とつなぐときの一覧の大きさを、これで限る。
+const DOCS: usize = 10_000;
 
 pub struct Ledger {
     pub space: u64,
@@ -63,6 +65,8 @@ pub enum Never {
     Stale,
     /// 完全に消した文書。
     Erased,
+    /// 文書が多すぎて、新しく作れない。
+    Full,
 }
 
 impl Line {
@@ -151,6 +155,9 @@ impl Ledger {
         let line = self.docs.get(&doc);
         if line.is_some_and(|line| line.erased) {
             return Err(Never::Erased);
+        }
+        if line.is_none() && self.docs.len() >= DOCS {
+            return Err(Never::Full);
         }
         let senders = line.and_then(|line| line.senders.as_ref());
         let last = senders.and_then(|senders| senders.get(&device));
@@ -245,6 +252,18 @@ mod tests {
         assert!(ledger.is_erased(7) && !ledger.has(7));
         assert_eq!(ledger.usage().used, 256);
         assert_eq!(ledger.next(7, 1, 1, 600), Err(Never::Erased));
+    }
+
+    #[test]
+    fn erased_documents_count_towards_how_many_can_be_made() {
+        let mut ledger = Ledger::new(100_000_000, &[]);
+        for doc in 0..DOCS as Doc {
+            let next = ledger.next(doc, 1, 1, 600).unwrap();
+            ledger.keep(doc, 1, 1, next);
+            ledger.erase(doc);
+        }
+        assert_eq!(ledger.next(DOCS as Doc, 1, 1, 600), Err(Never::Full));
+        assert_eq!(ledger.next(0, 1, 1, 600), Err(Never::Erased));
     }
 
     #[test]

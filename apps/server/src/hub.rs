@@ -22,13 +22,16 @@ use fuminel_protocol::{
     Doc, LABEL_LENGTH, LIBRARY, LIVE, MANIFEST, NewDevice, Opened, PAIRING_SECONDS, Refusal,
     SIGN_HELLO, SIGN_RECOVER, Sealed, Tag, ToClient, ToServer, encode, signed,
 };
-use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, mpsc};
+use tokio::{
+    sync::{Mutex, MutexGuard, Notify, OwnedSemaphorePermit, Semaphore, mpsc},
+    time::timeout,
+};
 
 use crate::{
     flow::Flows,
     ledger::{Ledger, Never, Next},
     login::{Login, Session, is_proven},
-    meter::Quotas,
+    meter::{Quotas, Reader},
     store::{Added, Replaced, Store, Words},
 };
 
@@ -66,6 +69,9 @@ const WRAPPED: usize = 16 << 10;
 const HOLDER: usize = 2048;
 /// 承認する端末の返事の大きさの上限。
 const CLAIM: usize = 2048;
+/// 部屋の中で、データベースの返事を待つ長さ。データベースの側の期限（30秒）と、まとめて保存する係の期限（35秒）より
+/// 長くする。線が黙って途切れても、同じアカウントのほかの端末を待たせ続けない。
+const PATIENCE: Duration = Duration::from_secs(40);
 
 pub struct Hub {
     pub store: Store,
@@ -444,78 +450,83 @@ impl Hub {
         let cut = Arc::new(AtomicBool::new(false));
         let (coming, flows) = {
             let mut inside = room.lock().await;
-            let same = |link: &&Link| link.device.is_some() == device.is_some();
-            let count = inside.links.iter().filter(same).count();
-            if device.is_some() && count >= LINKS {
-                return Err(Leave::Refused(Refusal::TooMany));
-            }
-            if device.is_none() && count >= STRANGERS {
-                inside.make_seat(&login.id);
-            }
-            let link = Link {
-                id,
-                device,
-                login: login.id.clone(),
-                proven: 0,
-                out: sender,
-                close: close.clone(),
-                cut: cut.clone(),
+            let entering = async {
+                let same = |link: &&Link| link.device.is_some() == device.is_some();
+                let count = inside.links.iter().filter(same).count();
+                if device.is_some() && count >= LINKS {
+                    return Err(Leave::Refused(Refusal::TooMany));
+                }
+                if device.is_none() && count >= STRANGERS {
+                    inside.make_seat(&login.id);
+                }
+                let link = Link {
+                    id,
+                    device,
+                    login: login.id.clone(),
+                    proven: 0,
+                    out: sender,
+                    close: close.clone(),
+                    cut: cut.clone(),
+                };
+                match proof {
+                    // 断ったログインかは、部屋の中で確かめ、断るのと行き違いに入れないようにする。
+                    None => {
+                        if self.store.is_denied(&account, &login.id).await? {
+                            return Err(Leave::Refused(Refusal::Login));
+                        }
+                        let exists = self.store.recovery(&account).await?.is_some();
+                        link.send(&ToClient::New { exists });
+                    }
+                    Some((device, signature)) => {
+                        let readers = (Reader::Account(account), Reader::Login(login.id.clone()));
+                        if !self.quotas.may_read(&readers.0, inside.space, 0)
+                            || !self.quotas.may_read(&readers.1, 0, 0)
+                        {
+                            return Err(Leave::Refused(Refusal::TooMany));
+                        }
+                        let overview = self.store.overview(&account, device, &login.id).await?;
+                        let overview = overview.ok_or(Leave::Refused(Refusal::Unknown))?;
+                        // 端末の証明を確かめるまでは、何も伝えず、何も変えない。
+                        let proven = overview.public.as_ref().is_some_and(|public| {
+                            let message = signed(&nonce, &account, device, public);
+                            verify(public, SIGN_HELLO, &message, &signature)
+                        });
+                        if !proven || overview.denied {
+                            self.quotas.has_read(&readers.1, 0, overview.size);
+                            return Err(Leave::Refused(match proven {
+                                true => Refusal::Login,
+                                false if overview.removed => Refusal::Removed,
+                                false => Refusal::Unknown,
+                            }));
+                        }
+                        self.quotas
+                            .has_read(&readers.0, overview.ledger.space, overview.size);
+                        self.store.see(&account, device);
+                        inside.space = overview.ledger.space;
+                        let now = Instant::now();
+                        inside.asks.retain(|ask| ask.until > now);
+                        let asks = inside.asks.iter().filter(|ask| ask.approver.is_none());
+                        let welcome = ToClient::Welcome {
+                            docs: overview.docs,
+                            usage: overview.ledger.usage(),
+                            devices: overview.devices,
+                            asks: asks
+                                .map(|ask| (ask.request.clone(), ask.label.clone()))
+                                .collect(),
+                            recovery: sha256(&overview.recovery),
+                            keys: overview.keys,
+                        };
+                        inside.ledger = Some(overview.ledger);
+                        inside.tell([&link].into_iter(), &welcome);
+                    }
+                }
+                inside.links.push(link);
+                if device.is_some() {
+                    inside.flows.enter(id);
+                }
+                Ok((inside.coming.clone(), inside.flows.clone()))
             };
-            match proof {
-                // 断ったログインかは、部屋の中で確かめ、断るのと行き違いに入れないようにする。
-                None => {
-                    if self.store.is_denied(&account, &login.id).await? {
-                        return Err(Leave::Refused(Refusal::Login));
-                    }
-                    let exists = self.store.recovery(&account).await?.is_some();
-                    link.send(&ToClient::New { exists });
-                }
-                Some((device, signature)) => {
-                    if !self.quotas.may_read(&account, inside.space, 0) {
-                        return Err(Leave::Refused(Refusal::TooMany));
-                    }
-                    let overview = self.store.overview(&account, device, &login.id).await?;
-                    let overview = overview.ok_or(Leave::Refused(Refusal::Unknown))?;
-                    // 端末の証明を確かめるまでは、何も伝えず、何も変えない。
-                    let Some(public) = &overview.public else {
-                        return Err(Leave::Refused(match overview.removed {
-                            true => Refusal::Removed,
-                            false => Refusal::Unknown,
-                        }));
-                    };
-                    let message = signed(&nonce, &account, device, public);
-                    if !verify(public, SIGN_HELLO, &message, &signature) {
-                        return Err(Leave::Refused(Refusal::Unknown));
-                    }
-                    if overview.denied {
-                        return Err(Leave::Refused(Refusal::Login));
-                    }
-                    self.store.see(&account, device);
-                    inside.space = overview.ledger.space;
-                    let now = Instant::now();
-                    inside.asks.retain(|ask| ask.until > now);
-                    let asks = inside.asks.iter().filter(|ask| ask.approver.is_none());
-                    let welcome = ToClient::Welcome {
-                        docs: overview.docs,
-                        usage: overview.ledger.usage(),
-                        devices: overview.devices,
-                        asks: asks
-                            .map(|ask| (ask.request.clone(), ask.label.clone()))
-                            .collect(),
-                        recovery: sha256(&overview.recovery),
-                        keys: overview.keys,
-                    };
-                    inside.ledger = Some(overview.ledger);
-                    let size = encode(&welcome).len();
-                    self.quotas.has_read(&account, inside.space, size);
-                    inside.tell([&link].into_iter(), &welcome);
-                }
-            }
-            inside.links.push(link);
-            if device.is_some() {
-                inside.flows.enter(id);
-            }
-            (inside.coming.clone(), inside.flows.clone())
+            within(entering).await?
         };
         Ok(Seat {
             login: Arc::new(login),
@@ -565,10 +576,21 @@ impl Hub {
             }
             return Ok(());
         }
-        let mut room = seat.room.lock().await;
+        let room = seat.room.lock().await;
         if room.link(seat.id).is_none_or(|link| link.device.is_none()) {
             return Err(Leave::Refused(Refusal::Removed));
         }
+        within(self.take_in_room(seat, me, room, message)).await
+    }
+
+    async fn take_in_room(
+        &self,
+        seat: &Seat,
+        me: u64,
+        mut room: MutexGuard<'_, Room>,
+        message: ToServer,
+    ) -> Result<(), Leave> {
+        let account = &seat.account;
         let reply = |room: &Room, message: &ToClient| {
             if let Some(link) = room.link(seat.id) {
                 link.send(message);
@@ -592,6 +614,11 @@ impl Hub {
         }
         match message {
             ToServer::Open { doc, seq } => {
+                // データベースの番号は、これより大きくならない。負の数に化けて、どれよりも前だと読まれる。
+                if i64::try_from(seq).is_err() {
+                    return Err(Leave::Refused(Refusal::Broken));
+                }
+                let reader = Reader::Account(*account);
                 let ledger = self.ledger(account, &mut room).await?;
                 let (erased, here) = (ledger.is_erased(doc), ledger.has(doc));
                 let most = ledger.reading(doc, seq);
@@ -603,7 +630,7 @@ impl Hub {
                 // 読む前に、読むかもしれない分の枠を取り、読んだあとで、使わない分を返す。
                 let space = room.going.take(usize::try_from(most).unwrap_or(usize::MAX));
                 let mut space = space.ok_or(Leave::Refused(Refusal::TooMany))?;
-                if !self.quotas.may_read(account, room.space, most) {
+                if !self.quotas.may_read(&reader, room.space, most) {
                     return Err(Leave::Refused(Refusal::TooMany));
                 }
                 let mut opened = Opened::default();
@@ -618,7 +645,7 @@ impl Hub {
                     }
                 }
                 let bytes = encode(&ToClient::Opened { doc, opened });
-                self.quotas.has_read(account, room.space, bytes.len());
+                self.quotas.has_read(&reader, room.space, bytes.len());
                 shrink(&mut space, bytes.len());
                 let bytes = bytes.into();
                 if let Some(link) = room.link(seat.id) {
@@ -956,8 +983,10 @@ impl Hub {
         if let Some(ledger) = room.ledger.take() {
             return Ok(ledger);
         }
-        let ledger = self.store.ledger(account).await?;
+        let (ledger, size) = self.store.ledger(account).await?;
         room.space = ledger.space;
+        self.quotas
+            .has_read(&Reader::Account(*account), room.space, size);
         Ok(ledger)
     }
 
@@ -984,7 +1013,8 @@ impl Hub {
 
     /// 新しい主鍵を渡す相手を、頼んだ端末に伝える。
     async fn tell_holders(&self, room: &Room, seat: &Seat) -> Result<(), Leave> {
-        if !self.quotas.may_read(&seat.account, room.space, 0) {
+        let reader = Reader::Account(seat.account);
+        if !self.quotas.may_read(&reader, room.space, 0) {
             return Err(Leave::Refused(Refusal::TooMany));
         }
         let holders = self.store.holders(&seat.account).await?;
@@ -994,7 +1024,7 @@ impl Hub {
             recovery: holders.recovery,
         };
         let size = encode(&message).len();
-        self.quotas.has_read(&seat.account, room.space, size);
+        self.quotas.has_read(&reader, room.space, size);
         room.tell(room.link(seat.id).into_iter(), &message);
         Ok(())
     }
@@ -1009,12 +1039,21 @@ impl Hub {
     }
 
     async fn take_stranger(&self, seat: &Seat, message: ToServer) -> Result<(), Leave> {
-        let account = &seat.account;
-        let mut room = seat.room.lock().await;
+        let room = seat.room.lock().await;
         // 席を空けるために切られた。
         if room.link(seat.id).is_none() {
             return Err(Leave::Refused(Refusal::TooMany));
         }
+        within(self.take_stranger_in_room(seat, room, message)).await
+    }
+
+    async fn take_stranger_in_room(
+        &self,
+        seat: &Seat,
+        mut room: MutexGuard<'_, Room>,
+        message: ToServer,
+    ) -> Result<(), Leave> {
+        let account = &seat.account;
         let answer = match message {
             ToServer::Create {
                 device,
@@ -1123,11 +1162,19 @@ impl Hub {
     }
 }
 
+/// 部屋の中でデータベースとやり取りする。待ちすぎたら、接続を切って部屋を空ける。書けたか分からないものは、
+/// 端末がつなぎ直して確かめる。
+async fn within<T>(act: impl Future<Output = Result<T, Leave>>) -> Result<T, Leave> {
+    let late = |_| Leave::Trouble("データベースの返事が無い".into());
+    timeout(PATIENCE, act).await.map_err(late)?
+}
+
 /// まとまりを足せないことを、送ってきた端末に伝える。
 fn refusal(doc: Doc, never: Never) -> ToClient {
     match never {
         Never::Stale => ToClient::Stale { doc },
         Never::Erased => ToClient::Erased { doc },
+        Never::Full => ToClient::Full { doc },
     }
 }
 

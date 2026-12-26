@@ -86,7 +86,7 @@ pub struct Cloud {
 pub struct Server {
     app: Router,
     /// 同期の順番を取るための、つなぎ方と、口を開けているか。
-    turn: Option<(PgConnectOptions, watch::Sender<bool>)>,
+    turn: Option<(PgConnectOptions, watch::Sender<bool>, Store)>,
 }
 
 #[derive(Clone)]
@@ -121,6 +121,7 @@ impl Server {
             let options = store::options(&cloud.database, cloud.certificate.as_deref())?;
             let store = Store::open(options.clone()).await?;
             let login = Login::new(auth.clone(), key);
+            let kept = store.clone();
             let open = watch::Sender::new(false);
             let sync = Sync {
                 hub: Arc::new(Hub::new(store, login)),
@@ -132,7 +133,7 @@ impl Server {
             let hub = sync.hub.clone();
             tokio::spawn(async move { hub.login.renew().await });
             app = app.route("/sync", get(connect).with_state(sync));
-            turn = Some((options, open));
+            turn = Some((options, open, kept));
         }
         let policy = HeaderValue::from_str(&policy(&auth))?;
         let doors = Doors::new(REQUESTS);
@@ -159,8 +160,9 @@ impl Server {
     /// `end` まで動かす。終わるときは、同期を切り、送りかけのものを少しだけ待つ。
     pub async fn run(self, listener: TcpListener, end: impl Future<Output = ()>) {
         let (ending, ended) = watch::channel(false);
-        if let Some((options, open)) = self.turn {
-            tokio::spawn(turn::keep(options, open, ended.clone()));
+        if let Some((options, open, store)) = self.turn {
+            let lost = move || store.renew();
+            tokio::spawn(turn::keep(options, open, ended.clone(), lost));
         }
         tokio::spawn(accept(listener, self.app, ended));
         end.await;

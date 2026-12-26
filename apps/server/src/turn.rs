@@ -17,6 +17,9 @@ const LOCK: i64 = 0x0066_756d_696e_656c;
 const CHECK: Duration = Duration::from_secs(1);
 /// データベースの返事を待つ長さ。
 const PATIENCE: Duration = Duration::from_secs(5);
+/// 錠の接続を使わないまま、データベースが切るまでの長さ。持っている間は [`CHECK`] ごとに使う。サーバーが急に
+/// 落ちたり、線が黙って途切れたりしても、前の錠が長く残って、次に始められなくならないようにする。
+const UNUSED: &str = "set idle_session_timeout = '15s'";
 /// 終わるときに、同期の接続が切れるのを待つ長さ。
 const LEAVING: Duration = Duration::from_secs(5);
 
@@ -27,11 +30,12 @@ pub async fn turned(now: &mut watch::Receiver<bool>, to: bool) {
 
 /// 錠を持っている間だけ、`open` を `true` にする。`ended` になったら、接続が切れるのを待って錠を放す。
 ///
-/// 錠の接続が切れたら、いまの同期の接続をすべて切ってから取り直す。
+/// 錠の接続が切れたら、いまの同期の接続をすべて切り、`lost` を呼んでから取り直す。
 pub async fn keep(
     options: PgConnectOptions,
     open: watch::Sender<bool>,
     mut ended: watch::Receiver<bool>,
+    lost: impl Fn(),
 ) {
     let (mut connection, mut held) = (None, false);
     loop {
@@ -50,6 +54,7 @@ pub async fn keep(
                 () = turned(&mut ended, true) => break,
                 () = open.closed() => {}
             }
+            lost();
         } else if now && !held {
             open.send_replace(true);
         }
@@ -80,7 +85,11 @@ async fn check(
 ) -> sqlx::Result<bool> {
     let connection = match connection {
         Some(connection) => connection,
-        None => connection.insert(PgConnection::connect_with(options).await?),
+        None => {
+            let new = connection.insert(PgConnection::connect_with(options).await?);
+            new.execute(UNUSED).await?;
+            new
+        }
     };
     if held {
         connection.execute("select 1").await?;
