@@ -50,14 +50,14 @@ pub async fn serve(
     mut open: watch::Receiver<bool>,
 ) {
     let greeting = tokio::select! {
-        greeting = timeout(GREETING, greet(&mut socket, &hub)) => greeting,
+        greeting = greet(&mut socket, &hub) => greeting,
         () = turned(&mut open, false) => return,
     };
     let mut seat = match greeting {
-        Ok(Some(Ok(seat))) => seat,
-        Ok(Some(Err(leave))) => return refuse(&mut socket, leave).await,
+        Some(Ok(seat)) => seat,
+        Some(Err(leave)) => return refuse(&mut socket, leave).await,
         // 何も言わずに切れたか、遅すぎる。
-        Ok(None) | Err(_) => return,
+        None => return,
     };
     drop(door);
     let Ok(_inside) = inside.try_acquire() else {
@@ -85,16 +85,23 @@ pub async fn serve(
 /// ログインと、端末の証明を確かめる。
 async fn greet(socket: &mut WebSocket, hub: &Hub) -> Option<Result<Seat, Leave>> {
     let nonce: [u8; 32] = random();
-    send(socket, &encode(&ToClient::Challenge(nonce))).await?;
-    let mut joiner = Joiner::default();
-    let hello = loop {
-        match joiner.join(&receive(socket).await?, SMALL) {
-            Ok(None) => {}
-            Ok(Some(hello)) => break hello,
-            Err(refusal) => return Some(Err(Leave::Refused(refusal))),
+    let refused = |refusal| Some(Err(Leave::Refused(refusal)));
+    let asking = async {
+        send(socket, &encode(&ToClient::Challenge(nonce))).await?;
+        let mut joiner = Joiner::default();
+        loop {
+            match joiner.join(&receive(socket).await?, SMALL) {
+                Ok(None) => {}
+                Ok(Some(hello)) => return Some(Ok(hello)),
+                Err(refusal) => return Some(Err(refusal)),
+            }
         }
     };
-    let refused = |refusal| Some(Err(Leave::Refused(refusal)));
+    // このあとの、データベースを待つ間は数えない。一斉につながったときに、確かめかけたものを捨てないようにする。
+    let hello = match timeout(GREETING, asking).await.ok()?? {
+        Ok(hello) => hello,
+        Err(refusal) => return refused(refusal),
+    };
     let ToServer::Hello {
         version,
         token,

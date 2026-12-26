@@ -59,6 +59,8 @@ impl<T> Kept<T> {
 
 /// つながった端末に、初めに知らせること。
 pub struct Overview {
+    /// 断ったログインだった。
+    pub denied: bool,
     pub docs: Vec<(Doc, u64, Option<Mark>)>,
     pub usage: Usage,
     pub devices: Vec<Device>,
@@ -372,67 +374,83 @@ impl Store {
     }
 
     /// 証明の済んだ端末 `device` に、初めに知らせること。最後につないだ時刻も書く。
-    pub async fn overview(&self, account: &Account, device: u64) -> Result<Overview> {
-        let account = uuid(account);
-        let seen = "update fuminel.devices set seen_at = now() where account = $1 and id = $2";
-        let seen = sqlx::query(seen).bind(account).bind(to_db(device));
-        seen.execute(&self.0).await?;
-        let keys = "select a.generation, d.wrapped, d.holder is not null, \
-                           a.recovery_holder is not null \
-                      from fuminel.accounts a left join fuminel.devices d \
-                        on d.account = a.id and d.id = $2 \
-                     where a.id = $1";
-        let keys = sqlx::query_as(keys)
-            .bind(account)
+    ///
+    /// サーバーを入れ替えると、すべての端末が一斉につなぎ直す。遅れないように、1回の問い合わせで済ませる。
+    pub async fn overview(&self, account: &Account, device: u64, login: &str) -> Result<Overview> {
+        let sql = "
+            with denied as (select exists (select 1 from fuminel.denied
+                                            where account = $1 and login = $3) as yes),
+                 seen as (update fuminel.devices set seen_at = now()
+                           where account = $1 and id = $2 and not (select yes from denied))
+            select (select yes from denied) as denied, a.used, a.space, a.recovery_public,
+                   a.generation, me.wrapped, me.holder is not null as registered,
+                   a.recovery_holder is not null as recoverable,
+                   devices.ids as devices, devices.labels, devices.seen,
+                   docs.ids as docs, docs.heads, docs.marks
+              from fuminel.accounts a
+              left join fuminel.devices me on me.account = a.id and me.id = $2
+             cross join lateral
+                   (select coalesce(array_agg(d.id order by d.at desc), '{}') as ids,
+                           coalesce(array_agg(d.label order by d.at desc), '{}') as labels,
+                           coalesce(array_agg(extract(epoch from d.at)::bigint order by d.at desc),
+                                    '{}') as seen
+                      from (select id, label, case when id = $2 then now() else seen_at end as at
+                              from fuminel.devices where account = a.id) d) devices
+             cross join lateral
+                   (select coalesce(array_agg(d.id), '{}') as ids,
+                           coalesce(array_agg(d.head), '{}') as heads,
+                           coalesce(array_agg(case when d.head = d.base then d.base_mark
+                                                   else b.mark end), '{}') as marks
+                      from fuminel.docs d left join fuminel.batches b
+                        on b.account = d.account and b.doc = d.id and b.seq = d.head
+                     where d.account = a.id and not d.erased) docs
+             where a.id = $1";
+        let row = sqlx::query(sql)
+            .bind(uuid(account))
             .bind(to_db(device))
-            .fetch_one(&self.0);
-        let docs = "select d.id, d.head, case when d.head = d.base then d.base_mark else b.mark end
-              from fuminel.docs d left join fuminel.batches b
-                on b.account = d.account and b.doc = d.id and b.seq = d.head
-             where d.account = $1 and not d.erased";
-        let docs = sqlx::query_as(docs).bind(account).fetch_all(&self.0);
-        let recovery =
-            sqlx::query_scalar("select recovery_public from fuminel.accounts where id = $1")
-                .bind(account)
-                .fetch_one(&self.0);
-        type Head = (i64, i64, Option<Vec<u8>>);
-        type Row = (i64, Option<Vec<u8>>, bool, bool);
-        let (docs, usage, devices, recovery, keys): (Vec<Head>, _, _, _, Row) = tokio::try_join!(
-            docs,
-            self.usage_of(account),
-            self.devices_of(account),
-            recovery,
-            keys
-        )?;
-        let (generation, wrapped, registered, recoverable) = keys;
+            .bind(&sha256(login.as_bytes())[..])
+            .fetch_one(&self.0)
+            .await?;
+        let numbers = |name| row.try_get::<Vec<i64>, _>(name);
+        let labels: Vec<String> = row.try_get("labels")?;
+        let marks: Vec<Option<Vec<u8>>> = row.try_get("marks")?;
+        let devices = numbers("devices")?.into_iter().zip(labels);
+        let docs = numbers("docs")?.into_iter().zip(numbers("heads")?);
         Ok(Overview {
+            denied: row.try_get("denied")?,
             docs: docs
-                .into_iter()
-                .map(|(doc, head, mark)| {
+                .zip(marks)
+                .map(|((doc, head), mark)| {
                     let mark = mark.and_then(|mark| mark.try_into().ok());
                     (from_db(doc), from_db(head), mark)
                 })
                 .collect(),
-            usage,
-            devices,
-            recovery,
+            usage: Usage {
+                used: from_db(row.try_get("used")?),
+                limit: from_db(row.try_get("space")?),
+            },
+            devices: devices
+                .zip(numbers("seen")?)
+                .map(|((id, label), seen)| Device {
+                    id: from_db(id),
+                    label,
+                    seen: from_db(seen),
+                })
+                .collect(),
+            recovery: row.try_get("recovery_public")?,
             keys: Keys {
-                generation: from_db(generation),
-                wrapped,
-                registered,
-                recoverable,
+                generation: from_db(row.try_get("generation")?),
+                wrapped: row.try_get("wrapped")?,
+                registered: row.try_get("registered")?,
+                recoverable: row.try_get("recoverable")?,
             },
         })
     }
 
     pub async fn usage(&self, account: &Account) -> Result<Usage> {
-        self.usage_of(uuid(account)).await
-    }
-
-    async fn usage_of(&self, account: Uuid) -> Result<Usage> {
         let (used, limit): (i64, i64) =
             sqlx::query_as("select used, space from fuminel.accounts where id = $1")
-                .bind(account)
+                .bind(uuid(account))
                 .fetch_one(&self.0)
                 .await?;
         Ok(Usage {
@@ -442,14 +460,12 @@ impl Store {
     }
 
     pub async fn devices(&self, account: &Account) -> Result<Vec<Device>> {
-        self.devices_of(uuid(account)).await
-    }
-
-    async fn devices_of(&self, account: Uuid) -> Result<Vec<Device>> {
         let sql = "select id, label, extract(epoch from seen_at)::bigint from fuminel.devices \
                    where account = $1 order by seen_at desc";
-        let devices: Vec<(i64, String, i64)> =
-            sqlx::query_as(sql).bind(account).fetch_all(&self.0).await?;
+        let devices: Vec<(i64, String, i64)> = sqlx::query_as(sql)
+            .bind(uuid(account))
+            .fetch_all(&self.0)
+            .await?;
         let device = |(id, label, seen)| Device {
             id: from_db(id),
             label,

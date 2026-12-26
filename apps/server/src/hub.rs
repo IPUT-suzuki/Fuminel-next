@@ -431,10 +431,6 @@ impl Hub {
         let cut = Arc::new(AtomicBool::new(false));
         let (coming, flows) = {
             let mut inside = room.lock().await;
-            // 部屋の中で確かめ、断るのと行き違いに入れないようにする。
-            if self.store.is_denied(&account, &login.id).await? {
-                return Err(Leave::Refused(Refusal::Login));
-            }
             let same = |link: &&Link| link.device.is_some() == device.is_some();
             let count = inside.links.iter().filter(same).count();
             if device.is_some() && count >= LINKS {
@@ -453,7 +449,11 @@ impl Hub {
                 cut: cut.clone(),
             };
             match device {
+                // 断ったログインかは、部屋の中で確かめ、断るのと行き違いに入れないようにする。
                 None => {
+                    if self.store.is_denied(&account, &login.id).await? {
+                        return Err(Leave::Refused(Refusal::Login));
+                    }
                     let exists = self.store.recovery(&account).await?.is_some();
                     link.send(&ToClient::New { exists });
                 }
@@ -461,7 +461,10 @@ impl Hub {
                     if !self.quotas.may_read(&account, inside.space, 0) {
                         return Err(Leave::Refused(Refusal::TooMany));
                     }
-                    let overview = self.store.overview(&account, device).await?;
+                    let overview = self.store.overview(&account, device, &login.id).await?;
+                    if overview.denied {
+                        return Err(Leave::Refused(Refusal::Login));
+                    }
                     inside.space = overview.usage.limit;
                     // 証明を確かめたあと、ここに来るまでに外されたかもしれない。
                     if overview.devices.iter().all(|each| each.id != device) {
