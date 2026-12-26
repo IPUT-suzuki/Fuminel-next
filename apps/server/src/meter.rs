@@ -1,6 +1,21 @@
-//! 短い間に送りすぎる端末を待たせる。
+//! 短い間に使いすぎる端末やアカウントを、待たせるか断る。
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    hash::Hash,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
+
+use fuminel_crypto::Account;
+
+/// 1回のログインで、続けてつなげる数と、1秒に戻る数。いくつものタブを開いても、電波が何度も切れても足りる。
+const KNOCKS: (f64, f64) = (60., 0.2);
+/// 1つのアカウントが1日に読み出してよい量は、容量のこの倍。1日に何台もの端末を足しても足りる。
+const READS: f64 = 5.;
+/// 容量が小さくても、読み出してよい量はこの容量の分より減らさない。
+const SPACE: u64 = 100_000_000;
+const DAY: f64 = 60. * 60. * 24.;
 
 /// 使った分だけ減り、時間がたつと戻る。
 struct Bucket {
@@ -21,13 +36,74 @@ impl Bucket {
         }
     }
 
-    /// `amount` を使う。足りなければ、待つ長さを返す。
-    fn take(&mut self, amount: f64) -> Duration {
+    /// たった時間の分を戻し、残りを返す。
+    fn fill(&mut self) -> f64 {
         let now = Instant::now();
         let back = (now - self.at).as_secs_f64() * self.refill;
         self.at = now;
-        self.left = (self.left + back).min(self.size) - amount;
+        self.left = (self.left + back).min(self.size);
+        self.left
+    }
+
+    /// `amount` を使う。足りなければ、待つ長さを返す。
+    fn take(&mut self, amount: f64) -> Duration {
+        self.left = self.fill() - amount;
         Duration::from_secs_f64((-self.left / self.refill).max(0.))
+    }
+
+    /// 足りるときだけ、`amount` を使う。
+    fn try_take(&mut self, amount: f64) -> bool {
+        let enough = self.fill() >= amount;
+        if enough {
+            self.left -= amount;
+        }
+        enough
+    }
+}
+
+/// つなぎ直しても戻らない、ログインごとのつなぐ回数と、アカウントごとの読み出した量。
+#[derive(Default)]
+pub struct Quotas {
+    knocks: Mutex<HashMap<String, Bucket>>,
+    reads: Mutex<HashMap<Account, Bucket>>,
+}
+
+/// `key` の残りを使う。もう戻りきったものは片付ける。
+fn with<K: Eq + Hash, R>(
+    all: &Mutex<HashMap<K, Bucket>>,
+    key: K,
+    new: impl FnOnce() -> Bucket,
+    act: impl FnOnce(&mut Bucket) -> R,
+) -> R {
+    let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+    all.retain(|_, bucket| bucket.fill() < bucket.size);
+    act(all.entry(key).or_insert_with(new))
+}
+
+impl Quotas {
+    /// つなぐ。つなぎすぎていれば `false`。アカウントではなくログインごとに数え、ほかのログインを持つ人が、
+    /// 持ち主を締め出せないようにする。
+    pub fn knock(&self, login: &str) -> bool {
+        let (size, refill) = KNOCKS;
+        let new = || Bucket::new(size, refill);
+        with(&self.knocks, login.to_owned(), new, |bucket| {
+            bucket.try_take(1.)
+        })
+    }
+
+    fn reads<R>(&self, account: &Account, space: u64, act: impl FnOnce(&mut Bucket) -> R) -> R {
+        let size = space.max(SPACE) as f64 * READS;
+        with(&self.reads, *account, || Bucket::new(size, size / DAY), act)
+    }
+
+    /// データベースから `size` バイトを読む前に呼ぶ。読み出しすぎていれば `false`。`space` は、アカウントの容量。
+    pub fn may_read(&self, account: &Account, space: u64, size: u64) -> bool {
+        self.reads(account, space, |bucket| bucket.try_take(size as f64))
+    }
+
+    /// 大きさが先に分からないものを、`size` バイト読んだ。
+    pub fn has_read(&self, account: &Account, space: u64, size: usize) {
+        self.reads(account, space, |bucket| bucket.take(size as f64));
     }
 }
 
@@ -73,5 +149,23 @@ mod tests {
         assert!(bucket.take(1.).is_zero());
         assert!(bucket.take(1.).is_zero());
         assert!(bucket.take(1.) > Duration::from_millis(900));
+    }
+
+    #[test]
+    fn what_is_used_comes_back_only_with_time() {
+        let quotas = Quotas::default();
+        assert!((0..60).all(|_| quotas.knock("a")));
+        assert!(!quotas.knock("a") && quotas.knock("b"));
+
+        let (one, two) = ([1; 16], [2; 16]);
+        assert!((0..5).all(|_| quotas.may_read(&one, SPACE, SPACE)));
+        assert!(!quotas.may_read(&one, SPACE, SPACE / 10));
+        assert!(quotas.may_read(&two, SPACE, SPACE));
+        // 容量の大きいアカウントは、その分だけ多く読める。
+        let three = [3; 16];
+        assert!((0..5).all(|_| quotas.may_read(&three, SPACE * 50, SPACE * 50)));
+        // 使いすぎたら、戻るまで何も読めない。
+        quotas.has_read(&two, SPACE, 500_000_000);
+        assert!(!quotas.may_read(&two, SPACE, 0));
     }
 }

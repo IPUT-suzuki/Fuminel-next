@@ -110,6 +110,10 @@ async fn greet(socket: &mut WebSocket, hub: &Hub) -> Option<Result<Seat, Leave>>
         return refused(Refusal::Login);
     };
     let account = login.account;
+    // つなぐたびにデータベースに尋ねるので、その前に確かめる。
+    if !hub.quotas.knock(&login.id) {
+        return refused(Refusal::TooMany);
+    }
     if let Some((id, signature)) = &device {
         let public = match hub.store.device(&account, *id).await {
             Ok(Some(public)) => public,

@@ -20,9 +20,9 @@ pub type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
 /// Supabase で、transaction 方式の接続を受ける番号。
 const TRANSACTION_POOLER: u16 = 6543;
 
-/// 1つのアカウントに登録できる端末の数と、外した記録を残す数。容量に数えないので、数で限る。
+/// 登録できる端末の数と、外した記録を残す数。容量に数えないので、数で限る。
 /// ブラウザのデータが消えるたびに1つ増えるので、毎週そうなる人でも何年も届かない数にする。
-const DEVICES: i64 = 1_000;
+const DEVICES: i64 = fuminel_protocol::DEVICES as i64;
 
 /// 端末を加えようとした結果。
 #[derive(Debug, PartialEq, Eq)]
@@ -145,8 +145,7 @@ impl Store {
 
     /// 端末の公開の鍵。外されていれば `None`。
     pub async fn device(&self, account: &Account, device: u64) -> Result<Option<Vec<u8>>> {
-        let sql = "update fuminel.devices set seen_at = now() where account = $1 and id = $2 \
-                   returning public";
+        let sql = "select public from fuminel.devices where account = $1 and id = $2";
         sqlx::query_scalar(sql)
             .bind(uuid(account))
             .bind(to_db(device))
@@ -372,8 +371,12 @@ impl Store {
         transaction.commit().await
     }
 
+    /// 証明の済んだ端末 `device` に、初めに知らせること。最後につないだ時刻も書く。
     pub async fn overview(&self, account: &Account, device: u64) -> Result<Overview> {
         let account = uuid(account);
+        let seen = "update fuminel.devices set seen_at = now() where account = $1 and id = $2";
+        let seen = sqlx::query(seen).bind(account).bind(to_db(device));
+        seen.execute(&self.0).await?;
         let keys = "select a.generation, d.wrapped, d.holder is not null, \
                            a.recovery_holder is not null \
                       from fuminel.accounts a left join fuminel.devices d \

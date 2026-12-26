@@ -19,14 +19,15 @@ use fuminel_crypto::{
     sha256, verify,
 };
 use fuminel_protocol::{
-    Doc, LABEL_LENGTH, LIBRARY, LIVE, NewDevice, PAIRING_SECONDS, Refusal, SIGN_RECOVER, Sealed,
-    Tag, ToClient, ToServer, encode, signed,
+    Doc, LABEL_LENGTH, LIBRARY, LIVE, MANIFEST, NewDevice, PAIRING_SECONDS, Refusal, SIGN_RECOVER,
+    Sealed, Tag, ToClient, ToServer, encode, signed,
 };
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::{
     flow::Flows,
     login::{Login, Session, is_proven},
+    meter::Quotas,
     store::{Added, Kept, Store, Words},
 };
 
@@ -40,9 +41,14 @@ const STRANGERS: usize = 30;
 const COMING: usize = 64 << 10;
 const WHOLE_COMING: usize = 192 << 10;
 /// 1つのアカウントと、全体で、端末が受け取りかけにしてよい大きさ（KiB）。送りかけとは分け、
-/// 片方が埋まっても、もう片方は使えるようにする。
-const GOING: usize = 128 << 10;
+/// 片方が埋まっても、もう片方は使えるようにする。容量いっぱいの作品（100MB）を1つ送れる。
+const GOING: usize = 96 << 10;
 const WHOLE_GOING: usize = 320 << 10;
+/// 受け取りかけのうち、小さいものだけに使う枠（KiB）と、小さいとする大きさ。大きいものが上の枠を埋めても、
+/// ふつうの作品は開けるようにする。足りなければ、上の枠も使う。
+const GOING_SHORT: usize = 2 << 10;
+const WHOLE_GOING_SHORT: usize = 64 << 10;
+const SHORT: usize = 1 << 20;
 /// これより小さいものは、大きさの枠を使わない。ためられる数は [`WAITING`] で限る。
 const TINY: usize = 1 << 10;
 /// 1つの接続に、ためておける数。
@@ -59,19 +65,17 @@ const WRAPPED: usize = 16 << 10;
 const HOLDER: usize = 2048;
 /// 承認する端末の返事の大きさの上限。
 const CLAIM: usize = 2048;
-/// 部分の目録の大きさの上限。
-const MANIFEST: usize = 4 << 20;
-/// 一度に替えられる部分の数の上限。目録は1つに18バイトより多く使うので、これより多くは目録に載らない。
-const PARTS: usize = MANIFEST / 18;
 
 pub struct Hub {
     pub store: Store,
     pub login: Login,
+    pub quotas: Quotas,
     rooms: Mutex<HashMap<Account, Arc<Mutex<Room>>>>,
     next: AtomicU64,
     /// 全体で使える、残りの大きさ。送りかけと、受け取りかけ。
     coming: Arc<Semaphore>,
     going: Arc<Semaphore>,
+    going_short: Arc<Semaphore>,
 }
 
 /// 使ってよい大きさの枠。
@@ -81,6 +85,8 @@ pub struct Budget {
     whole: Arc<Semaphore>,
     /// 1つのアカウントの枠。
     most: usize,
+    /// 小さいものが先に使う枠。
+    short: Option<Arc<Budget>>,
 }
 
 /// 使っている枠。手放すと返す。
@@ -92,11 +98,22 @@ impl Budget {
             account: Arc::new(Semaphore::new(most)),
             whole: whole.clone(),
             most,
+            short: None,
         }
+    }
+
+    /// 小さいものは、先に `short` を使う。
+    fn with_short(self, short: Budget) -> Self {
+        let short = Some(Arc::new(short));
+        Self { short, ..self }
     }
 
     /// `size` バイトの枠を取る。もう無ければ `None`。
     pub fn take(&self, size: usize) -> Option<Space> {
+        let short = self.short.as_ref().filter(|_| size <= SHORT);
+        if let Some(space) = short.and_then(|short| short.take(size)) {
+            return Some(space);
+        }
         // 枠より大きいものも、ほかに何も無ければ通す。
         let size = size.div_ceil(1 << 10).min(self.most);
         // 1つのアカウントは、全体の残りの半分までしか使えない。いくつかのアカウントが枠を埋めても、
@@ -128,6 +145,8 @@ struct Room {
     asked: VecDeque<(Instant, String)>,
     coming: Budget,
     going: Budget,
+    /// アカウントの容量。
+    space: u64,
 }
 
 struct Link {
@@ -366,10 +385,12 @@ impl Hub {
         Self {
             store,
             login,
+            quotas: Quotas::default(),
             rooms: Mutex::default(),
             next: AtomicU64::new(1),
             coming: Arc::new(Semaphore::new(WHOLE_COMING)),
             going: Arc::new(Semaphore::new(WHOLE_GOING)),
+            going_short: Arc::new(Semaphore::new(WHOLE_GOING_SHORT)),
         }
     }
 
@@ -390,7 +411,8 @@ impl Hub {
                     || room.try_lock().map_or(true, |room| !room.links.is_empty())
             });
             let new = || {
-                let going = Budget::new(GOING, &self.going);
+                let short = Budget::new(GOING_SHORT, &self.going_short);
+                let going = Budget::new(GOING, &self.going).with_short(short);
                 Arc::new(Mutex::new(Room {
                     links: Vec::new(),
                     flows: Arc::new(Flows::new(going.clone())),
@@ -398,6 +420,7 @@ impl Hub {
                     asked: VecDeque::new(),
                     coming: Budget::new(COMING, &self.coming),
                     going,
+                    space: 0,
                 }))
             };
             rooms.entry(account).or_insert_with(new).clone()
@@ -435,7 +458,11 @@ impl Hub {
                     link.send(&ToClient::New { exists });
                 }
                 Some(device) => {
+                    if !self.quotas.may_read(&account, inside.space, 0) {
+                        return Err(Leave::Refused(Refusal::TooMany));
+                    }
                     let overview = self.store.overview(&account, device).await?;
+                    inside.space = overview.usage.limit;
                     // 証明を確かめたあと、ここに来るまでに外されたかもしれない。
                     if overview.devices.iter().all(|each| each.id != device) {
                         return Err(Leave::Refused(Refusal::Removed));
@@ -453,6 +480,8 @@ impl Hub {
                         recovery: sha256(&overview.recovery),
                         keys: overview.keys,
                     };
+                    let size = encode(&welcome).len();
+                    self.quotas.has_read(&account, inside.space, size);
                     inside.tell([&link].into_iter(), &welcome);
                 }
             }
@@ -544,6 +573,9 @@ impl Hub {
                 };
                 let space = room.going.take(usize::try_from(size).unwrap_or(usize::MAX));
                 let space = space.ok_or(Leave::Refused(Refusal::TooMany))?;
+                if !self.quotas.may_read(account, room.space, size) {
+                    return Err(Leave::Refused(Refusal::TooMany));
+                }
                 let opened = self.store.read(account, doc, seq).await?;
                 let bytes = encode(&ToClient::Opened { doc, opened }).into();
                 if let Some(link) = room.link(seat.id) {
@@ -828,12 +860,17 @@ impl Hub {
 
     /// 新しい主鍵を渡す相手を、頼んだ端末に伝える。
     async fn tell_holders(&self, room: &Room, seat: &Seat) -> Result<(), Leave> {
+        if !self.quotas.may_read(&seat.account, room.space, 0) {
+            return Err(Leave::Refused(Refusal::TooMany));
+        }
         let holders = self.store.holders(&seat.account).await?;
         let message = ToClient::Holders {
             generation: holders.generation,
             devices: holders.devices,
             recovery: holders.recovery,
         };
+        let size = encode(&message).len();
+        self.quotas.has_read(&seat.account, room.space, size);
         room.tell(room.link(seat.id).into_iter(), &message);
         Ok(())
     }
@@ -979,9 +1016,8 @@ fn check_public(public: &[u8]) -> Result<(), Leave> {
 }
 
 fn check_parts(parts: &[(Tag, Option<Vec<u8>>)], manifest: &[u8]) -> Result<(), Leave> {
-    let few = parts.len() <= PARTS && manifest.len() <= MANIFEST;
     let mut parts = parts.iter().filter_map(|(_, bytes)| bytes.as_ref());
-    match few && parts.all(|bytes| bytes.len() >= SMALLEST) {
+    match manifest.len() <= MANIFEST && parts.all(|bytes| bytes.len() >= SMALLEST) {
         true => Ok(()),
         false => Err(Leave::Refused(Refusal::Broken)),
     }
@@ -1060,6 +1096,27 @@ mod tests {
             }
             assert!(Budget::new(most, &whole).take(200_000).is_some());
         }
+    }
+
+    /// 多くのアカウントが受け取らずにいても、ほかの人はふつうの作品を開ける。
+    #[test]
+    fn many_accounts_cannot_stop_others_from_opening() {
+        let whole = Arc::new(Semaphore::new(WHOLE_GOING));
+        let short = Arc::new(Semaphore::new(WHOLE_GOING_SHORT));
+        let new = || Budget::new(GOING, &whole).with_short(Budget::new(GOING_SHORT, &short));
+        let mut held = Vec::new();
+        for _ in 0..30 {
+            let budget = new();
+            for size in [100_000_000, 10 << 20, 64 << 10] {
+                held.extend(std::iter::from_fn(|| budget.take(size)));
+            }
+        }
+        assert!(new().take(200_000).is_some());
+        // 小さいものの枠を使い切っても、残りの枠を使える。
+        drop(held);
+        let budget = new();
+        let held: Vec<_> = (0..40).map(|_| budget.take(SHORT)).collect();
+        assert!(held.iter().all(Option::is_some));
     }
 
     #[test]

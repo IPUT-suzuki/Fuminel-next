@@ -14,7 +14,10 @@ use fuminel_crypto::{
     Account, Given, Holder,
     pairing::{Claim, Request},
 };
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{DeserializeOwned, Error, SeqAccess, Visitor},
+};
 
 /// 形を変えたら増やす。サーバーと違えば、画面を読み直してもらう。
 pub const VERSION: u16 = 8;
@@ -34,6 +37,13 @@ pub const PROOF_SECONDS: u64 = 1800;
 pub const ALIVE_SECONDS: u64 = 45;
 /// 端末の名前の長さの上限（字）。
 pub const LABEL_LENGTH: usize = 60;
+
+/// 1つのアカウントに登録できる端末の数。
+pub const DEVICES: usize = 1_000;
+/// 部分の目録の大きさの上限。
+pub const MANIFEST: usize = 4 << 20;
+/// 一度に替えられる部分の数の上限。目録は1つに18バイトより多く使うので、これより多くは目録に載らない。
+pub const PARTS: usize = MANIFEST / 18;
 
 /// 署名の使い道：つなぐとき。
 pub const SIGN_HELLO: &str = "fuminel hello";
@@ -89,6 +99,7 @@ pub enum ToServer {
         /// いまの部分の番号。ほかの端末が先に替えていたら断られる。
         base: u64,
         seq: u64,
+        #[serde(deserialize_with = "few::<_, _, PARTS>")]
         parts: Vec<(Tag, Option<Vec<u8>>)>,
         /// 替えたあとの、すべての部分の印と番号の一覧に封をしたもの。サーバーが部分を抜くと分かる。
         manifest: Vec<u8>,
@@ -102,6 +113,7 @@ pub enum ToServer {
         bytes: Vec<u8>,
         base: u64,
         seq: u64,
+        #[serde(deserialize_with = "few::<_, _, PARTS>")]
         parts: Vec<(Tag, Option<Vec<u8>>)>,
         manifest: Vec<u8>,
     },
@@ -122,6 +134,7 @@ pub enum ToServer {
         /// いまの主鍵の世代。ほかの端末が先に新しくしていたら断られる。
         generation: u64,
         /// 残りのすべての端末。渡せなかった端末は `None` で、一緒に外れる。
+        #[serde(deserialize_with = "few::<_, _, DEVICES>")]
         devices: Vec<(u64, Option<Given>)>,
         recovery: Given,
     },
@@ -418,6 +431,36 @@ pub enum Refusal {
     Taken,
 }
 
+/// `MOST` より多ければ、残りを読み解かずに断る。小さく詰めたものでも、読み解くと何十倍ものメモリを使う。
+fn few<'de, D, T, const MOST: usize>(from: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct Few<T, const MOST: usize>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>, const MOST: usize> Visitor<'de> for Few<T, MOST> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "{MOST}個までの並び")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut all = Vec::new();
+            while let Some(each) = seq.next_element()? {
+                if all.len() == MOST {
+                    return Err(A::Error::custom("多すぎる"));
+                }
+                all.push(each);
+            }
+            Ok(all)
+        }
+    }
+
+    from.deserialize_seq(Few::<T, MOST>(std::marker::PhantomData))
+}
+
 pub fn encode(message: &impl Serialize) -> Vec<u8> {
     postcard::to_allocvec(message).expect("メモリに書くだけなので失敗しない")
 }
@@ -525,6 +568,44 @@ mod tests {
                 gathered = gatherer.gather(&piece).unwrap();
             }
             assert_eq!(gathered, Some(message));
+        }
+    }
+
+    #[test]
+    fn a_long_list_is_refused() {
+        let recovery = Given {
+            wrapped: Vec::new(),
+            tag: [0; 32],
+        };
+        let rotate = |count| ToServer::Rotate {
+            remove: 1,
+            generation: 0,
+            devices: vec![(0, None); count],
+            recovery: recovery.clone(),
+        };
+        let compact = |count| ToServer::Compact {
+            doc: 1,
+            base: 0,
+            seq: 1,
+            parts: vec![([0; 16], None); count],
+            manifest: Vec::new(),
+        };
+        let fold = |count| ToServer::Fold {
+            doc: 1,
+            count: 1,
+            bytes: Vec::new(),
+            base: 0,
+            seq: 1,
+            parts: vec![([0; 16], None); count],
+            manifest: Vec::new(),
+        };
+        for (most, more) in [
+            (rotate(DEVICES), rotate(DEVICES + 1)),
+            (compact(PARTS), compact(PARTS + 1)),
+            (fold(PARTS), fold(PARTS + 1)),
+        ] {
+            assert_eq!(decode(&encode(&most)), Some(most));
+            assert_eq!(decode::<ToServer>(&encode(&more)), None);
         }
     }
 

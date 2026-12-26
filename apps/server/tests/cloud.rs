@@ -94,6 +94,8 @@ fn main() {
         devices_that_do_not_read_share_what_is_sent,
         many_accounts_are_saved_together,
         what_is_being_written_is_shown_before_it_is_kept,
+        reading_and_connecting_too_much_is_refused,
+        only_the_device_itself_changes_when_it_was_seen,
     ];
     let trials = trials
         .into_iter()
@@ -1605,6 +1607,70 @@ async fn devices_that_do_not_read_share_what_is_sent(world: World) {
     wire.send(&world.proof(&mine.account, "otp", 0)).await;
     wire.send(&ToServer::RemoveDevice(99)).await;
     while !matches!(wire.next().await, Some(ToClient::Holders { .. })) {}
+}
+
+/// 読み出しすぎと、つなぎすぎは、つなぎ直しても断られる。
+async fn reading_and_connecting_too_much_is_refused(world: World) {
+    let refused = Some(ToClient::Refused(Refusal::TooMany));
+    let (mine, _) = world.found().await;
+    let (mut wire, _) = world.known(&mine).await;
+    let bytes: Vec<u8> = (0..500).flat_map(|_| random::<60_000>()).collect();
+    let push = ToServer::Push {
+        doc: WORK,
+        count: 1,
+        bytes,
+    };
+    wire.send(&push).await;
+    while !matches!(wire.next().await, Some(ToClient::Kept { .. })) {}
+    // 1日に 500MB までなので、30MB の作品は16回開ける。
+    for time in 0..17 {
+        let (mut wire, _) = world.known(&mine).await;
+        wire.send(&ToServer::Open { doc: WORK, seq: 0 }).await;
+        match time {
+            16 => assert_eq!(wire.next().await, refused),
+            // 届き始めたら切る。読み出しは済んでいる。
+            _ => assert!(matches!(wire.0.next().await, Some(Ok(Message::Binary(_))))),
+        }
+    }
+    // 続きだけなら、まだ開ける。
+    wire.send(&ToServer::Open { doc: WORK, seq: 1 }).await;
+    // 待っている間の、生きている知らせは飛ばす。
+    let mut first = wire.next().await;
+    while first == Some(ToClient::Alive) {
+        first = wire.next().await;
+    }
+    assert!(matches!(first, Some(ToClient::Opened { .. })), "{first:?}");
+
+    let token = world.token(&mine.account);
+    for time in 0..61 {
+        let (mut wire, nonce) = world.dial().await;
+        wire.send(&mine.hello(&nonce, token.clone())).await;
+        match time {
+            60 => assert_eq!(wire.next().await, refused),
+            _ => assert!(matches!(wire.next().await, Some(ToClient::Welcome { .. }))),
+        }
+    }
+    // ほかのログインなら、つなげる。
+    let (_, first) = world.known(&mine).await;
+    assert!(matches!(first, ToClient::Welcome { .. }), "{first:?}");
+}
+
+/// 端末の鍵を持たない人がその番号を名乗っても、最後につないだ時刻は変わらない。
+async fn only_the_device_itself_changes_when_it_was_seen(world: World) {
+    let (mine, _) = world.found().await;
+    let pool = world.pool().await;
+    let back = "update fuminel.devices set seen_at = 'epoch'";
+    pool.execute(back).await.unwrap();
+    let seen = async || -> bool {
+        let sql = "select seen_at > 'epoch' from fuminel.devices";
+        sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap()
+    };
+    let false_one = identity(mine.account, mine.device, Master::new());
+    let (_, first) = world.known(&false_one).await;
+    assert_eq!(first, ToClient::Refused(Refusal::Unknown));
+    assert!(!seen().await);
+    world.known(&mine).await;
+    assert!(seen().await);
 }
 
 /// 何人もが同時に送っても、それぞれに残る。1人が残せなくても、ほかの人の分は残る。

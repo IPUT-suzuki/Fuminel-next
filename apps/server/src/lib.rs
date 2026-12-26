@@ -10,10 +10,18 @@ mod socket;
 mod store;
 mod turn;
 
-use std::{error::Error, net::SocketAddr, pin::pin, sync::Arc, time::Duration};
+use std::{
+    error::Error,
+    net::SocketAddr,
+    pin::{Pin, pin},
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
+    body::{Body, Bytes, HttpBody},
     extract::{ConnectInfo, Request, State, WebSocketUpgrade},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
     middleware::{self, Next},
@@ -21,7 +29,11 @@ use axum::{
     routing::get,
 };
 use fuminel_protocol::CHUNK;
-use hyper::{body::Incoming, server::conn::http1, service::service_fn};
+use hyper::{
+    body::{Frame, Incoming, SizeHint},
+    server::conn::http1,
+    service::service_fn,
+};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 use sqlx::postgres::PgConnectOptions;
@@ -33,7 +45,7 @@ use tokio::{
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
 
-use doors::Doors;
+use doors::{Door, Doors};
 use hub::Hub;
 use login::Login;
 use store::Store;
@@ -44,6 +56,9 @@ const CONNECTIONS: usize = 10_000;
 /// 同時に開いておく HTTP の接続の数。同期に移ったものは数えない。超えた分は、空くまで待たせる。
 /// 1本がソケットとファイルを1つずつ開いても、よくある上限の1024に、同期の分を残す。
 const REQUESTS: usize = 400;
+/// ログインを確かめている途中の接続の数。つながったものとは別に数え、ログインの無い接続だけで全体を埋められない
+/// ようにする。
+const GREETINGS: usize = 1_000;
 /// 送ったものを相手が少しも受け取らないときに、切るまで待つ長さ。遅くても、進んでいれば切らない。
 #[cfg(target_os = "linux")]
 const STALLED: Duration = Duration::from_secs(30);
@@ -90,6 +105,7 @@ impl Server {
             .precompressed_gzip();
         let mut app = Router::new().route("/healthz", get(|| async { "ok" }));
         let (mut public, mut auth, mut turn) = (Value::Null, String::new(), None);
+        let client_ip = config.cloud.as_ref().and_then(|c| c.client_ip.clone());
         if let Some(cloud) = config.cloud {
             // 貼り付けたときに付いた空白は、落とす。
             let key = cloud.key.trim().to_owned();
@@ -107,7 +123,7 @@ impl Server {
             let open = watch::Sender::new(false);
             let sync = Sync {
                 hub: Arc::new(Hub::new(store, login)),
-                doors: Doors::default(),
+                doors: Doors::new(GREETINGS),
                 inside: Arc::new(Semaphore::new(CONNECTIONS)),
                 open: open.clone(),
                 client_ip: cloud.client_ip,
@@ -118,12 +134,23 @@ impl Server {
             turn = Some((options, open));
         }
         let policy = HeaderValue::from_str(&policy(&auth))?;
+        let doors = Doors::new(REQUESTS);
         let app = app
             .route("/config.json", get(async || Json(public)))
             .fallback_service(files)
             .layer(middleware::from_fn(move |request: Request, next: Next| {
                 let policy = policy.clone();
-                async move { guard(next, request, policy).await }
+                let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
+                let from = peer
+                    .map(|peer| doors::origin(peer.0.ip(), client_ip.as_ref(), request.headers()));
+                let door = from.map(|from| doors.take(from));
+                async move {
+                    match door {
+                        // 1つの所から、同時に頼みすぎている。
+                        Some(None) => StatusCode::TOO_MANY_REQUESTS.into_response(),
+                        door => hold(guard(next, request, policy).await, door.flatten()),
+                    }
+                }
             }));
         Ok(Self { app, turn })
     }
@@ -229,6 +256,37 @@ fn policy(auth: &str) -> String {
          worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; \
          frame-ancestors 'none'"
     )
+}
+
+/// 送り終えるまで、枠を持たせた中身。
+struct Held {
+    body: Body,
+    _door: Option<Door>,
+}
+
+impl HttpBody for Held {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        Pin::new(&mut self.body).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+/// 送り終えるまで、`door` の枠を返さない。
+fn hold(response: Response, door: Option<Door>) -> Response {
+    response.map(|body| Body::new(Held { body, _door: door }))
 }
 
 /// 残してよい長さと、画面を守る決まりを付ける。
