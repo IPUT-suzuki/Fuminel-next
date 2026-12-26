@@ -1,6 +1,6 @@
 //! データベースとのやり取り。
 
-use std::error::Error;
+use std::{error::Error, time::Duration};
 
 use fuminel_crypto::{Account, Given, Holder, sha256};
 use fuminel_protocol::{Device, Doc, Keys, Mark, NewDevice, Opened, Sealed, Tag, Usage};
@@ -19,6 +19,9 @@ pub type Result<T, E = sqlx::Error> = std::result::Result<T, E>;
 
 /// Supabase で、transaction 方式の接続を受ける番号。
 const TRANSACTION_POOLER: u16 = 6543;
+
+/// これより長く使っていない接続は、使う前に、まだつながっているかを確かめる。
+const IDLE: Duration = Duration::from_secs(10);
 
 /// 登録できる端末の数と、外した記録を残す数。容量に数えないので、数で限る。
 /// ブラウザのデータが消えるたびに1つ増えるので、毎週そうなる人でも何年も届かない数にする。
@@ -133,6 +136,16 @@ impl Store {
         connection.close().await?;
         let pool = PgPoolOptions::new()
             .max_connections(10)
+            // 使う前に毎回確かめると、そのたびに1往復かかる。しばらく使っていないものだけを確かめる。
+            .test_before_acquire(false)
+            .before_acquire(|connection, about| {
+                Box::pin(async move {
+                    if about.idle_for > IDLE {
+                        connection.ping().await?;
+                    }
+                    Ok(true)
+                })
+            })
             .after_connect(|connection, _| {
                 Box::pin(async move {
                     connection.execute("set statement_timeout = '30s'").await?;

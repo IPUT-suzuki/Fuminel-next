@@ -3,11 +3,11 @@
 //! データベースは、書き込みを終えるたびにディスクを待つので、書いている人が増えると回数が効く。前の書き込みを
 //! 待っている間に来た分を、次の1回で一緒に書く。わざと待たせることはないので、1人のときの速さは変わらない。
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use sqlx::PgPool;
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{Mutex, mpsc, oneshot},
     time::timeout,
 };
 use uuid::Uuid;
@@ -16,6 +16,9 @@ use crate::store::Result;
 
 /// 一度にまとめる数。
 const MOST: usize = 64;
+/// 並べて書く数。1つの組の返事が届くまでの間に、もう1つを書く。CPU 1つのデータベースで測ると、これより増やしても
+/// 速くならず、1組が小さくなって、ディスクに書く回数だけが増えた。
+const WORKERS: usize = 2;
 /// これより大きいものは、まとめない。ほかの人の小さい保存を待たせる。
 const LARGE: usize = 64 << 10;
 /// 1回の書き込みを待つ長さ。データベースの側の期限（30秒）より長くする。接続が黙って切れても、全員を待たせ続けない。
@@ -43,7 +46,10 @@ pub struct Saver {
 impl Saver {
     pub fn new(pool: PgPool) -> Self {
         let (queue, waiting) = mpsc::channel(MOST);
-        tokio::spawn(work(pool.clone(), waiting));
+        let waiting = Arc::new(Mutex::new(waiting));
+        for _ in 0..WORKERS {
+            tokio::spawn(work(pool.clone(), waiting.clone()));
+        }
         Self { pool, queue }
     }
 
@@ -59,9 +65,10 @@ impl Saver {
     }
 }
 
-async fn work(pool: PgPool, mut waiting: mpsc::Receiver<Waiting>) {
+async fn work(pool: PgPool, waiting: Arc<Mutex<mpsc::Receiver<Waiting>>>) {
     let mut group = Vec::new();
-    while waiting.recv_many(&mut group, MOST).await > 0 {
+    // 錠は、受け取る間だけ持つ。
+    while waiting.lock().await.recv_many(&mut group, MOST).await > 0 {
         let (saves, answers): (Vec<_>, Vec<_>) = group.drain(..).unzip();
         let saving = timeout(PATIENCE, all(&pool, &saves)).await;
         match saving.unwrap_or(Err(sqlx::Error::PoolTimedOut)) {
@@ -87,7 +94,7 @@ async fn work(pool: PgPool, mut waiting: mpsc::Receiver<Waiting>) {
     }
 }
 
-/// 同じ人のものは、部屋の中で1つずつ来るので、1つの組に2つは入らない。
+/// 同じ人のものは、部屋の中で1つずつ来るので、1つの組にも、並べて書いている組にも、2つは入らない。
 async fn all(pool: &PgPool, saves: &[Save]) -> Result<Vec<Saved>> {
     if let [save] = saves {
         return Ok(vec![one(pool, save).await?]);
