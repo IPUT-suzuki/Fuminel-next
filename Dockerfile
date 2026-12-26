@@ -53,4 +53,5 @@ ENV FUMINEL_ADDR=0.0.0.0:80 FUMINEL_SITE=/srv/fuminel/site FUMINEL_DB_CA_CERT=/e
 USER nobody
 EXPOSE 80
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s CMD curl -fsS -o /dev/null http://127.0.0.1/healthz
-CMD ["/srv/fuminel/fuminel-server"]
+# 接続1本ごとにファイルを1つ開く。初めの上限（よくあるのは 1024）では足りないので、許される所まで上げる。
+CMD ["sh", "-c", "ulimit -Sn $(ulimit -Hn); exec /srv/fuminel/fuminel-server"]
