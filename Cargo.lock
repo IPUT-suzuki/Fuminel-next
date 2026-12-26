@@ -1397,7 +1397,7 @@ dependencies = [
 [[package]]
 name = "egpui"
 version = "0.3.5"
-source = "git+https://github.com/IPUT-suzuki/fuminel-egpui?rev=d74bc9c2c87ad84243a5317e4905c20335dbae22#d74bc9c2c87ad84243a5317e4905c20335dbae22"
+source = "git+https://github.com/IPUT-suzuki/fuminel-egpui?rev=0b3acbc8d3455c47fee9d6c1ab05ca6c63a10b87#0b3acbc8d3455c47fee9d6c1ab05ca6c63a10b87"
 dependencies = [
  "gpui",
  "image",
@@ -5667,7 +5667,7 @@ version = "0.2.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6f621388fa1ef631c2d6e6349da3c850ef3a06df6b8c883b4ae7073046cde8e"
 dependencies = [
- "skrifa 0.50.0",
+ "skrifa 0.40.0",
  "yazi",
  "zeno",
 ]
