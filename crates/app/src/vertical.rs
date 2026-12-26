@@ -43,11 +43,61 @@ struct Slot {
     text: String,
     /// 本文の中の始まり（バイト）。
     start: usize,
+    /// 本文の中の始まりと、長さ（UTF-16）。
+    units: usize,
+    width: usize,
     /// 本文の中の、始まりの行の番号。
     line: usize,
     /// 行の数。組むまでは見積もり。
     lines: usize,
     laid: Option<Paragraph>,
+}
+
+impl Slot {
+    fn new(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            start: 0,
+            units: 0,
+            width: text.encode_utf16().count(),
+            line: 0,
+            lines: 1,
+            laid: None,
+        }
+    }
+}
+
+/// 段落の始まりの位置と行の番号を、前から数え直す。
+fn number(slots: &mut [Slot], columns: usize) {
+    let (mut start, mut units, mut line) = (0, 0, 0);
+    for slot in slots {
+        slot.lines = match &slot.laid {
+            Some(laid) => laid.lines.len(),
+            None => slot.text.chars().count().div_ceil(columns).max(1),
+        };
+        (slot.start, slot.units, slot.line) = (start, units, line);
+        start += slot.text.len() + 1;
+        units += slot.width + 1;
+        line += slot.lines;
+    }
+}
+
+/// UTF-16 の位置を、バイトの位置に直す。字の途中なら、その字の始まり。
+fn to_bytes(slots: &[Slot], at: usize) -> usize {
+    let slot = &slots[slots.partition_point(|slot| slot.units <= at) - 1];
+    let mut units = slot.units;
+    let mut chars = slot.text.char_indices();
+    let found = chars.find(|(_, c)| {
+        units += c.len_utf16();
+        units > at
+    });
+    slot.start + found.map_or(slot.text.len(), |(at, _)| at)
+}
+
+/// バイトの位置を、UTF-16 の位置に直す。
+fn to_units(slots: &[Slot], at: usize) -> usize {
+    let slot = &slots[slots.partition_point(|slot| slot.start <= at) - 1];
+    slot.units + slot.text[..at - slot.start].encode_utf16().count()
 }
 
 /// この欄で書き始めた。
@@ -281,30 +331,15 @@ impl VerticalText {
             .count();
         let after = before.split_off(before.len() - tail);
         before.truncate(head);
-        before.extend(texts[head..texts.len() - tail].iter().map(|text| Slot {
-            text: (*text).to_owned(),
-            start: 0,
-            line: 0,
-            lines: 1,
-            laid: None,
-        }));
+        let new = &texts[head..texts.len() - tail];
+        before.extend(new.iter().map(|text| Slot::new(text)));
         before.extend(after);
         self.slots = before;
         self.number();
     }
 
-    /// 段落の始まりの位置と行の番号を、前から数え直す。
     fn number(&mut self) {
-        let (mut start, mut line) = (0, 0);
-        for slot in &mut self.slots {
-            slot.lines = match &slot.laid {
-                Some(laid) => laid.lines.len(),
-                None => slot.text.chars().count().div_ceil(self.columns).max(1),
-            };
-            (slot.start, slot.line) = (start, line);
-            start += slot.text.len() + 1;
-            line += slot.lines;
-        }
+        number(&mut self.slots, self.columns);
     }
 
     fn slot_of(&self, at: usize) -> usize {
@@ -886,11 +921,9 @@ impl VerticalText {
                 cx,
             );
             let slot = Slot {
-                text: self.placeholder.to_string(),
-                start: 0,
-                line: 0,
                 lines: empty.lines.len(),
                 laid: Some(empty),
+                ..Slot::new(&self.placeholder)
             };
             self.paint_slot(&slot, theme.text_muted, window, cx);
         } else {
@@ -1019,22 +1052,11 @@ impl VerticalText {
     // --- 変換に答える ---
 
     fn bytes_of(&self, range: Range<usize>) -> Range<usize> {
-        let at = |offset: usize| {
-            let mut units = 0;
-            let mut chars = self.text.char_indices();
-            chars
-                .find(|(_, c)| {
-                    units += c.len_utf16();
-                    units > offset
-                })
-                .map_or(self.text.len(), |(at, _)| at)
-        };
-        at(range.start)..at(range.end)
+        to_bytes(&self.slots, range.start)..to_bytes(&self.slots, range.end)
     }
 
     fn units_of(&self, range: Range<usize>) -> Range<usize> {
-        let units = |at: usize| self.text[..at].encode_utf16().count();
-        units(range.start)..units(range.end)
+        to_units(&self.slots, range.start)..to_units(&self.slots, range.end)
     }
 
     /// 書き換える範囲。指定が無ければ、変換の途中の範囲か、選んでいる範囲。
@@ -1232,5 +1254,29 @@ impl Render for VerticalText {
                 cx,
             ))
             .children(self.render_menu(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_are_told_in_both_units() {
+        for text in ["", "海", "a海\n𠮷野\n\n😀い\n"] {
+            let mut slots: Vec<Slot> = text.split('\n').map(Slot::new).collect();
+            number(&mut slots, 4);
+            let mut units = 0;
+            for (at, c) in text.char_indices() {
+                assert_eq!(to_units(&slots, at), units);
+                for inside in units..units + c.len_utf16() {
+                    assert_eq!(to_bytes(&slots, inside), at);
+                }
+                units += c.len_utf16();
+            }
+            assert_eq!(to_units(&slots, text.len()), units);
+            assert_eq!(to_bytes(&slots, units), text.len());
+            assert_eq!(to_bytes(&slots, units + 9), text.len());
+        }
     }
 }

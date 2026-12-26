@@ -28,7 +28,7 @@ use crate::{
     library::{self, AskDelete, Erased, Gone, Inside, Library, OpenWork},
     logo,
     materials::Materials,
-    notices::{self, Beside, Notices, SeeVersions},
+    notices::{self, Beside, Forget, Notices, SeeVersions},
     outline::{self, Grabbed, Outline, Selected},
     plugins::{Entry, Plugins},
     rare,
@@ -147,7 +147,7 @@ pub(crate) struct Shell {
     _online: Subscription,
     _cloud: Option<Subscription>,
     notices: Entity<Notices>,
-    _notices: [Subscription; 2],
+    _notices: [Subscription; 3],
     _log_in: [Subscription; 2],
     _focus_lost: Subscription,
 }
@@ -215,6 +215,10 @@ impl Shell {
             cx.subscribe(&notices, |shell, _, _: &SeeVersions, cx| {
                 shell.panel = Some(Panel::Versions);
                 cx.notify();
+            }),
+            cx.subscribe(&notices, |shell, _, Forget(id), cx| {
+                let library = &shell.library;
+                library.update(cx, |library, cx| library.forget(*id, cx));
             }),
         ];
         let log_in = [

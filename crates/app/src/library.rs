@@ -28,7 +28,7 @@ use crate::{
     contents::Contents,
     document::{self, Beside, Document, Edited, Saving, work_name},
     frame::{is_compact, page_frame, side_panel},
-    host,
+    host::{self, WriteRequest},
     openings::Openings,
     outline::{Outline, Wrote},
     rename::Rename,
@@ -48,6 +48,11 @@ const BESIDE_WIDTH: f32 = 680.;
 const SUMMARY: &str = "summary/";
 /// 更新した時刻を、これより細かくは残さない。
 const EDITED_STEP: u64 = 60_000;
+
+/// ほかの所で消された作品の、送っていない文を残している間、作品の名前を残す名前。
+fn lost_name(id: WorkId) -> String {
+    format!("{SUMMARY}{id:016x}/name")
+}
 
 /// 本棚に出すものを残す名前から、作品の番号を求める。
 fn summarized(name: &str) -> Option<WorkId> {
@@ -233,10 +238,21 @@ impl Library {
                 for (name, bytes) in &summaries {
                     self.read_summary(name, bytes);
                 }
-                // 消し終える前に閉じた作品が、端末に残っている。
+                // 消し終える前に閉じた作品と、送っていない文を残してある作品が、端末に残っている。
                 let left = summaries.iter().filter_map(|(name, _)| summarized(name));
-                let left = left.filter(|id| self.is_erased(*id, cx)).collect();
-                self.clear(left, cx);
+                let left = left.filter(|id| self.is_erased(*id, cx));
+                let (mut ids, mut lost) = (Vec::new(), Vec::new());
+                for id in left {
+                    let kept = summaries.iter().find(|(name, _)| *name == lost_name(id));
+                    match kept {
+                        Some((_, name)) => {
+                            let name = String::from_utf8_lossy(name).into_owned();
+                            lost.push((id, name.into(), false));
+                        }
+                        None => ids.push(id),
+                    }
+                }
+                self.put_away(ids, lost, cx);
             }
             Err(error) => {
                 self.trouble = Some(format!("本棚を開けませんでした。{error}").into());
@@ -286,22 +302,48 @@ impl Library {
             Menu::Sort(_) => true,
         });
         before.retain(|work| state.erased(work.id));
-        let ids = before.iter().map(|work| work.id).collect();
         let mine = std::mem::take(&mut self.deleting);
-        before.retain(|work| !mine.contains(&work.id));
-        let looking = before.into_iter().map(|work| {
-            let (id, name, open) = (work.id, work.name(), work.outline.is_some());
-            (id, name, open, document::peek(&work_name(id), cx))
+        let (mine, lost): (Vec<_>, Vec<_>) =
+            before.into_iter().partition(|work| mine.contains(&work.id));
+        let ids = mine.iter().map(|work| work.id).collect();
+        let lost = lost.iter();
+        let lost = lost.map(|work| (work.id, work.name(), work.outline.is_some()));
+        self.put_away(ids, lost.collect(), cx);
+    }
+
+    /// 本棚から消えた作品を片付ける。`lost` は、ほかの所で消された作品と、その名前と、開いていたか。
+    ///
+    /// `lost` に送っていない文があれば、利用者がお知らせを閉じるまで、端末に残す。
+    fn put_away(
+        &mut self,
+        mut ids: Vec<WorkId>,
+        lost: Vec<(WorkId, SharedString, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        let looking = lost.into_iter().map(|(id, name, open)| {
+            let looking = document::peek(&work_name(id), cx);
+            (id, name, open, looking)
         });
         let looking: Vec<_> = looking.collect();
         cx.spawn(async move |library, cx| {
-            // 端末から消す前に、送っていない文が無いかを見る。
             for (id, name, open, looking) in looking {
                 let left = looking.await.filter(|replica| replica.is_pending());
                 let text = left.map(|replica| Contents::new(&replica).plain(&replica));
-                if open || text.is_some() {
-                    let _ = library.update(cx, |_, cx| cx.emit(Gone { id, name, text }));
-                }
+                let _ = library.update(cx, |library, cx| {
+                    match text.is_some() {
+                        true => {
+                            // 開き直しても、もう一度知らせられるようにする。
+                            let kept = (lost_name(id), Some(name.as_bytes().to_vec()));
+                            let writing = host::write(vec![kept], (lost_name(id), None), cx);
+                            cx.spawn(async move |_, _| writing.await).detach();
+                            drop(library.close(&[id], cx));
+                        }
+                        false => ids.push(id),
+                    }
+                    if open || text.is_some() {
+                        cx.emit(Gone { id, name, text });
+                    }
+                });
             }
             let _ = library.update(cx, |library, cx| library.clear(ids, cx));
         })
@@ -345,25 +387,41 @@ impl Library {
         if ids.is_empty() {
             return;
         }
-        // 消したことを、先に残す。中身だけが消えると、空の作品が本棚に残る。
+        let saving = self.close(&ids, cx);
+        self.wipe(ids, saving, cx);
+    }
+
+    /// 本棚から消えた作品を閉じて、クラウドから消す。端末に残し終えるのを待つものを返す。
+    fn close(&mut self, ids: &[WorkId], cx: &mut Context<Self>) -> Vec<WriteRequest> {
         let saving = document::flush(cx);
-        let mut names = Vec::new();
         for id in ids {
-            let name = work_name(id);
-            document::discard(&name, cx);
+            document::discard(&work_name(*id), cx);
             if let Some(cloud) = cloud::get(cx) {
-                cloud.update(cx, |cloud, cx| cloud.erase(id, cx));
-                if self.fetching.take_if(|(each, _)| *each == id).is_some() {
+                cloud.update(cx, |cloud, cx| cloud.erase(*id, cx));
+                if self.fetching.take_if(|(each, _)| each == id).is_some() {
                     self._fetching = None;
                     cloud.update(cx, |cloud, cx| cloud.fetch_next(cx));
                 }
             }
-            cx.emit(Erased(id));
+            cx.emit(Erased(*id));
+        }
+        saving
+    }
+
+    /// 閉じた作品の中身を、端末から消す。
+    fn wipe(&self, ids: Vec<WorkId>, saving: Vec<WriteRequest>, cx: &mut Context<Self>) {
+        let mut names = Vec::new();
+        for id in ids {
+            let name = work_name(id);
+            for (draft, _) in host::jotted(&format!("{name}/"), cx) {
+                host::jot(&draft, None, cx);
+            }
             names.push(format!("{}{name}", cloud::SYNCED));
             names.push(format!("{SUMMARY}{id:016x}"));
             names.push(format!("{name}/"));
         }
         cx.spawn(async move |_, cx| {
+            // 消したことを、先に残す。中身だけが消えると、空の作品が本棚に残る。
             for saving in saving {
                 if saving.await.is_err() {
                     return;
@@ -373,6 +431,11 @@ impl Library {
             let _ = cx.update(|cx| host::erase(&names, cx)).await;
         })
         .detach();
+    }
+
+    /// ほかの所で消された作品の、残しておいた文を、端末から消す。
+    pub fn forget(&mut self, id: WorkId, cx: &mut Context<Self>) {
+        self.wipe(vec![id], Vec::new(), cx);
     }
 
     /// 本棚と、開いた作品を、端末に残し終えているか。

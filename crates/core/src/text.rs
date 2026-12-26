@@ -27,6 +27,8 @@ pub struct Mirror {
     of: Id,
     lines: Vec<Line>,
     text: String,
+    /// 最後に合わせたときの [`Replica::text_revision`]。
+    seen: u64,
 }
 
 impl Mirror {
@@ -34,7 +36,13 @@ impl Mirror {
     pub fn new(of: Id, replica: &Replica) -> Self {
         let lines = replica.lines(of);
         let text = join(&lines);
-        Self { of, lines, text }
+        let seen = replica.text_revision(of);
+        Self {
+            of,
+            lines,
+            text,
+            seen,
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -53,6 +61,11 @@ impl Mirror {
 
     /// 欄の文をいまの文に合わせる手順。前から順に当てる。
     pub fn follow(&mut self, replica: &Replica) -> Vec<Edit> {
+        let now = replica.text_revision(self.of);
+        if self.seen == now {
+            return Vec::new();
+        }
+        self.seen = now;
         let lines = replica.lines(self.of);
         let edits = edits(&self.lines, &lines);
         for edit in &edits {

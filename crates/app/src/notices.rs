@@ -122,6 +122,9 @@ pub(crate) struct Changed;
 /// 利用者が、バージョンを見ることを選んだ。
 pub(crate) struct SeeVersions;
 
+/// ほかの端末で消された作品の、送っていない文のお知らせを、利用者が閉じた。
+pub(crate) struct Forget(pub WorkId);
+
 /// 帯の隣に、いま開いている面。
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Beside {
@@ -154,6 +157,7 @@ pub(crate) struct Notices {
 impl EventEmitter<LogInAgain> for Notices {}
 impl EventEmitter<Changed> for Notices {}
 impl EventEmitter<SeeVersions> for Notices {}
+impl EventEmitter<Forget> for Notices {}
 
 impl Notices {
     pub fn new(plugins: Entity<Plugins>, cx: &mut Context<Self>) -> Self {
@@ -285,7 +289,7 @@ impl Notices {
         for Gone { id, name, text } in &self.gone {
             let (text, action) = match text {
                 Some(_) => (
-                    "この端末で書いて、まだ送っていなかった文があります。必要なら書き出してください。",
+                    "この端末で書いて、まだ送っていなかった文があります。必要なら書き出してください。×で閉じると、この端末からも消えます。",
                     Some(Action::Save(*id)),
                 ),
                 None => ("この端末からも消えました。", None),
@@ -452,11 +456,14 @@ impl Notices {
         let theme = cx.theme().clone();
         let key = notice.key();
         let dismiss = cx.listener({
-            let key = key.clone();
+            let (key, action) = (key.clone(), notice.action);
             move |notices: &mut Self, _: &(), _, cx| {
                 let thrown = notices.thrown.take_if(|(notice, _)| notice.key() == key);
                 if thrown.is_none() {
                     notices.dismissed.push(key.clone());
+                }
+                if let Some(Action::Save(id)) = action {
+                    cx.emit(Forget(id));
                 }
                 cx.notify();
             }
