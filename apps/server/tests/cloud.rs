@@ -1672,14 +1672,20 @@ async fn reading_and_connecting_too_much_is_refused(world: World) {
     assert!(matches!(first, Some(ToClient::Opened { .. })), "{first:?}");
 
     let token = world.token(&mine.account);
-    for time in 0..61 {
+    // 続けてつなげるのは60回まで。時間がたつと少しずつ戻るので、遅い機械では、断られるまでに何回か多くつなげる。
+    let mut times = 0;
+    loop {
         let (mut wire, nonce) = world.dial().await;
         wire.send(&mine.hello(&nonce, token.clone())).await;
-        match time {
-            60 => assert_eq!(wire.next().await, refused),
-            _ => assert!(matches!(wire.next().await, Some(ToClient::Welcome { .. }))),
+        let first = wire.next().await;
+        if first == refused {
+            break;
         }
+        assert!(matches!(first, Some(ToClient::Welcome { .. })), "{first:?}");
+        times += 1;
+        assert!(times < 120, "断られない");
     }
+    assert!(times >= 60, "{times}回で断られた");
     // ほかのログインなら、つなげる。
     let (_, first) = world.known(&mine).await;
     assert!(matches!(first, ToClient::Welcome { .. }), "{first:?}");
