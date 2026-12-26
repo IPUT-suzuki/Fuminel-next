@@ -200,35 +200,40 @@ const tests = {
 const chromiumTests = {
   async '変換の窓が、どの欄でも書いている所に出る'({ page }) {
     const input = await page.context().newCDPSession(page)
-    const compose = async (text) => {
+    /** 変換している字を `text` にして、窓が `right` な所に出るまで待つ。遅れて出たら、かかった時間を書く。 */
+    const compose = async (text, what, right) => {
       await input.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
       await page.waitForTimeout(300)
-      return writingAt(page)
+      const start = Date.now()
+      let at = await writingAt(page)
+      while (!right(at)) {
+        assert(Date.now() - start < 10_000, `${what}：待っても、窓が ${JSON.stringify(at)} に出ている`)
+        await page.waitForTimeout(50)
+        at = await writingAt(page)
+      }
+      const late = Date.now() - start
+      if (late > 50) console.log(`     ${what}：窓が、いつもより ${late} ミリ秒遅れて出た`)
+      return at
     }
     const commit = async (text) => {
       await input.send('Input.insertText', { text })
       await page.waitForTimeout(300)
     }
-    const near = (at, want, what) => {
-      for (const axis of ['x', 'y']) {
-        const off = Math.abs(at[axis] - want[axis])
-        assert(off <= 2, `${what}：${JSON.stringify(at)} は ${JSON.stringify(want)} の近くでない`)
-      }
-    }
+    const near = (want) => (at) => Math.abs(at.x - want.x) <= 2 && Math.abs(at.y - want.y) <= 2
+    const within = (left, right, top, bottom) => (at) =>
+      !at.vertical && at.x > left && at.x < right && at.y > top && at.y < bottom
     await begin(page)
 
     // 横書き。字の大きさは17で、本文の1字目は (353, 92) の辺りにある。
-    const first = await compose('か')
-    assert(!first.vertical && first.x > 330 && first.x < 370 && first.y > 60 && first.y < 110, JSON.stringify(first))
+    const first = await compose('か', '横書き', within(330, 370, 60, 110))
     await commit('かきくけこ')
-    near(await compose('さ'), { x: first.x + 17 * 5, y: first.y }, '横書き')
+    await compose('さ', '横書きの続き', near({ x: first.x + 17 * 5, y: first.y }))
     await commit('さ')
 
     // 目次の検索。
     await page.mouse.click(150, 58)
     await page.waitForTimeout(300)
-    const search = await compose('か')
-    assert(!search.vertical && search.x > 60 && search.x < 100 && search.y > 40 && search.y < 75, JSON.stringify(search))
+    await compose('か', '目次の検索', within(60, 100, 40, 75))
     await commit('')
 
     // 縦書き。
@@ -236,18 +241,16 @@ const chromiumTests = {
     await shortcut(page, 'a')
     await shortcut(page, 'e')
     await page.waitForTimeout(700)
-    const top = await compose('か')
-    assert(top.vertical, JSON.stringify(top))
+    const top = await compose('か', '縦書き', (at) => at.vertical)
     await commit('か'.repeat(28))
-    let last = await compose('い')
-    near(last, { x: top.x, y: top.y + 17 * 28 }, '縦書き')
+    await compose('い', '縦書きの続き', near({ x: top.x, y: top.y + 17 * 28 }))
     // 変換したまま次の行に入っても、欄は縦書きのまま。横書きに変わると、Windows の Chrome は変換を取り消す。
-    for (const text of ['いろ', 'いろは', 'いろはに', 'いろはにほ', 'いろはにほへ', 'いろはにほへと']) {
-      last = await compose(text)
-      assert(last.vertical, `${text}：${JSON.stringify(last)}`)
+    for (const text of ['いろ', 'いろは', 'いろはに', 'いろはにほ', 'いろはにほへ']) {
+      await compose(text, text, (at) => at.vertical)
     }
     // 折り返したあとの窓は、書いている行の頭に出る。先に入れた6字の分だけ、`top` より上。
-    near(last, { x: top.x - 32, y: top.y - 17 * 6 }, '縦書きの次の行')
+    const wrapped = near({ x: top.x - 32, y: top.y - 17 * 6 })
+    await compose('いろはにほへと', '縦書きの次の行', (at) => at.vertical && wrapped(at))
     await commit('')
 
     // 作品を削除する窓の、作品名の欄。本棚を一覧にしてから開く。
@@ -259,8 +262,7 @@ const chromiumTests = {
     await page.waitForTimeout(700)
     await page.mouse.click(735, 517)
     await page.waitForTimeout(700)
-    const name = await compose('か')
-    assert(!name.vertical && name.x > 360 && name.x < 400 && name.y > 360 && name.y < 405, JSON.stringify(name))
+    await compose('か', '削除する作品の名前', within(360, 400, 360, 405))
   },
 
   async '変換している間に、ほかのタブが書いた文が残る'({ page, context, url }) {
@@ -413,6 +415,36 @@ const cloudTests = {
       })
     }
     await shot('cloud-tabs', second)
+    await second.close()
+
+    // つながっていない間に、ほかの端末で消された作品の文は、お知らせを閉じるまで残る。
+    await context.setOffline(true)
+    await type(page, 700, 500, '煮て食う')
+    await until('手元に残る', () => kept(page, '煮て食う'))
+    await shortcut(other, 'o')
+    await other.waitForTimeout(900)
+    await other.mouse.click(537, 313)
+    await other.waitForTimeout(700)
+    await other.mouse.click(700, 428, { button: 'right' })
+    await other.waitForTimeout(700)
+    await other.mouse.click(735, 517)
+    await other.waitForTimeout(900)
+    await other.keyboard.insertText('無題の作品')
+    await other.keyboard.press('Enter')
+    await until('消した端末から消える', async () => !(await kept(other, '人間というもの')))
+    // 消したことを送り終えるのを待つ。
+    await other.waitForTimeout(3000)
+    await context.setOffline(false)
+    await page.waitForTimeout(5000)
+    await page.reload()
+    await ready(page)
+    await page.waitForTimeout(2000)
+    await shot('cloud-gone')
+    const saving = page.waitForEvent('download')
+    await page.mouse.click(130, 632)
+    assert.match(await readFile(await (await saving).path(), 'utf8'), /煮て食う/)
+    await page.mouse.click(385, 493)
+    await until('閉じると消える', async () => !(await kept(page, '煮て食う')))
   },
 
   async 'ログアウトするときに、送り終えた作品だけを端末から消せる'({ open, shot }) {

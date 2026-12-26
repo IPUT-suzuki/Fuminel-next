@@ -54,8 +54,12 @@
         padding: 16px;
         overflow-y: auto;
         background: var(--ground);
-        font: 14px/1.7 Fuminel, system-ui;
+        font: 14px/1.7 system-ui;
         color: var(--text);
+      }
+      /* 書体は大きい。開くのを待つ間は読まず、本体を先に取る。 */
+      :root:not([data-loading]) #status {
+        font-family: Fuminel, system-ui;
       }
       #card {
         box-sizing: border-box;

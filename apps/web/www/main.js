@@ -91,10 +91,10 @@ addEventListener(
 )
 
 try {
-  // 本体と日本語の書体は大きいので、並べて取る。書体を待たずに画面を開く。
-  const wasm = fetch(new URL('./fuminel_web_bg.wasm', import.meta.url))
+  // 本体と日本語の書体は大きいので、並べて取る。書体を待たずに画面を開くので、本体を先に取る。
+  const wasm = fetch(new URL('./fuminel_web_bg.wasm', import.meta.url), { priority: 'high' })
   const fonts = document.documentElement.dataset.fonts
-  const gothic = fetch(`${fonts}/NotoSansCJKjp-Regular-Subset.otf`)
+  const gothic = fetch(`${fonts}/NotoSansCJKjp-Regular-Subset.otf`, { priority: 'low' })
   gothic.catch(() => {})
   const loading = import('./fuminel_web.js').then(async (app) => {
     await app.default({ module_or_path: wasm })
