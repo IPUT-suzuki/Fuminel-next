@@ -10,10 +10,10 @@ use axum::{
     body::Bytes,
     extract::ws::{Message, WebSocket},
 };
-use fuminel_crypto::{random, verify};
+use fuminel_crypto::random;
 use fuminel_protocol::{
-    ALIVE_SECONDS, CHUNK, Joiner, LARGEST, PAIRING_SECONDS, Refusal, SIGN_HELLO, ToClient,
-    ToServer, VERSION, encode, pieces, signed,
+    ALIVE_SECONDS, CHUNK, Joiner, LARGEST, PAIRING_SECONDS, Refusal, ToClient, ToServer, VERSION,
+    encode, pieces,
 };
 use tokio::{
     sync::{Semaphore, watch},
@@ -116,29 +116,10 @@ async fn greet(socket: &mut WebSocket, hub: &Hub) -> Option<Result<Seat, Leave>>
     let Some(login) = hub.login.check(&token).await else {
         return refused(Refusal::Login);
     };
-    let account = login.account;
     // つなぐたびにデータベースに尋ねるので、その前に確かめる。
     if !hub.quotas.knock(&login.id) {
         return refused(Refusal::TooMany);
     }
-    if let Some((id, signature)) = &device {
-        let public = match hub.store.device(&account, *id).await {
-            Ok(Some(public)) => public,
-            Ok(None) => {
-                return match hub.store.is_removed(&account, *id).await {
-                    Ok(true) => refused(Refusal::Removed),
-                    Ok(false) => refused(Refusal::Unknown),
-                    Err(error) => Some(Err(error.into())),
-                };
-            }
-            Err(error) => return Some(Err(error.into())),
-        };
-        let message = signed(&nonce, &account, *id, &public);
-        if !verify(&public, SIGN_HELLO, &message, signature) {
-            return refused(Refusal::Unknown);
-        }
-    }
-    let device = device.map(|(id, _)| id);
     Some(hub.enter(login, device, token, nonce).await)
 }
 

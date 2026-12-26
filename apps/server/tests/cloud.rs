@@ -96,6 +96,7 @@ fn main() {
         what_is_being_written_is_shown_before_it_is_kept,
         reading_and_connecting_too_much_is_refused,
         only_the_device_itself_changes_when_it_was_seen,
+        nothing_is_lost_when_things_fall,
     ];
     let trials = trials
         .into_iter()
@@ -1079,7 +1080,7 @@ async fn devices_that_come_and_go_end_in_the_same_state(world: World) {
         // 使用量は、残っているものの大きさと合う。
         let pool = world.pool().await;
         let sizes: (i64, i64, i64) = sqlx::query_as(
-            "select used,
+            "select (select sum(size + total - folded)::bigint from fuminel.ledger where account = id),
                 (select coalesce(sum(octet_length(bytes) + 256), 0)::bigint from fuminel.batches where account = id)
                     + (select count(*) * 256 from fuminel.senders where account = id),
                 (select coalesce(sum(coalesce(octet_length(bytes), 0) + 256), 0)::bigint from fuminel.parts where account = id)
@@ -1134,7 +1135,9 @@ async fn a_full_account_can_be_emptied_and_never_goes_over(world: World) {
     let pool = world.pool().await;
     // 記録してある使用量が、表にあるものと合っていて、容量を超えていない。
     let used = async || -> i64 {
-        let sql = "select used, space, (
+        let sql = "select
+            (select coalesce(sum(size + total - folded), 0)::bigint from fuminel.ledger where account = $1),
+            space, (
             (select coalesce(sum(octet_length(bytes) + 256), 0) from fuminel.batches where account = $1)
             + (select coalesce(sum(coalesce(octet_length(bytes), 0) + 256), 0) from fuminel.parts where account = $1)
             + (select coalesce(sum(octet_length(manifest) + 256), 0) from fuminel.docs where account = $1)
@@ -1273,12 +1276,10 @@ async fn what_is_kept_is_told_with_its_mark_and_the_space_used(world: World) {
     };
     wire.send(&push).await;
     let kept = wire.next().await;
-    let used: i64 = sqlx::query_scalar("select used from fuminel.accounts")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let sql = "select sum(size + total - folded)::bigint from fuminel.ledger";
+    let used: i64 = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
     let used = used.cast_unsigned();
-    assert_eq!(used, 600 + 3 * 256);
+    assert_eq!(used, 600 + 2 * 256);
     let (doc, count, seq) = (WORK, 1, 1);
     let expected = ToClient::Kept {
         doc,
@@ -1461,7 +1462,7 @@ async fn an_older_database_keeps_what_it_has(world: World) {
     .await
     .unwrap();
     let _again = sync(&world.auth, &world.database).await;
-    let kept = "update fuminel.accounts set used = 1 where id = $1";
+    let kept = "update fuminel.accounts set space = 1 where id = $1";
     let kept = sqlx::query(kept).bind(account).execute(&pool).await;
     assert_eq!(kept.unwrap().rows_affected(), 1);
 }
@@ -1670,7 +1671,14 @@ async fn only_the_device_itself_changes_when_it_was_seen(world: World) {
     assert_eq!(first, ToClient::Refused(Refusal::Unknown));
     assert!(!seen().await);
     world.known(&mine).await;
-    assert!(seen().await);
+    // 時刻は、つないだあとで、まとめて書く。
+    for _ in 0..100 {
+        if seen().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("つないだ時刻が残らない");
 }
 
 /// 何人もが同時に送っても、それぞれに残る。1人が残せなくても、ほかの人の分は残る。
@@ -1679,13 +1687,17 @@ async fn many_accounts_are_saved_together(world: World) {
     let mut wires = Vec::new();
     for _ in 0..20 {
         let (mine, _) = world.found().await;
+        let account = uuid::Uuid::from_bytes(mine.account);
+        // 1人は、容量がいっぱい。
+        if wires.len() == 3 {
+            let fill = sqlx::query("update fuminel.accounts set space = 0 where id = $1");
+            fill.bind(account).execute(&pool).await.unwrap();
+        }
         let (wire, _) = world.known(&mine).await;
-        wires.push((uuid::Uuid::from_bytes(mine.account), wire));
+        wires.push((account, wire));
     }
-    // 1人は容量がいっぱいで、もう1人は、残そうとすると誤りになる。
+    // もう1人は、残そうとすると誤りになる。
     let (full, broken) = (wires[3].0, wires[7].0);
-    let fill = sqlx::query("update fuminel.accounts set space = 0 where id = $1").bind(full);
-    fill.execute(&pool).await.unwrap();
     let trap = format!(
         "create function fuminel.trap() returns trigger language plpgsql as
          $$ begin raise exception 'trap'; end $$;
@@ -1725,4 +1737,119 @@ async fn many_accounts_are_saved_together(world: World) {
     let sql = "select count(*), count(distinct account) from fuminel.batches";
     let (kept, accounts): (i64, i64) = sqlx::query_as(sql).fetch_one(&pool).await.unwrap();
     assert_eq!((kept, accounts), (18, 18));
+}
+
+/// 書いている途中で、データベースの接続やサーバーが何度落ちても、残ったと伝えた文は消えず、番号と使用量も合う。
+async fn nothing_is_lost_when_things_fall(mut world: World) {
+    let (mine, recovery) = world.found().await;
+    let theirs = second(&world, &mine, &recovery, 2).await;
+    let pool = world.pool().await;
+    // 同じアカウントの2台が、別々の作品に書く。台帳は1つを分け合う。
+    let works: [Doc; 2] = [WORK, WORK + 1];
+    let mut writers = Vec::new();
+    for (identity, work) in [mine, theirs].into_iter().zip(works) {
+        let mut replica = Replica::new(identity.device);
+        replica.add(EPISODE, Parent::Root);
+        writers.push((identity, work, replica, String::new()));
+    }
+    // 1つの接続で、切れるまで書き続ける。残ったと分かった文を返す。
+    async fn write(
+        world: &World,
+        writer: (Identity, Doc, Replica, String),
+    ) -> (Identity, Doc, Replica, String) {
+        let (identity, work, mut replica, mut kept) = writer;
+        let mut docs = Docs::default();
+        let (mut wire, nonce) = world.dial().await;
+        wire.send(&identity.hello(&nonce, world.token(&identity.account)))
+            .await;
+        let end = tokio::time::Instant::now() + Duration::from_millis(400);
+        if matches!(wire.next().await, Some(ToClient::Welcome { .. })) {
+            let open = docs.open(work, &identity.master, &replica);
+            wire.send(&open).await;
+            while tokio::time::Instant::now() < end {
+                if docs.can_push(work) {
+                    let compact = docs.compact(work, &replica);
+                    if compact.is_none() && !replica.is_pending() {
+                        kept = replica.text(EPISODE);
+                        let shown = replica.lines(EPISODE);
+                        let more = random::<60_000>().map(|b| char::from(b'a' + b % 26));
+                        let more = String::from_iter(more);
+                        replica.edit(EPISODE, &shown, &format!("{kept}{more}\n"));
+                    }
+                    let push = || docs.push(work, identity.device, &mut replica);
+                    if let Some(message) = compact.or_else(push) {
+                        wire.send(&message).await;
+                    }
+                }
+                let Some(message) = wire.next().await else {
+                    break;
+                };
+                if message.doc() == Some(work)
+                    && let Some(answer) =
+                        docs.receive(work, message, &identity.master, &mut replica)
+                {
+                    wire.send(&answer).await;
+                }
+                assert_eq!(docs.trouble(work), None);
+            }
+        }
+        if !replica.is_pending() {
+            kept = replica.text(EPISODE);
+        }
+        (identity, work, replica, kept)
+    }
+    // 錠の接続は残し、ほかを切る。
+    let cut = "select count(pg_terminate_backend(a.pid)) from pg_stat_activity a
+        where a.datname = current_database() and a.pid <> pg_backend_pid()
+          and not exists (select 1 from pg_locks l where l.pid = a.pid and l.locktype = 'advisory')";
+    for round in 0..24 {
+        let (a, b) = (writers.remove(0), writers.remove(0));
+        let falling = async {
+            for _ in 0..2 {
+                tokio::time::sleep(Duration::from_millis(u64::from(random::<1>()[0]))).await;
+                let _ = sqlx::query(cut).execute(&pool).await;
+            }
+        };
+        let (a, b, ()) = tokio::join!(write(&world, a), write(&world, b), falling);
+        writers.extend([a, b]);
+        for (_, _, replica, kept) in &writers {
+            assert!(replica.text(EPISODE).starts_with(kept.as_str()));
+        }
+        if round % 6 == 5 {
+            // サーバーも入れ替える。
+            let (address, end) = sync(&world.auth, &world.database).await;
+            let _ = std::mem::replace(&mut world.end, end).send(());
+            world.address = address;
+            until_open(&world.address).await;
+        }
+    }
+    for (identity, work, replica, kept) in &writers {
+        assert!(kept.len() > 100_000, "ほとんど書けていない");
+        // 何も持たない端末が開くと、残ったと伝えた文が、すべてある。
+        let (mut wire, _) = world.known(identity).await;
+        let (mut docs, mut new) = (Docs::default(), Replica::new(9));
+        let open = docs.open(*work, &identity.master, &new);
+        wire.send(&open).await;
+        while !docs.can_push(*work) {
+            let message = wire.next().await.unwrap();
+            docs.receive(*work, message, &identity.master, &mut new);
+            assert_eq!(docs.trouble(*work), None);
+        }
+        let text = new.text(EPISODE);
+        assert!(text.starts_with(kept.as_str()) && replica.text(EPISODE).starts_with(&text));
+    }
+    // 番号に抜けは無く、使用量は、表にあるものと合う。
+    let sql = "select
+        (select sum(size + total - folded)::bigint from fuminel.ledger),
+        ((select coalesce(sum(octet_length(bytes) + 256), 0) from fuminel.batches)
+          + (select coalesce(sum(coalesce(octet_length(bytes), 0) + 256), 0) from fuminel.parts)
+          + (select sum(octet_length(manifest) + 256) from fuminel.docs)
+          + (select count(*) * 256 from fuminel.senders))::bigint,
+        (select count(*) from fuminel.ledger l where l.head - l.base <>
+          (select count(*) from fuminel.batches b where b.account = l.account and b.doc = l.doc)),
+        (select max(base) from fuminel.docs)";
+    let (used, real, gaps, base): (i64, i64, i64, i64) =
+        sqlx::query_as(sql).fetch_one(&pool).await.unwrap();
+    assert_eq!((used, gaps), (real, 0));
+    assert!(base > 0, "部分を1度も替えていない");
 }

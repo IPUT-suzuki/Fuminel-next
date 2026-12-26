@@ -96,12 +96,12 @@ impl Quotas {
         with(&self.reads, *account, || Bucket::new(size, size / DAY), act)
     }
 
-    /// データベースから `size` バイトを読む前に呼ぶ。読み出しすぎていれば `false`。`space` は、アカウントの容量。
+    /// データベースから `size` バイトまでを読む前に呼ぶ。読み出しすぎていれば `false`。`space` は、アカウントの容量。
     pub fn may_read(&self, account: &Account, space: u64, size: u64) -> bool {
-        self.reads(account, space, |bucket| bucket.try_take(size as f64))
+        self.reads(account, space, |bucket| bucket.fill() >= size as f64)
     }
 
-    /// 大きさが先に分からないものを、`size` バイト読んだ。
+    /// `size` バイト読んだ。
     pub fn has_read(&self, account: &Account, space: u64, size: usize) {
         self.reads(account, space, |bucket| bucket.take(size as f64));
     }
@@ -158,14 +158,19 @@ mod tests {
         assert!(!quotas.knock("a") && quotas.knock("b"));
 
         let (one, two) = ([1; 16], [2; 16]);
-        assert!((0..5).all(|_| quotas.may_read(&one, SPACE, SPACE)));
+        let read = |account, space: u64| {
+            let may = quotas.may_read(account, space, space);
+            quotas.has_read(account, space, space as usize);
+            may
+        };
+        assert!((0..5).all(|_| read(&one, SPACE)));
         assert!(!quotas.may_read(&one, SPACE, SPACE / 10));
         assert!(quotas.may_read(&two, SPACE, SPACE));
         // 容量の大きいアカウントは、その分だけ多く読める。
         let three = [3; 16];
-        assert!((0..5).all(|_| quotas.may_read(&three, SPACE * 50, SPACE * 50)));
+        assert!((0..5).all(|_| read(&three, SPACE * 50)));
         // 使いすぎたら、戻るまで何も読めない。
-        quotas.has_read(&two, SPACE, 500_000_000);
+        quotas.has_read(&two, SPACE, 600_000_000);
         assert!(!quotas.may_read(&two, SPACE, 0));
     }
 }

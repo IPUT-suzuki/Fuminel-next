@@ -19,16 +19,17 @@ use fuminel_crypto::{
     sha256, verify,
 };
 use fuminel_protocol::{
-    Doc, LABEL_LENGTH, LIBRARY, LIVE, MANIFEST, NewDevice, PAIRING_SECONDS, Refusal, SIGN_RECOVER,
-    Sealed, Tag, ToClient, ToServer, encode, signed,
+    Doc, LABEL_LENGTH, LIBRARY, LIVE, MANIFEST, NewDevice, Opened, PAIRING_SECONDS, Refusal,
+    SIGN_HELLO, SIGN_RECOVER, Sealed, Tag, ToClient, ToServer, encode, signed,
 };
 use tokio::sync::{Mutex, Notify, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::{
     flow::Flows,
+    ledger::{Ledger, Never, Next},
     login::{Login, Session, is_proven},
     meter::Quotas,
-    store::{Added, Kept, Store, Words},
+    store::{Added, Replaced, Store, Words},
 };
 
 /// 1つのアカウントで、同時につなげる数。
@@ -127,6 +128,14 @@ impl Budget {
     }
 }
 
+/// 取った枠を、`size` バイトの分まで減らす。
+fn shrink(space: &mut Space, size: usize) {
+    for permit in space {
+        let rest = permit.num_permits().saturating_sub(size.div_ceil(1 << 10));
+        drop(permit.split(rest));
+    }
+}
+
 /// 端末に送るもの。いくつもの端末に送るときも、中身は1つを分け合う。
 #[derive(Clone)]
 pub struct Parcel {
@@ -147,6 +156,8 @@ struct Room {
     going: Budget,
     /// アカウントの容量。
     space: u64,
+    /// 文書ごとの番号と使用量。書いている間と、書けたか分からないときは `None`。
+    ledger: Option<Ledger>,
 }
 
 struct Link {
@@ -394,15 +405,16 @@ impl Hub {
         }
     }
 
-    /// 部屋に入る。`device` は、証明の済んだ端末の番号。初めに伝えることも送る。
+    /// 部屋に入る。`proof` は、承認済みの端末の番号と署名。確かめてから、初めに伝えることを送る。
     pub async fn enter(
         &self,
         login: Session,
-        device: Option<u64>,
+        proof: Option<(u64, Vec<u8>)>,
         token: String,
         nonce: [u8; 32],
     ) -> Result<Seat, Leave> {
         let account = login.account;
+        let device = proof.as_ref().map(|(device, _)| *device);
         let room = {
             let mut rooms = self.rooms.lock().await;
             // だれもいない部屋は片付ける。
@@ -421,6 +433,7 @@ impl Hub {
                     coming: Budget::new(COMING, &self.coming),
                     going,
                     space: 0,
+                    ledger: None,
                 }))
             };
             rooms.entry(account).or_insert_with(new).clone()
@@ -448,7 +461,7 @@ impl Hub {
                 close: close.clone(),
                 cut: cut.clone(),
             };
-            match device {
+            match proof {
                 // 断ったログインかは、部屋の中で確かめ、断るのと行き違いに入れないようにする。
                 None => {
                     if self.store.is_denied(&account, &login.id).await? {
@@ -457,25 +470,34 @@ impl Hub {
                     let exists = self.store.recovery(&account).await?.is_some();
                     link.send(&ToClient::New { exists });
                 }
-                Some(device) => {
+                Some((device, signature)) => {
                     if !self.quotas.may_read(&account, inside.space, 0) {
                         return Err(Leave::Refused(Refusal::TooMany));
                     }
                     let overview = self.store.overview(&account, device, &login.id).await?;
+                    let overview = overview.ok_or(Leave::Refused(Refusal::Unknown))?;
+                    // 端末の証明を確かめるまでは、何も伝えず、何も変えない。
+                    let Some(public) = &overview.public else {
+                        return Err(Leave::Refused(match overview.removed {
+                            true => Refusal::Removed,
+                            false => Refusal::Unknown,
+                        }));
+                    };
+                    let message = signed(&nonce, &account, device, public);
+                    if !verify(public, SIGN_HELLO, &message, &signature) {
+                        return Err(Leave::Refused(Refusal::Unknown));
+                    }
                     if overview.denied {
                         return Err(Leave::Refused(Refusal::Login));
                     }
-                    inside.space = overview.usage.limit;
-                    // 証明を確かめたあと、ここに来るまでに外されたかもしれない。
-                    if overview.devices.iter().all(|each| each.id != device) {
-                        return Err(Leave::Refused(Refusal::Removed));
-                    }
+                    self.store.see(&account, device);
+                    inside.space = overview.ledger.space;
                     let now = Instant::now();
                     inside.asks.retain(|ask| ask.until > now);
                     let asks = inside.asks.iter().filter(|ask| ask.approver.is_none());
                     let welcome = ToClient::Welcome {
                         docs: overview.docs,
-                        usage: overview.usage,
+                        usage: overview.ledger.usage(),
                         devices: overview.devices,
                         asks: asks
                             .map(|ask| (ask.request.clone(), ask.label.clone()))
@@ -483,6 +505,7 @@ impl Hub {
                         recovery: sha256(&overview.recovery),
                         keys: overview.keys,
                     };
+                    inside.ledger = Some(overview.ledger);
                     let size = encode(&welcome).len();
                     self.quotas.has_read(&account, inside.space, size);
                     inside.tell([&link].into_iter(), &welcome);
@@ -569,18 +592,35 @@ impl Hub {
         }
         match message {
             ToServer::Open { doc, seq } => {
-                // 読む前に枠を取る。部屋にいる間は、だれも書き足せないので、大きさは変わらない。
-                let Some(size) = self.store.size(account, doc, seq).await? else {
+                let ledger = self.ledger(account, &mut room).await?;
+                let (erased, here) = (ledger.is_erased(doc), ledger.has(doc));
+                let most = ledger.reading(doc, seq);
+                room.ledger = Some(ledger);
+                if erased {
                     reply(&room, &ToClient::Erased { doc });
                     return Ok(());
-                };
-                let space = room.going.take(usize::try_from(size).unwrap_or(usize::MAX));
-                let space = space.ok_or(Leave::Refused(Refusal::TooMany))?;
-                if !self.quotas.may_read(account, room.space, size) {
+                }
+                // 読む前に、読むかもしれない分の枠を取り、読んだあとで、使わない分を返す。
+                let space = room.going.take(usize::try_from(most).unwrap_or(usize::MAX));
+                let mut space = space.ok_or(Leave::Refused(Refusal::TooMany))?;
+                if !self.quotas.may_read(account, room.space, most) {
                     return Err(Leave::Refused(Refusal::TooMany));
                 }
-                let opened = self.store.read(account, doc, seq).await?;
-                let bytes = encode(&ToClient::Opened { doc, opened }).into();
+                let mut opened = Opened::default();
+                if here {
+                    let (read, senders) = self.store.read(account, doc, seq).await?;
+                    opened = read;
+                    // 書けたか分からなかったものが、あとから残っていた。
+                    let agrees = |ledger: &Ledger| ledger.agrees(doc, opened.head);
+                    room.ledger = room.ledger.take().filter(agrees);
+                    if let Some(ledger) = &mut room.ledger {
+                        ledger.learn(doc, senders);
+                    }
+                }
+                let bytes = encode(&ToClient::Opened { doc, opened });
+                self.quotas.has_read(account, room.space, bytes.len());
+                shrink(&mut space, bytes.len());
+                let bytes = bytes.into();
                 if let Some(link) = room.link(seat.id) {
                     link.send_parcel(Parcel {
                         bytes,
@@ -600,28 +640,46 @@ impl Hub {
                 if bytes.len() < SMALLEST {
                     return Err(Leave::Refused(Refusal::Broken));
                 }
-                let kept = self.store.push(account, doc, me, count, &bytes).await?;
-                let answer = match kept {
-                    Kept::Stale => ToClient::Stale { doc },
-                    Kept::Full => ToClient::Full { doc },
-                    Kept::Erased => ToClient::Erased { doc },
-                    Kept::Done((seq, used)) => {
-                        let sealed = Sealed {
-                            seq,
-                            device: me,
-                            count,
-                            bytes,
-                        };
-                        room.tell_others(doc, seat.id, &ToClient::Batch { doc, sealed });
-                        ToClient::Kept {
-                            doc,
-                            count,
-                            seq,
-                            used,
-                        }
+                let next = self
+                    .next(account, &mut room, doc, (me, count, bytes.len()))
+                    .await?;
+                let (mut ledger, next) = match next {
+                    Ok(next) => next,
+                    Err(never) => {
+                        reply(&room, &refusal(doc, never));
+                        return Ok(());
                     }
                 };
-                reply(&room, &answer);
+                if !ledger.fits(doc, next) {
+                    // つながっている間に、容量が増えているかもしれない。
+                    ledger.space = self.store.space(account).await?;
+                    room.space = ledger.space;
+                }
+                if !ledger.fits(doc, next) {
+                    room.ledger = Some(ledger);
+                    reply(&room, &ToClient::Full { doc });
+                    return Ok(());
+                }
+                let pushing = self.store.push(account, doc, (me, count), next, &bytes);
+                pushing.await?;
+                ledger.keep(doc, me, count, next);
+                let used = ledger.usage().used;
+                room.ledger = Some(ledger);
+                let seq = next.seq;
+                let sealed = Sealed {
+                    seq,
+                    device: me,
+                    count,
+                    bytes,
+                };
+                room.tell_others(doc, seat.id, &ToClient::Batch { doc, sealed });
+                let kept = ToClient::Kept {
+                    doc,
+                    count,
+                    seq,
+                    used,
+                };
+                reply(&room, &kept);
             }
             ToServer::Compact {
                 doc,
@@ -631,17 +689,23 @@ impl Hub {
                 manifest,
             } => {
                 check_parts(&parts, &manifest)?;
-                let compacting = self
-                    .store
-                    .compact(account, doc, (base, seq), parts, &manifest);
-                match compacting.await? {
+                let mut ledger = self.ledger(account, &mut room).await?;
+                let spare = ledger.spare();
+                let compacting =
+                    self.store
+                        .compact(account, doc, (base, seq), (parts, &manifest), spare);
+                let replaced = compacting.await?;
+                if let Replaced::Done(size, folded) = replaced {
+                    ledger.replace(doc, seq, manifest.len(), (size, folded));
+                }
+                let usage = ledger.usage();
+                room.ledger = Some(ledger);
+                match replaced {
                     // 先に替えた端末のものが、もう届いている。
-                    Kept::Stale => {}
-                    Kept::Erased => reply(&room, &ToClient::Erased { doc }),
-                    Kept::Full => reply(&room, &ToClient::Full { doc }),
-                    Kept::Done(()) => {
+                    Replaced::Stale => {}
+                    Replaced::Full => reply(&room, &ToClient::Full { doc }),
+                    Replaced::Done(..) => {
                         room.tell_compacted(doc, seat.id, seq, manifest);
-                        let usage = self.store.usage(account).await?;
                         room.tell_known(&ToClient::Usage(usage));
                     }
                 }
@@ -659,15 +723,36 @@ impl Hub {
                 if bytes.len() < SMALLEST {
                     return Err(Leave::Refused(Refusal::Broken));
                 }
-                let batch = (me, count, &bytes[..]);
-                let folding = self
-                    .store
-                    .fold(account, doc, batch, (base, seq), parts, &manifest);
-                match folding.await? {
-                    Kept::Stale => reply(&room, &ToClient::Stale { doc }),
-                    Kept::Full => reply(&room, &ToClient::Full { doc }),
-                    Kept::Erased => reply(&room, &ToClient::Erased { doc }),
-                    Kept::Done(()) => {
+                let next = self
+                    .next(account, &mut room, doc, (me, count, bytes.len()))
+                    .await?;
+                let (mut ledger, next) = match next {
+                    Ok(next) => next,
+                    Err(never) => {
+                        reply(&room, &refusal(doc, never));
+                        return Ok(());
+                    }
+                };
+                if next.seq != seq {
+                    room.ledger = Some(ledger);
+                    reply(&room, &ToClient::Stale { doc });
+                    return Ok(());
+                }
+                let (batch, spare) = ((me, count, &bytes[..]), ledger.spare());
+                let folding =
+                    self.store
+                        .fold(account, doc, batch, (base, next), (parts, &manifest), spare);
+                let replaced = folding.await?;
+                if let Replaced::Done(size, folded) = replaced {
+                    ledger.keep(doc, me, count, next);
+                    ledger.replace(doc, seq, manifest.len(), (size, folded));
+                }
+                let usage = ledger.usage();
+                room.ledger = Some(ledger);
+                match replaced {
+                    Replaced::Stale => reply(&room, &ToClient::Stale { doc }),
+                    Replaced::Full => reply(&room, &ToClient::Full { doc }),
+                    Replaced::Done(..) => {
                         let sealed = Sealed {
                             seq,
                             device: me,
@@ -675,13 +760,11 @@ impl Hub {
                             bytes,
                         };
                         room.tell_others(doc, seat.id, &ToClient::Batch { doc, sealed });
-                        let usage = self.store.usage(account).await?;
-                        let used = usage.used;
                         let kept = ToClient::Kept {
                             doc,
                             count,
                             seq,
-                            used,
+                            used: usage.used,
                         };
                         reply(&room, &kept);
                         room.tell_compacted(doc, seat.id, seq, manifest);
@@ -694,8 +777,15 @@ impl Hub {
                 if doc == LIBRARY {
                     return Err(Leave::Refused(Refusal::Broken));
                 }
-                if self.store.erase(account, doc).await? {
-                    let usage = self.store.usage(account).await?;
+                let mut ledger = self.ledger(account, &mut room).await?;
+                let here = ledger.has(doc);
+                if here {
+                    self.store.erase(account, doc).await?;
+                    ledger.erase(doc);
+                }
+                let usage = ledger.usage();
+                room.ledger = Some(ledger);
+                if here {
                     room.tell_known(&ToClient::Usage(usage));
                 }
             }
@@ -861,6 +951,37 @@ impl Hub {
         Ok(())
     }
 
+    /// 部屋から台帳を取り出す。無ければ、データベースから読む。使い終えたら戻す。
+    async fn ledger(&self, account: &Account, room: &mut Room) -> Result<Ledger, Leave> {
+        if let Some(ledger) = room.ledger.take() {
+            return Ok(ledger);
+        }
+        let ledger = self.store.ledger(account).await?;
+        room.space = ledger.space;
+        Ok(ledger)
+    }
+
+    /// 取り出した台帳と、端末の `count` 番目の、`size` バイトのまとまりを足す場所。足せないなら、台帳は部屋に戻す。
+    async fn next(
+        &self,
+        account: &Account,
+        room: &mut Room,
+        doc: Doc,
+        (device, count, size): (u64, u64, usize),
+    ) -> Result<Result<(Ledger, Next), Never>, Leave> {
+        let mut ledger = self.ledger(account, room).await?;
+        if ledger.lacks_senders(doc) {
+            ledger.learn(doc, self.store.senders(account, doc).await?);
+        }
+        Ok(match ledger.next(doc, device, count, size) {
+            Ok(next) => Ok((ledger, next)),
+            Err(never) => {
+                room.ledger = Some(ledger);
+                Err(never)
+            }
+        })
+    }
+
     /// 新しい主鍵を渡す相手を、頼んだ端末に伝える。
     async fn tell_holders(&self, room: &Room, seat: &Seat) -> Result<(), Leave> {
         if !self.quotas.may_read(&seat.account, room.space, 0) {
@@ -999,6 +1120,14 @@ impl Hub {
             link.send(&answer);
         }
         Ok(())
+    }
+}
+
+/// まとまりを足せないことを、送ってきた端末に伝える。
+fn refusal(doc: Doc, never: Never) -> ToClient {
+    match never {
+        Never::Stale => ToClient::Stale { doc },
+        Never::Erased => ToClient::Erased { doc },
     }
 }
 
