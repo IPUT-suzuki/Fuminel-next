@@ -9,13 +9,16 @@ use std::{
     time::Duration,
 };
 
+use async_channel::Receiver;
 use fuminel_core::{Id, Parent, Replica};
 use fuminel_crypto::{
     Recovery,
     pairing::{Answer, Approver, Request, Route, Scanned},
     sha256,
 };
-use fuminel_protocol::{Device, Doc, Keys, Mark, Refusal, ToClient, ToServer, Usage};
+use fuminel_protocol::{
+    Device, Doc, Image, ImageAnswer, Keys, Mark, Refusal, ToClient, ToServer, Usage,
+};
 use fuminel_sync::{
     Docs, Identity, LIBRARY, Trouble, doc_of,
     login::{Config, LoginError, Session},
@@ -28,7 +31,7 @@ use web_time::Instant;
 
 use crate::{
     document::{self, Document, Edited, Followed},
-    host,
+    host, images,
     login::{self, Backoff, Sender, Wire},
     status::Status,
 };
@@ -217,6 +220,16 @@ pub(crate) enum Halt {
     Unknown,
 }
 
+/// まだ送っていない画像。
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum Unsent {
+    #[default]
+    Nothing,
+    Some,
+    /// 容量がいっぱいで送れない。
+    Full,
+}
+
 /// 開いている文書。
 struct Watched {
     document: WeakEntity<Document>,
@@ -326,6 +339,14 @@ pub(crate) struct Cloud {
     removing: Option<u64>,
     /// 復元コードにも、新しい主鍵を渡せる。
     recoverable: bool,
+    /// サーバーで画像を使える。1度もつながっていなければ、使えるものとする。
+    takes_images: bool,
+    /// 画像について頼み、返事を待っているもの。
+    pictures: HashMap<Image, async_channel::Sender<ImageAnswer>>,
+    /// [`crate::images`] が伝える。
+    unsent_images: Unsent,
+    /// 何本目の接続か。
+    link: u64,
 }
 
 impl EventEmitter<CloudEvent> for Cloud {}
@@ -386,6 +407,10 @@ impl Cloud {
                     proof: None,
                     removing: None,
                     recoverable: false,
+                    takes_images: true,
+                    pictures: HashMap::new(),
+                    unsent_images: Unsent::Nothing,
+                    link: 0,
                 };
                 cloud.connect(cx);
                 cloud
@@ -439,7 +464,7 @@ impl Cloud {
 
     /// 容量がいっぱいで、送れないものがある。
     pub fn is_full(&self) -> bool {
-        self.watched.keys().any(|doc| self.docs.is_full(*doc))
+        self.unsent_images == Unsent::Full || self.watched.keys().any(|doc| self.docs.is_full(*doc))
     }
 
     pub fn trouble(&self) -> Option<Trouble> {
@@ -457,10 +482,13 @@ impl Cloud {
             return Some("つながっていないので、すべての作品を送り終えたかを確かめられません。");
         }
         if self.is_full() {
-            return Some("クラウドの容量がいっぱいで、送っていない文があります。");
+            return Some("クラウドの容量がいっぱいで、送っていない文か画像があります。");
         }
         if self.trouble().is_some() || !self.stuck.is_empty() {
             return Some("同期できない作品があります。");
+        }
+        if self.unsent_images != Unsent::Nothing {
+            return Some("まだクラウドに送っていない画像があります。送り終えると、選べます。");
         }
         let library = self.watched.get(&LIBRARY);
         // つないでから、開いていない作品もすべて追いつかせ終えた。
@@ -520,6 +548,7 @@ impl Cloud {
         self.behind.clear();
         self.stuck.clear();
         self.sending.clear();
+        self.pictures.clear();
         (self.removing, self.words) = (None, None);
         for watched in self.watched.values_mut() {
             watched.push = None;
@@ -644,6 +673,7 @@ impl Cloud {
         }
         let welcomed = cloud.update(cx, |cloud, cx| {
             cloud.sender = Some(wire.sender.clone());
+            cloud.link += 1;
             cloud.hear(first, cx);
         });
         if welcomed.is_err() {
@@ -699,7 +729,9 @@ impl Cloud {
                 asks,
                 recovery,
                 keys,
+                images,
             } => {
+                self.takes_images = images;
                 self.heads = docs
                     .into_iter()
                     .map(|(doc, head, mark)| (doc, (head, mark)))
@@ -729,6 +761,12 @@ impl Cloud {
                     self.docs.make_room();
                     self.push_all(cx).detach();
                 }
+            }
+            ToClient::Image { image, answer } => {
+                if let Some(asked) = self.pictures.remove(&image) {
+                    let _ = asked.try_send(answer);
+                }
+                return;
             }
             ToClient::Devices(devices) => self.hear_devices(devices, cx),
             ToClient::Recovery(recovery) => {
@@ -1019,9 +1057,66 @@ impl Cloud {
         for doc in std::mem::take(&mut self.erasing) {
             // 本棚を控えに合わせ直していると、消したことがまだ入っていない。
             if library.state().erased(doc) {
+                // 作品の画像を、本棚の文書でも使っていれば残す。
+                for image in images::found(doc, library.state()) {
+                    self.use_image(LIBRARY, image);
+                }
                 self.send(&ToServer::Erase { doc });
             }
         }
+    }
+
+    // --- 画像 ---
+
+    /// 画像を足せないわけ。足せれば `None`。
+    pub fn refuses_image(&self, size: u64) -> Option<&'static str> {
+        if !self.takes_images {
+            return Some("いまは、画像を足せません。");
+        }
+        let full = self
+            .usage
+            .is_some_and(|usage| usage.used + size > usage.limit);
+        full.then_some("クラウドの容量がいっぱいで、画像を足せません。")
+    }
+
+    /// 画像について頼む。切れたら、返事は来ない。つながっていなければ `None`。
+    pub fn ask_image(&mut self, image: Image, ask: &ToServer) -> Option<Receiver<ImageAnswer>> {
+        self.sender.as_ref()?;
+        let (sender, answer) = async_channel::bounded(1);
+        self.pictures.insert(image, sender);
+        self.send(ask);
+        Some(answer)
+    }
+
+    /// 画像を、初めに入れた文書のほかの、文書 `doc` でも使っていることを伝える。
+    pub fn use_image(&self, doc: Doc, image: Image) {
+        self.send(&ToServer::Use { doc, image });
+    }
+
+    pub fn seal_image(&self, image: Image, bytes: &[u8]) -> Vec<u8> {
+        self.identity.master.seal_image(&image.to_string(), bytes)
+    }
+
+    pub fn open_image(&self, image: Image, sealed: &[u8]) -> Option<Vec<u8>> {
+        self.identity.master.open_image(&image.to_string(), sealed)
+    }
+
+    /// 送っていない画像があるかが変わった。
+    pub fn set_unsent_images(&mut self, unsent: Unsent, cx: &mut Context<Self>) {
+        if self.unsent_images != unsent {
+            self.unsent_images = unsent;
+            cx.notify();
+        }
+    }
+
+    /// クラウドに、文書がある。
+    pub fn has(&self, doc: Doc) -> bool {
+        self.heads.get(&doc).is_some_and(|(head, _)| *head > 0)
+    }
+
+    /// 何本目の接続か。つながっていなければ `None`。
+    pub fn link(&self) -> Option<u64> {
+        self.sender.as_ref().map(|_| self.link)
     }
 
     /// 開いていない作品のうち、クラウドと違うものを探す。

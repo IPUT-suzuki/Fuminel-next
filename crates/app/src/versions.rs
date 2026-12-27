@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 
 use egpui::{
     ActiveTheme, Button, ButtonSize, ButtonVariant, Icon, IconButton, IconName, ListRow,
-    PanelHeading, PanelNote, PopupMenu, PopupMenuItem,
+    PageEditor, PanelHeading, PanelNote, PopupMenu, PopupMenuItem,
 };
 use fuminel_core::{Id, Snapshot, Why};
 use gpui::{
@@ -17,12 +17,12 @@ use crate::{
     assets::NOTEBOOK,
     cloud,
     contents::{Contents, chapter_name},
-    display::Display,
+    display::{Display, Face},
     frame::{is_compact, page_frame},
     library::date_label,
     materials::{DEEPEST, STEP},
     outline::{Outline, Revised, row_name},
-    rare,
+    page, paper, rare,
     recovery::{actions, note},
     scroll::stop_at_ends,
 };
@@ -37,12 +37,18 @@ pub(crate) struct AskForget(pub Id);
 /// 確かめる。
 pub(crate) struct AskRestore(pub Id, pub Option<Id>);
 
+/// 読む面に出す中身。
+enum Inside {
+    Episode(Vec<SharedString>),
+    Material(Entity<PageEditor>),
+}
+
 pub(crate) struct Versions {
     outline: Entity<Outline>,
     /// 中の一覧を出しているバージョンと、その中身。
     open: Option<(Id, Contents)>,
     /// `open` の中の、読んでいる話か資料と、その文。
-    reading: Option<(Id, Vec<SharedString>)>,
+    reading: Option<(Id, Inside)>,
     /// 開いているメニュー。開く場所は、窓の左上から測る。
     menu: Option<(Id, Point<Pixels>)>,
     scroll: ScrollHandle,
@@ -125,13 +131,26 @@ impl Versions {
         cx.notify();
     }
 
-    fn read(&mut self, id: Id, cx: &mut Context<Self>) {
-        let state = self.outline.read(cx).document().read(cx).state();
+    fn read(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
+        let document = self.outline.read(cx).document().read(cx);
+        let (state, document) = (document.state(), document.doc());
         let version = self.open.as_ref().map(|(version, _)| *version);
+        let material = self.open.as_ref();
+        let material = material.is_some_and(|(_, contents)| contents.is_material(id));
         let inside = version.and_then(|version| state.at_version(version));
         self.reading = inside.map(|inside| {
             let lines = inside.paragraphs(id).map(|(_, line)| line.text.clone());
-            (id, lines.map(SharedString::from).collect())
+            if !material {
+                return (id, Inside::Episode(lines.map(SharedString::from).collect()));
+            }
+            let text = lines.collect::<Vec<_>>().join("\n");
+            let page = cx.new(|cx| {
+                let mut editor = paper::editor(document, window, cx);
+                editor.set_blocks(page::read(&text), cx);
+                editor.set_read_only(true, cx);
+                editor
+            });
+            (id, Inside::Material(page))
         });
         self.text = ScrollHandle::new();
         cx.emit(Reading);
@@ -243,7 +262,7 @@ impl Versions {
                 .pl(px(left))
                 .child(icon.size(px(14.)).color(muted))
                 .child(row_name(name))
-                .on_click(cx.listener(move |versions, _, _, cx| versions.read(id, cx)))
+                .on_click(cx.listener(move |versions, _, window, cx| versions.read(id, window, cx)))
                 .into_any_element()
         };
         let mut rows = Vec::new();
@@ -280,7 +299,7 @@ impl Versions {
 
     /// 執筆面の代わりに出す、読むだけの面。読んでいなければ `None`。
     pub fn reader(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let ((version, contents), (id, lines)) = (self.open.as_ref()?, self.reading.as_ref()?);
+        let ((version, contents), (id, inside)) = (self.open.as_ref()?, self.reading.as_ref()?);
         let (version, id) = (*version, *id);
         let material = contents.is_material(id);
         let when = time(self.snapshot(version, cx)?);
@@ -290,8 +309,6 @@ impl Versions {
         let display = Display::get(cx);
         let side = px(if compact { 20. } else { 32. });
         let line = display.line_height();
-        let lines = lines.iter().cloned();
-        let lines = lines.map(|text| div().min_h(line).child(text));
         let label = match material {
             true => "この資料だけ戻す",
             false => "この話だけ戻す",
@@ -343,28 +360,41 @@ impl Versions {
                             })),
                     ),
             );
-        let body = div()
-            .id("version-text")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.text)
-            .flex()
-            .flex_col()
-            .items_center()
-            .child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .max_w(display.text_size() * display.measure + px(1.) + side * 2.)
-                    .px(side)
-                    .pt(px(24.))
-                    .pb(px(80.))
-                    .font(rare::full_font(display.face(), cx))
-                    .text_size(display.text_size())
-                    .line_height(line)
-                    .children(lines),
-            );
+        let body = |lines: &[SharedString]| {
+            let lines = lines.iter().cloned();
+            let lines = lines.map(|text| div().min_h(line).child(text));
+            div()
+                .id("version-text")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.text)
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .max_w(display.text_size() * display.measure + px(1.) + side * 2.)
+                        .px(side)
+                        .pt(px(24.))
+                        .pb(px(80.))
+                        .font(rare::full_font(display.face(), cx))
+                        .text_size(display.text_size())
+                        .line_height(line)
+                        .children(lines),
+                )
+        };
+        let body = match inside {
+            Inside::Episode(lines) => body(lines).into_any_element(),
+            Inside::Material(page) => div()
+                .flex_1()
+                .min_h_0()
+                .font(rare::full_font(Face::Gothic, cx))
+                .child(page.clone())
+                .into_any_element(),
+        };
         let page = page_frame(compact, &theme)
             .flex()
             .flex_col()

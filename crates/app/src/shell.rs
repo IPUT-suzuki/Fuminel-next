@@ -460,6 +460,14 @@ impl Shell {
                 .settings
                 .update(cx, |settings, cx| settings.record(keys, cx));
         }
+        let writing = self.writing().filter(|_| self.writing_shown());
+        let paper = writing.and_then(|writing| writing.desk.read(cx).paper(cx));
+        let bold = event.keystroke.key == "b"
+            && event.keystroke.modifiers.secondary(cx)
+            && event.keystroke.modifiers.number_of_modifiers() == 1;
+        if bold && paper.is_some_and(|paper| paper.is_selecting(window, cx)) {
+            return;
+        }
         if let Some(command) = Shortcuts::get(cx).find(&keys) {
             cx.stop_propagation();
             if !event.is_held && !asking {
@@ -471,7 +479,10 @@ impl Shell {
     /// 確かめる窓が開いている。
     fn is_asking(&self, cx: &App) -> bool {
         let settings = self.settings_open && self.settings.read(cx).is_asking();
-        settings || self.deleting.is_some() || self.notices.read(cx).is_asking(cx)
+        let writing = self.writing().filter(|_| self.writing_shown());
+        let paper = writing.and_then(|writing| writing.desk.read(cx).paper(cx));
+        let linking = paper.is_some_and(|paper| paper.is_asking());
+        settings || linking || self.deleting.is_some() || self.notices.read(cx).is_asking(cx)
     }
 
     fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {

@@ -6,12 +6,19 @@
 //! ログインの窓口（Supabase Auth）の代わりは、鍵を配るだけの小さなサーバーで済ませる。
 
 use std::{
+    collections::BTreeMap,
     env,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
-use axum::{Json, Router, routing::get, routing::post};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::Path,
+    http::{HeaderMap, StatusCode},
+    routing::{delete, get, post},
+};
 use base64::{Engine, prelude::BASE64_URL_SAFE_NO_PAD as BASE64};
 use fuminel_core::{Id, Parent, Replica};
 use fuminel_crypto::{
@@ -20,7 +27,8 @@ use fuminel_crypto::{
     random, sha256,
 };
 use fuminel_protocol::{
-    CHUNK, Doc, Gatherer, Mark, PROOF_SECONDS, Refusal, ToClient, ToServer, VERSION, split,
+    CHUNK, Doc, Gatherer, IMAGE, Image, ImageAnswer, LIBRARY, Mark, PROOF_SECONDS, Refusal,
+    ToClient, ToServer, VERSION, split,
 };
 use fuminel_server::{Cloud, Config, Server};
 use fuminel_sync::{Docs, Identity, new_device, recover};
@@ -49,9 +57,13 @@ struct World {
     database: String,
     /// ログインを取り消された印。
     signed_out: Arc<Mutex<Vec<String>>>,
+    stored: Stored,
     /// 手放すと、サーバーが終わる。
     end: oneshot::Sender<()>,
 }
+
+/// 画像の置き場の代わりにあるもの。名前と中身。
+type Stored = Arc<Mutex<BTreeMap<String, Bytes>>>;
 
 /// 試験を、それぞれ別のデータベースで動かす。
 macro_rules! trials {
@@ -108,6 +120,8 @@ fn main() {
         a_device_that_came_and_left_is_told,
         a_late_save_does_not_come_back,
         pages_are_served_while_the_database_is_away,
+        an_image_is_kept_only_when_it_is_as_large_as_told,
+        an_image_goes_with_the_last_document_that_uses_it,
     ];
     let trials = trials
         .into_iter()
@@ -176,6 +190,8 @@ async fn world(database: &str) -> World {
                 heard.lock().unwrap().push(token);
             }),
         );
+    let stored = Stored::default();
+    let auth = auth.nest("/storage/v1/object", storage(&stored));
     let auth = format!("http://{}", serve(auth).await);
 
     let (address, end) = sync(&auth, database).await;
@@ -186,8 +202,66 @@ async fn world(database: &str) -> World {
         key: EncodingKey::from_ec_der(secret.to_pkcs8_der().unwrap().as_bytes()),
         database: database.into(),
         signed_out,
+        stored,
         end,
     }
+}
+
+/// 画像の置き場（Supabase の Storage）の代わり。
+fn storage(stored: &Stored) -> Router {
+    let secret = |headers: &HeaderMap| assert_eq!(headers["apikey"], "sb_secret_test");
+    let (up, down, info, gone) = (
+        stored.clone(),
+        stored.clone(),
+        stored.clone(),
+        stored.clone(),
+    );
+    Router::new()
+        .route(
+            "/upload/sign/images/{*path}",
+            post(async move |headers: HeaderMap, Path(path): Path<String>| {
+                secret(&headers);
+                Json(json!({ "url": format!("/object/upload/sign/images/{path}?token=x") }))
+            })
+            .put(async move |Path(path): Path<String>, bytes: Bytes| {
+                let mut stored = up.lock().unwrap();
+                match stored.contains_key(&path) {
+                    true => StatusCode::BAD_REQUEST,
+                    false => {
+                        stored.insert(path, bytes);
+                        StatusCode::OK
+                    }
+                }
+            }),
+        )
+        .route(
+            "/sign/images/{*path}",
+            post(async move |headers: HeaderMap, Path(path): Path<String>| {
+                secret(&headers);
+                Json(json!({ "signedURL": format!("/object/sign/images/{path}?token=x") }))
+            })
+            .get(async move |Path(path): Path<String>| down.lock().unwrap()[&path].clone()),
+        )
+        .route(
+            "/info/images/{*path}",
+            get(async move |headers: HeaderMap, Path(path): Path<String>| {
+                secret(&headers);
+                let size = info.lock().unwrap().get(&path).map(Bytes::len);
+                size.map(|size| Json(json!({ "size": size })))
+                    .ok_or(StatusCode::BAD_REQUEST)
+            }),
+        )
+        .route(
+            "/images",
+            delete(async move |headers: HeaderMap, Json(what): Json<Value>| {
+                secret(&headers);
+                let paths = what["prefixes"].as_array().unwrap();
+                let mut stored = gone.lock().unwrap();
+                for path in paths {
+                    stored.remove(path.as_str().unwrap());
+                }
+            }),
+        )
 }
 
 /// サーバーを1つ動かす。
@@ -198,6 +272,7 @@ async fn sync(auth: &str, database: &str) -> (String, oneshot::Sender<()>) {
         database: database.into(),
         certificate: None,
         client_ip: None,
+        storage: Some(("sb_secret_test".into(), "images".into())),
     };
     let config = Config {
         site: "/nonexistent".into(),
@@ -2156,4 +2231,155 @@ async fn a_silent_database_line_does_not_stop_everyone(world: World) {
         "{:?}",
         start.elapsed()
     );
+}
+
+/// 画像について頼み、その返事を待つ。
+async fn ask(wire: &mut Wire, message: ToServer) -> ImageAnswer {
+    wire.send(&message).await;
+    loop {
+        if let ToClient::Image { answer, .. } = wire.next().await.expect("切れた") {
+            return answer;
+        }
+    }
+}
+
+/// 文書を作る。
+async fn make(wire: &mut Wire, doc: Doc) {
+    let bytes = random::<600>().to_vec();
+    let count = 1;
+    wire.send(&ToServer::Push { doc, count, bytes }).await;
+    while !matches!(wire.next().await, Some(ToClient::Kept { .. })) {}
+}
+
+/// 置き場に上げる。
+async fn put(url: String, size: usize) {
+    let putting = move || ureq::put(url).send(&vec![7; size][..]).is_ok();
+    assert!(tokio::task::spawn_blocking(putting).await.unwrap());
+}
+
+async fn upload(wire: &mut Wire, image: Image, size: u64) {
+    let ImageAnswer::Put(url) = ask(wire, ToServer::Upload { image, size }).await else {
+        panic!("上げるアドレスをもらえない");
+    };
+    put(url, size as usize).await;
+    let ended = ask(wire, ToServer::Uploaded { image }).await;
+    assert_eq!(ended, ImageAnswer::Kept);
+}
+
+/// いまの使用量。
+async fn used(world: &World, identity: &Identity) -> u64 {
+    match world.known(identity).await.1 {
+        ToClient::Welcome { usage, .. } => usage.used,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// 上げた画像は使用量に数え、ほかの端末から見える。頼んだ大きさと違うものは残さず、容量も超えない。
+async fn an_image_is_kept_only_when_it_is_as_large_as_told(world: World) {
+    let (mine, recovery) = world.found().await;
+    let theirs = second(&world, &mine, &recovery, 2).await;
+    let (mut wire, first) = world.known(&mine).await;
+    assert!(matches!(first, ToClient::Welcome { images: true, .. }));
+    let image = Image { doc: WORK, id: 1 };
+    let ask_upload = |image, size| ToServer::Upload { image, size };
+    // 文書がまだ無い。
+    let early = ask(&mut wire, ask_upload(image, 1000)).await;
+    assert_eq!(early, ImageAnswer::Later);
+    make(&mut wire, WORK).await;
+    let before = used(&world, &mine).await;
+    upload(&mut wire, image, 1000).await;
+    assert_eq!(used(&world, &mine).await, before + 1000 + 256);
+    let again = ask(&mut wire, ask_upload(image, 1000)).await;
+    assert_eq!(again, ImageAnswer::Kept);
+
+    let (mut other, _) = world.known(&theirs).await;
+    let ImageAnswer::Get(url) = ask(&mut other, ToServer::Download { image }).await else {
+        panic!("下ろすアドレスをもらえない");
+    };
+    let getting = move || ureq::get(url).call().unwrap().body_mut().read_to_vec();
+    let got = tokio::task::spawn_blocking(getting).await.unwrap().unwrap();
+    assert_eq!(got, vec![7; 1000]);
+
+    // 上げている途中のものは、数えるが、まだ見えない。
+    let large = Image { doc: WORK, id: 2 };
+    let ImageAnswer::Put(url) = ask(&mut wire, ask_upload(large, 1000)).await else {
+        panic!("上げるアドレスをもらえない");
+    };
+    assert_eq!(used(&world, &mine).await, before + 2 * 1256);
+    let ended = ask(&mut wire, ToServer::Uploaded { image: large }).await;
+    assert_eq!(ended, ImageAnswer::Later);
+    let missing = ask(&mut other, ToServer::Download { image: large }).await;
+    assert_eq!(missing, ImageAnswer::Missing);
+    // 頼んだ大きさより大きい。
+    put(url, 5000).await;
+    let ended = ask(&mut wire, ToServer::Uploaded { image: large }).await;
+    assert_eq!(ended, ImageAnswer::Later);
+    let missing = ask(&mut other, ToServer::Download { image: large }).await;
+    assert_eq!(missing, ImageAnswer::Missing);
+    assert_eq!(used(&world, &mine).await, before + 1256);
+
+    let sql = "update fuminel.accounts set space = $1";
+    let space = sqlx::query(sql).bind((before + 2000) as i64);
+    space.execute(&world.pool().await).await.unwrap();
+    let (mut wire, _) = world.known(&mine).await;
+    let third = Image { doc: WORK, id: 3 };
+    let full = ask(&mut wire, ask_upload(third, 1000)).await;
+    assert_eq!(full, ImageAnswer::Full);
+    upload(&mut wire, third, 400).await;
+
+    wire.send(&ask_upload(third, IMAGE + 1)).await;
+    let refused = Some(ToClient::Refused(Refusal::Broken));
+    while let Some(message) = wire.next().await {
+        assert!(matches!(message, ToClient::Usage(_)) || Some(message) == refused);
+    }
+}
+
+/// 作品を消すと、本棚でも使っている画像だけが残る。アカウントを消すと、すべて消える。
+async fn an_image_goes_with_the_last_document_that_uses_it(world: World) {
+    let (mine, _) = world.found().await;
+    let pool = world.pool().await;
+    let (mut wire, _) = world.known(&mine).await;
+    for doc in [LIBRARY, WORK] {
+        make(&mut wire, doc).await;
+    }
+    let [shared, own] = [1, 2].map(|id| Image { doc: WORK, id });
+    // 使っていることは、画像より先に届くこともある。
+    let doc = LIBRARY;
+    wire.send(&ToServer::Use { doc, image: shared }).await;
+    upload(&mut wire, shared, 1000).await;
+    upload(&mut wire, own, 1000).await;
+    wire.send(&ToServer::Erase { doc: WORK }).await;
+    let gone = ask(&mut wire, ToServer::Download { image: own }).await;
+    assert_eq!(gone, ImageAnswer::Missing);
+    let left = ask(&mut wire, ToServer::Download { image: shared }).await;
+    assert!(matches!(left, ImageAnswer::Get(_)));
+    // 本棚と、画像を使っている記録と、消した作品の行と、残った画像。
+    let expected = (600 + 2 * 256) + 256 + 256 + 1256;
+    assert_eq!(used(&world, &mine).await, expected);
+
+    let names = || -> Vec<String> { world.stored.lock().unwrap().keys().cloned().collect() };
+    let left = async |count: usize| {
+        let old = "update fuminel.images set at = now() - interval '4 hours'";
+        sqlx::query(old).execute(&pool).await.unwrap();
+        // サーバーは、始めたときに片付ける。
+        let _again = sync(&world.auth, &world.database).await;
+        for _ in 0..500 {
+            if names().len() == count {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("置き場から消えない：{:?}", names());
+    };
+    // 上げるアドレスがまだ使えるうちは、消さない。
+    let _again = sync(&world.auth, &world.database).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(names().len(), 2);
+    left(1).await;
+    assert!(names()[0].ends_with(&shared.to_string()));
+
+    wire.send(&world.proof(&mine.account, "otp", 0)).await;
+    wire.send(&ToServer::DeleteAccount).await;
+    while wire.next().await.is_some() {}
+    left(0).await;
 }

@@ -225,6 +225,15 @@ impl State {
         self.paragraphs.get(&id)
     }
 
+    /// 項目と段落の、すべての文。バージョンの中は含まない。
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        let fields = self.fields.values().filter_map(|value| match value {
+            Value::Text(text) => Some(&**text),
+            _ => None,
+        });
+        fields.chain(self.paragraphs.values().map(|paragraph| &*paragraph.text))
+    }
+
     /// 話か付箋の段落を、並び順に返す。
     pub fn paragraphs(&self, of: Id) -> impl Iterator<Item = (Id, &Paragraph)> {
         self.lines

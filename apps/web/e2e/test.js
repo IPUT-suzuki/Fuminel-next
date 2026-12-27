@@ -316,6 +316,37 @@ const chromiumTests = {
     await commit('か')
     await page.keyboard.press('Enter')
 
+    // 資料のページ。行の文、項目の名前と中身、表のマス、リンク先を選ぶ窓。
+    const row = await compose('か', '資料の行', within(310, 330, 60, 110))
+    await commit('かき')
+    await compose('く', '資料の行の続き', near({ x: row.x + 15 * 2, y: row.y }))
+    await commit('く')
+    const choose = async (name) => {
+      await page.keyboard.press('Enter')
+      await commit('/')
+      await commit(name)
+      await page.keyboard.press('Enter')
+      await page.waitForTimeout(300)
+    }
+    await choose('こうもく')
+    await compose('か', '項目の名前', within(310, 330, 90, 140))
+    await commit('か')
+    await page.keyboard.press('Tab')
+    await compose('か', '項目の中身', within(445, 465, 90, 140))
+    await commit('か')
+    await choose('ひょう')
+    await compose('か', '表のマス', within(318, 340, 125, 190))
+    await commit('か')
+    await page.keyboard.press('Tab')
+    await compose('か', '表の隣のマス', within(558, 580, 125, 190))
+    await commit('か')
+    await page.keyboard.press('Shift+ArrowLeft')
+    await page.waitForTimeout(500)
+    await press(673, 124)
+    await compose('か', 'リンク先', within(360, 400, 250, 420))
+    await commit('')
+    await page.keyboard.press('Escape')
+
     // 付箋。設定でプラグインをオンにし、右の端の束から引き出す。
     await press(19, 657)
     await press(120, 158)

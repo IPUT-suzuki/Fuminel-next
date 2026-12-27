@@ -14,7 +14,7 @@ mkdir "$site/app" "$site/fonts"
 wasm-bindgen --target web --no-typescript --remove-name-section --out-dir "$site/app" \
   "$target/wasm32-unknown-unknown/$profile/fuminel_web.wasm"
 cp apps/web/www/* "$site/"
-mv "$site"/{main,disk,keys,net,theme}.js "$site/app/"
+mv "$site"/{main,disk,image,keys,net,theme}.js "$site/app/"
 cp crates/app/assets/fonts/{LICENSE*,*.otf,more/*.otf} "$site/fonts/"
 
 # Wasm に入る依存のすべてのライセンスを並べる。同じ文は1度だけ書く。

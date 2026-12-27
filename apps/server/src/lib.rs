@@ -8,6 +8,7 @@ mod login;
 mod meter;
 mod saver;
 mod socket;
+mod storage;
 mod store;
 mod turn;
 
@@ -55,6 +56,7 @@ use tower_http::services::ServeDir;
 use doors::{Door, Doors};
 use hub::Hub;
 use login::Login;
+use storage::Storage;
 use store::Store;
 use turn::turned;
 
@@ -95,6 +97,8 @@ pub struct Cloud {
     pub certificate: Option<String>,
     /// つないできた端末の番地を、前にある中継が入れる見出し。
     pub client_ip: Option<HeaderName>,
+    /// 画像の置き場の、秘密の鍵とバケットの名前。無ければ、画像は使えない。
+    pub storage: Option<(String, String)>,
 }
 
 pub struct Server {
@@ -108,6 +112,7 @@ struct Starting {
     /// 始めたときに、データベースにつながらなければ `None`。
     store: Option<Store>,
     login: Login,
+    storage: Option<Storage>,
     hub: Arc<OnceLock<Arc<Hub>>>,
     /// 口を開けているか。
     open: watch::Sender<bool>,
@@ -144,6 +149,17 @@ impl Server {
                 return Err(error.into());
             }
             let url = cloud.url.trim_end_matches('/');
+            let storage = cloud
+                .storage
+                .map(|(key, bucket)| (key.trim().to_owned(), bucket));
+            if storage
+                .as_ref()
+                .is_some_and(|(key, _)| login::is_public(key))
+            {
+                let error = "FUMINEL_STORAGE_KEY には、秘密の鍵（sb_secret_…）を入れてください";
+                return Err(error.into());
+            }
+            let storage = storage.map(|(key, bucket)| Storage::new(url, key, bucket));
             auth = format!("{url}/auth/v1");
             public = json!({ "auth": auth, "key": key });
             let options = store::options(&cloud.database, cloud.certificate.as_deref())?;
@@ -167,6 +183,7 @@ impl Server {
                 options,
                 store,
                 login: Login::new(auth.clone(), key),
+                storage,
                 hub,
                 open,
             });
@@ -225,8 +242,10 @@ impl Starting {
                 .inspect_err(|error| eprintln!("データベースにつながりません：{error}"))
                 .ok();
         };
-        let hub = Arc::new(Hub::new(store.clone(), self.login));
+        let hub = Arc::new(Hub::new(store.clone(), self.login, self.storage));
         let hub = self.hub.get_or_init(|| hub).clone();
+        let sweeping = hub.clone();
+        tokio::spawn(async move { sweeping.sweep().await });
         tokio::spawn(async move { hub.login.renew().await });
         turn::keep(self.options, self.open, ended, move || store.renew()).await;
     }
@@ -317,7 +336,7 @@ async fn connect(
         })
 }
 
-/// 画面が読み込めるものを、このサーバーと、ログインの窓口だけにする。
+/// 画面が読み込めるものを、このサーバーと、ログインの窓口と画像の置き場のある Supabase だけにする。
 fn policy(auth: &str) -> String {
     let origin = auth.trim_end_matches("/auth/v1");
     // `wasm-unsafe-eval` は Wasm を動かすのに要る。文字から JavaScript を作ることは許さない。

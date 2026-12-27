@@ -1,9 +1,9 @@
-//! 話か資料の本文を、横書きか縦書きで書く欄。
+//! 話の本文を横書きか縦書きで、資料をページとして書く欄。
 
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use egpui::{
-    ActiveTheme, TextHistory, TextInput, TextInputEvent,
+    ActiveTheme, Icon, PopupMenuItem, TextHistory, TextInput, TextInputEvent,
     scrollbar::{self, Scrollbar},
 };
 use fuminel_core::{Id, Mirror};
@@ -14,13 +14,19 @@ use gpui::{
 };
 
 use crate::{
+    assets::NOTEBOOK,
+    contents::Material,
     display::Display,
     frame::is_compact,
     outline::{Outline, Revised},
+    paper::Paper,
     rare,
     scroll::stop_at_ends,
     vertical::{Focused, VerticalText},
 };
+
+/// 右クリックのメニューに並べる資料の数。
+const MENTIONED: usize = 5;
 
 pub(crate) struct Editor {
     id: Id,
@@ -37,6 +43,8 @@ pub(crate) struct Editor {
 enum Body {
     Horizontal(Horizontal),
     Vertical(Entity<VerticalText>, #[expect(dead_code)] [Subscription; 2]),
+    /// 資料のページ。
+    Page(Entity<Paper>, #[expect(dead_code)] [Subscription; 2]),
 }
 
 struct Horizontal {
@@ -59,25 +67,30 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let document = outline.read(cx).document().read(cx);
+        let document = outline.read(cx).document_of(id).read(cx);
         let mirror = Mirror::new(id, document.replica());
         let text = mirror.text().to_owned();
-        // 資料は、いつも横書き。
         let material = outline.read(cx).contents().is_material(id);
         // 同じ話を左右に開いているときのもう片方や、ほかの端末で書いた文を写す。
         let changed = cx.subscribe(&outline, |editor, _, _: &Revised, cx| {
             editor.follow_lock(cx);
             editor.sync(cx);
         });
+        let body = if material {
+            let paper = cx.new(|cx| Paper::new(id, outline.clone(), &text, window, cx));
+            let focused = cx.subscribe(&paper, |_, _, _: &Focused, cx| cx.emit(Focused));
+            let changed = cx.observe(&paper, |editor, _, cx| editor.sync(cx));
+            Body::Page(paper, [focused, changed])
+        } else if vertical {
+            Self::vertical(&outline, &text, text.len(), window, cx)
+        } else {
+            Self::horizontal(&outline, &text, text.len(), window, cx)
+        };
         let editor = Self {
             id,
             outline,
             mirror,
-            body: if vertical && !material {
-                Self::vertical(&text, text.len(), window, cx)
-            } else {
-                Self::horizontal(&text, text.len(), window, cx)
-            },
+            body,
             composing: None,
             _outline: changed,
             _display: cx.observe_global::<Display>(|editor, cx| editor.follow_display(cx)),
@@ -97,6 +110,8 @@ impl Editor {
             Body::Vertical(input, _) => {
                 input.update(cx, |input, cx| input.set_read_only(locked, cx));
             }
+            // 資料には、ロックを掛けられない。
+            Body::Page(..) => {}
         }
     }
 
@@ -111,18 +126,31 @@ impl Editor {
             Body::Vertical(input, _) => {
                 input.update(cx, |input, cx| input.set_display(display, cx));
             }
+            // 資料の見た目は、設定に関わらない。
+            Body::Page(..) => {}
         }
         cx.notify();
     }
 
     /// カーソルを `cursor` に置いた、横書きの欄。
-    fn horizontal(text: &str, cursor: usize, window: &mut Window, cx: &mut Context<Self>) -> Body {
+    fn horizontal(
+        outline: &Entity<Outline>,
+        text: &str,
+        cursor: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Body {
         let display = Display::get(cx);
+        let outline = outline.clone();
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx)
                 .multiline(true)
                 .default_value(text)
-                .placeholder("本文を書く");
+                .placeholder("本文を書く")
+                .menu_items(move |input, cx| {
+                    let selected = input.selected_range();
+                    mentioned(&outline, input.value(), selected, cx)
+                });
             let (size, height) = (display.text_size(), display.line_height());
             input.set_text_style(size, height, None, cx);
             input.move_to(cursor, cx);
@@ -145,10 +173,19 @@ impl Editor {
     }
 
     /// カーソルを `cursor` に置いた、縦書きの欄。
-    fn vertical(text: &str, cursor: usize, window: &mut Window, cx: &mut Context<Self>) -> Body {
+    fn vertical(
+        outline: &Entity<Outline>,
+        text: &str,
+        cursor: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Body {
         let display = Display::get(cx);
+        let outline = outline.clone();
         let input = cx.new(|cx| {
-            VerticalText::new(text, cursor, display, window, cx).placeholder("本文を書く")
+            VerticalText::new(text, cursor, display, window, cx)
+                .placeholder("本文を書く")
+                .menu_items(move |text, selected, cx| mentioned(&outline, text, selected, cx))
         });
         let subscription = cx.subscribe(&input, |_, _, _: &Focused, cx| cx.emit(Focused));
         let changed = cx.observe(&input, |editor, _, cx| editor.sync(cx));
@@ -160,26 +197,37 @@ impl Editor {
         let composing = match &self.body {
             Body::Horizontal(body) => body.input.read(cx).is_composing(),
             Body::Vertical(input, _) => input.read(cx).is_composing(),
+            Body::Page(paper, _) => paper.read(cx).is_composing(cx),
         };
         if composing {
             if self.composing.is_none() {
-                let document = self.outline.read(cx).document().clone();
+                let document = self.outline.read(cx).document_of(self.id).clone();
                 self.composing = Some(document.update(cx, |document, _| document.compose()));
             }
             return;
         }
         self.composing = None;
-        if self.value(cx) != self.mirror.text() {
-            let text = self.value(cx).to_owned();
+        let written = match &self.body {
+            Body::Page(paper, _) => paper.update(cx, |paper, cx| paper.written(cx)),
+            _ => Some(self.value(cx).to_owned()).filter(|text| text != self.mirror.text()),
+        };
+        if let Some(text) = written {
             // 元に戻した文とやり直した文は、書いたときに数えてある。
-            let typed = !self.history(cx).is_restored();
+            let typed = self
+                .history(cx)
+                .is_some_and(|history| !history.is_restored());
             let (id, mirror) = (self.id, &mut self.mirror);
             self.outline.update(cx, |outline, cx| {
                 outline.write(id, mirror, &text, typed, cx)
             });
         }
-        let document = self.outline.read(cx).document().read(cx);
-        for edit in self.mirror.follow(document.replica()) {
+        let document = self.outline.read(cx).document_of(self.id).read(cx);
+        let edits = self.mirror.follow(document.replica());
+        if let (Body::Page(paper, _), false) = (&self.body, edits.is_empty()) {
+            let text = self.mirror.text();
+            paper.update(cx, |paper, cx| paper.set_text(text, cx));
+        }
+        for edit in edits {
             match &self.body {
                 Body::Horizontal(body) => body.input.update(cx, |input, cx| {
                     input.replace_range(edit.range, &edit.new, cx)
@@ -187,6 +235,7 @@ impl Editor {
                 Body::Vertical(input, _) => input.update(cx, |input, cx| {
                     input.replace_range(edit.range, &edit.new, cx)
                 }),
+                Body::Page(..) => {}
             }
         }
     }
@@ -199,6 +248,7 @@ impl Editor {
                 false => input.undo(cx),
             }),
             Body::Vertical(input, _) => input.update(cx, |input, cx| input.undo(redo, cx)),
+            Body::Page(paper, _) => paper.update(cx, |paper, cx| paper.undo(redo, cx)),
         }
     }
 
@@ -207,38 +257,44 @@ impl Editor {
         if self.outline.read(cx).locked(self.id) {
             return (false, false);
         }
-        let history = self.history(cx);
-        (history.can_undo(), history.can_redo())
-    }
-
-    fn history<'a>(&self, cx: &'a App) -> &'a TextHistory {
-        match &self.body {
-            Body::Horizontal(body) => body.input.read(cx).history(),
-            Body::Vertical(input, _) => input.read(cx).history(),
+        match (&self.body, self.history(cx)) {
+            (Body::Page(paper, _), _) => paper.read(cx).can_undo(cx),
+            (_, history) => history.map_or((false, false), |history| {
+                (history.can_undo(), history.can_redo())
+            }),
         }
     }
 
-    fn value<'a>(&self, cx: &'a App) -> &'a str {
+    /// 本文の欄の、元に戻すための記録。資料のページは、自分で持つ。
+    fn history<'a>(&self, cx: &'a App) -> Option<&'a TextHistory> {
+        match &self.body {
+            Body::Horizontal(body) => Some(body.input.read(cx).history()),
+            Body::Vertical(input, _) => Some(input.read(cx).history()),
+            Body::Page(..) => None,
+        }
+    }
+
+    fn value<'a>(&'a self, cx: &'a App) -> &'a str {
         match &self.body {
             Body::Horizontal(body) => body.input.read(cx).value(),
             Body::Vertical(input, _) => input.read(cx).value(),
+            Body::Page(..) => self.mirror.text(),
         }
     }
 
     /// 縦書きと横書きを替える。カーソルの場所は引き継ぐ。
     pub fn set_vertical(&mut self, vertical: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let vertical = vertical && !self.outline.read(cx).contents().is_material(self.id);
         let cursor = match &self.body {
             Body::Horizontal(body) if vertical => body.input.read(cx).cursor(),
             Body::Vertical(input, _) if !vertical => input.read(cx).cursor(),
             _ => return,
         };
         let text = self.value(cx).to_owned();
-        let history = self.history(cx).clone();
+        let history = self.history(cx).cloned().unwrap_or_default();
         self.body = if vertical {
-            Self::vertical(&text, cursor, window, cx)
+            Self::vertical(&self.outline, &text, cursor, window, cx)
         } else {
-            Self::horizontal(&text, cursor, window, cx)
+            Self::horizontal(&self.outline, &text, cursor, window, cx)
         };
         self.follow_lock(cx);
         match &mut self.body {
@@ -250,6 +306,7 @@ impl Editor {
                 input.reveal();
                 input.set_history(history);
             }),
+            Body::Page(..) => {}
         }
         cx.notify();
     }
@@ -259,8 +316,17 @@ impl Editor {
         let focus = match &self.body {
             Body::Horizontal(body) => body.input.focus_handle(cx),
             Body::Vertical(input, _) => input.focus_handle(cx),
+            Body::Page(paper, _) => paper.focus_handle(cx),
         };
         window.focus(&focus, cx);
+    }
+
+    /// 開いている資料のページ。話なら `None`。
+    pub fn paper(&self) -> Option<&Entity<Paper>> {
+        match &self.body {
+            Body::Page(paper, _) => Some(paper),
+            _ => None,
+        }
     }
 
     /// 開いている話か資料。
@@ -391,6 +457,42 @@ impl Horizontal {
     }
 }
 
+/// 本文の、右クリックした所に名前のある資料。選んでいる字があれば、その中にあるもの。
+fn mentioned(
+    outline: &Entity<Outline>,
+    text: &str,
+    selected: Range<usize>,
+    cx: &App,
+) -> Vec<PopupMenuItem> {
+    let contents = outline.read(cx).contents();
+    let mut found: Vec<&Material> = contents.materials.iter().collect();
+    found.retain(|material| {
+        let name = &*material.entry.title;
+        // 名前の長さだけ前後を見れば足りる。
+        let start = text.floor_char_boundary(selected.start.saturating_sub(name.len()));
+        let end = text.ceil_char_boundary(selected.end + name.len());
+        let mut found = text[start..end].match_indices(name);
+        !material.folder
+            && !name.is_empty()
+            && found.any(|(at, _)| {
+                let at = start + at;
+                match selected.is_empty() {
+                    true => (at..=at + name.len()).contains(&selected.start),
+                    false => at < selected.end && selected.start < at + name.len(),
+                }
+            })
+    });
+    // 「ハル」と「ハルカ」なら、長いほうを先に出す。
+    found.sort_by_key(|material| std::cmp::Reverse(material.entry.title.len()));
+    let items = found.iter().take(MENTIONED).map(|material| {
+        let (id, outline) = (material.entry.id, outline.clone());
+        PopupMenuItem::new(format!("資料「{}」を開く", material.name()))
+            .icon(Icon::path(NOTEBOOK))
+            .on_select(move |_, cx| outline.update(cx, |outline, cx| outline.select(id, false, cx)))
+    });
+    items.collect()
+}
+
 /// 文の左右と上の余白。縦書きでは、上の余白をはじめの行の前に使う。
 fn margins(window: &Window) -> (Pixels, Pixels) {
     if is_compact(window) {
@@ -409,6 +511,7 @@ impl Render for Editor {
                 input.update(cx, |input, _| input.set_margin(before));
                 input.clone().into_any_element()
             }
+            Body::Page(paper, _) => paper.clone().into_any_element(),
         }
     }
 }

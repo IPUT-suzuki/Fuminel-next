@@ -19,8 +19,9 @@ use fuminel_crypto::{
     sha256, verify,
 };
 use fuminel_protocol::{
-    Doc, LABEL_LENGTH, LIBRARY, LIVE, MANIFEST, NewDevice, Opened, PAIRING_SECONDS, Refusal,
-    SIGN_HELLO, SIGN_RECOVER, Sealed, Tag, ToClient, ToServer, encode, signed,
+    Doc, IMAGE, Image, ImageAnswer, LABEL_LENGTH, LIBRARY, LIVE, MANIFEST, NewDevice, Opened,
+    PAIRING_SECONDS, Refusal, SIGN_HELLO, SIGN_RECOVER, Sealed, Tag, ToClient, ToServer, encode,
+    signed,
 };
 use tokio::{
     sync::{Mutex, MutexGuard, Notify, OwnedSemaphorePermit, Semaphore, mpsc},
@@ -32,7 +33,8 @@ use crate::{
     ledger::{DOCS, Ledger, Never, Next},
     login::{Login, Session, is_proven},
     meter::{Quotas, Reader},
-    store::{Added, Renewed, Replaced, Store, Words},
+    storage::Storage,
+    store::{Added, Renewed, Replaced, Store, Words, image_path},
 };
 
 /// 1つのアカウントで、同時につなげる数。
@@ -72,11 +74,22 @@ const CLAIM: usize = 2048;
 /// 部屋の中で、データベースの返事を待つ長さ。データベースの側の期限（30秒）と、まとめて保存する係の期限（35秒）より
 /// 長くする。線が黙って途切れても、同じアカウントのほかの端末を待たせ続けない。
 const PATIENCE: Duration = Duration::from_secs(40);
+/// 1つのアカウントで、画像の置き場に同時に頼める数。
+const PICTURES: usize = 16;
+/// 画像のほかに、台帳が1枚に数える大きさ。
+const ROW: u64 = 256;
+/// 画像を使っている文書の記録は、いっぱいでも残す。残さないと、使っている画像が消える。ただし、これより多くは
+/// 超えさせない。
+const OVER: i64 = 1_000_000;
+/// もう使わない画像を片付ける間隔。
+const SWEEPING: Duration = Duration::from_secs(600);
 
 pub struct Hub {
     pub store: Store,
     pub login: Login,
     pub quotas: Quotas,
+    /// 画像の置き場。無ければ、画像は使えない。
+    storage: Option<Storage>,
     rooms: Mutex<HashMap<Account, Arc<Mutex<Room>>>>,
     next: AtomicU64,
     /// 全体で使える、残りの大きさ。送りかけと、受け取りかけ。
@@ -164,6 +177,7 @@ struct Room {
     space: u64,
     /// 文書ごとの番号と使用量。書いている間と、書けたか分からないときは `None`。
     ledger: Option<Ledger>,
+    pictures: Arc<Semaphore>,
 }
 
 struct Link {
@@ -393,10 +407,11 @@ impl Room {
 }
 
 impl Hub {
-    pub fn new(store: Store, login: Login) -> Self {
+    pub fn new(store: Store, login: Login, storage: Option<Storage>) -> Self {
         Self {
             store,
             login,
+            storage,
             quotas: Quotas::default(),
             rooms: Mutex::default(),
             next: AtomicU64::new(1),
@@ -435,6 +450,7 @@ impl Hub {
                     going,
                     space: 0,
                     ledger: None,
+                    pictures: Arc::new(Semaphore::new(PICTURES)),
                 }))
             };
             rooms.entry(account).or_insert_with(new).clone()
@@ -510,6 +526,7 @@ impl Hub {
                                 .collect(),
                             recovery: sha256(&overview.recovery),
                             keys: overview.keys,
+                            images: self.storage.is_some(),
                         };
                         inside.ledger = Some(overview.ledger);
                         inside.tell([&link].into_iter(), &welcome);
@@ -815,16 +832,88 @@ impl Hub {
                 if doc == LIBRARY {
                     return Err(Leave::Refused(Refusal::Broken));
                 }
-                let mut ledger = self.ledger(account, &mut room).await?;
-                let here = ledger.has(doc);
-                if here {
+                let ledger = self.ledger(account, &mut room).await?;
+                if ledger.has(doc) {
                     self.store.erase(account, doc).await?;
-                    ledger.erase(doc);
+                    // ほかの文書で使っている画像だけが残る。
+                    self.recount(account, &mut room).await?;
+                } else {
+                    room.ledger = Some(ledger);
                 }
-                let usage = ledger.usage();
-                room.ledger = Some(ledger);
-                if here {
-                    room.tell_known(&ToClient::Usage(usage));
+            }
+            ToServer::Upload { image, size } => {
+                if !(1..=IMAGE).contains(&size) {
+                    return Err(Leave::Refused(Refusal::Broken));
+                }
+                let answer = |answer| ToClient::Image { image, answer };
+                let mut ledger = self.ledger(account, &mut room).await?;
+                let found = self.store.image(account, image).await?;
+                // 文書がまだクラウドに無いか、もう消した。
+                if self.storage.is_none() || !ledger.has(image.doc) {
+                    room.ledger = Some(ledger);
+                    reply(&room, &answer(ImageAnswer::Later));
+                    return Ok(());
+                }
+                if let Some((_, true)) = found {
+                    room.ledger = Some(ledger);
+                    reply(&room, &answer(ImageAnswer::Kept));
+                    return Ok(());
+                }
+                // 前にも頼まれて上げ終えていなければ、もう数えてある。
+                let counted = found.map_or(0, |(size, _)| size + ROW);
+                let grown = (size + ROW).cast_signed() - counted.cast_signed();
+                if grown > ledger.spare() {
+                    // つながっている間に、容量が増えているかもしれない。
+                    ledger.space = self.store.space(account).await?;
+                    room.space = ledger.space;
+                }
+                if grown > 0 && grown > ledger.spare() {
+                    room.ledger = Some(ledger);
+                    reply(&room, &answer(ImageAnswer::Full));
+                    return Ok(());
+                }
+                self.store.add_image(account, image, size).await?;
+                self.recount(account, &mut room).await?;
+                self.ask_storage(seat, &room, image, |storage, path| async move {
+                    storage.put(path).await.map(ImageAnswer::Put)
+                });
+            }
+            ToServer::Uploaded { image } => {
+                let found = self.store.image(account, image).await?;
+                match found {
+                    Some((size, false)) => self.check_image(seat, &room, image, size),
+                    found => {
+                        let answer = match found {
+                            Some(_) => ImageAnswer::Kept,
+                            None => ImageAnswer::Later,
+                        };
+                        reply(&room, &ToClient::Image { image, answer });
+                    }
+                }
+            }
+            ToServer::Download { image } => {
+                let reader = Reader::Account(*account);
+                let found = self.store.image(account, image).await?;
+                let answer = match found {
+                    Some((size, true)) if self.quotas.may_read(&reader, room.space, size) => {
+                        self.quotas.has_read(&reader, room.space, size as usize);
+                        self.ask_storage(seat, &room, image, |storage, path| async move {
+                            storage.get(path).await.map(ImageAnswer::Get)
+                        });
+                        return Ok(());
+                    }
+                    Some((_, true)) => ImageAnswer::Later,
+                    _ => ImageAnswer::Missing,
+                };
+                reply(&room, &ToClient::Image { image, answer });
+            }
+            ToServer::Use { doc, image } => {
+                let ledger = self.ledger(account, &mut room).await?;
+                if doc != image.doc && ledger.has(doc) && ledger.spare() > -OVER {
+                    self.store.use_image(account, doc, image).await?;
+                    self.recount(account, &mut room).await?;
+                } else {
+                    room.ledger = Some(ledger);
                 }
             }
             ToServer::RemoveDevice(device) if device == me => {
@@ -985,6 +1074,77 @@ impl Hub {
         self.quotas
             .has_read(&Reader::Account(*account), room.space, size);
         Ok(ledger)
+    }
+
+    /// 画像が増えるか減ったので、台帳を読み直して、使用量を伝える。
+    async fn recount(&self, account: &Account, room: &mut Room) -> Result<(), Leave> {
+        room.ledger = None;
+        let ledger = self.ledger(account, room).await?;
+        let usage = ledger.usage();
+        room.ledger = Some(ledger);
+        room.tell_known(&ToClient::Usage(usage));
+        Ok(())
+    }
+
+    /// 画像の置き場に頼み、返事が来たら、頼んだ端末に送る。待つ間も、部屋と、ほかの頼みは止めない。
+    fn ask_storage<F>(
+        &self,
+        seat: &Seat,
+        room: &Room,
+        image: Image,
+        act: impl FnOnce(Storage, String) -> F + Send + 'static,
+    ) where
+        F: Future<Output = Option<ImageAnswer>> + Send,
+    {
+        let asking = room.pictures.clone().try_acquire_owned().ok();
+        let asking = self.storage.clone().zip(asking);
+        let path = image_path(&seat.account, image);
+        let (room, id) = (seat.room.clone(), seat.id);
+        tokio::spawn(async move {
+            let answer = match asking {
+                Some((storage, _asking)) => act(storage, path).await,
+                None => None,
+            };
+            let answer = answer.unwrap_or(ImageAnswer::Later);
+            if let Some(link) = room.lock().await.link(id) {
+                link.send(&ToClient::Image { image, answer });
+            }
+        });
+    }
+
+    /// 上がった画像が、頼まれた大きさかを確かめる。アドレスは大きさを縛れないので、違えば使わない。
+    fn check_image(&self, seat: &Seat, room: &Room, image: Image, size: u64) {
+        let (store, account) = (self.store.clone(), seat.account);
+        let place = seat.room.clone();
+        self.ask_storage(seat, room, image, move |storage, path| async move {
+            let real = storage.size(path).await??;
+            let ending = async {
+                let mut room = place.lock().await;
+                let ended = store.end_image(&account, image, real == size).await?;
+                if real != size {
+                    // もう数えないので、次に使うときに読み直す。
+                    room.ledger = None;
+                }
+                Ok(ended && real == size)
+            };
+            within(ending)
+                .await
+                .is_ok_and(|kept| kept)
+                .then_some(ImageAnswer::Kept)
+        });
+    }
+
+    /// もう使わない画像を、ときどき片付ける。
+    pub async fn sweep(&self) {
+        let Some(storage) = &self.storage else { return };
+        loop {
+            match self.store.sweep(storage).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => eprintln!("使わない画像を片付けられませんでした：{error}"),
+            }
+            tokio::time::sleep(SWEEPING).await;
+        }
     }
 
     /// 取り出した台帳と、端末の `count` 番目の、`size` バイトのまとまりを足す場所。足せないなら、台帳は部屋に戻す。

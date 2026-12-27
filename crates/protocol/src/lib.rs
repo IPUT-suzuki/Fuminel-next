@@ -8,7 +8,12 @@
 //! 4. 端末は、文書を開いて続きを受け取り（[`ToServer::Open`]）、変更を送る（[`ToServer::Push`]）
 //! 5. ほかの端末も同じ文書を開いていれば、書いている途中の文も流す（[`ToServer::Live`]）
 //!
+//! 画像の中身は、この線には流さない。上げ下げするアドレスだけをもらい（[`ToServer::Upload`]、
+//! [`ToServer::Download`]）、置き場と直接やり取りする。
+//!
 //! 中身の封は `fuminel-crypto` がする。サーバーに見えるのは、番号と大きさだけ。
+
+use std::fmt;
 
 use fuminel_crypto::{
     Account, Given, Holder,
@@ -20,7 +25,7 @@ use serde::{
 };
 
 /// 形を変えたら増やす。サーバーと違えば、画面を読み直してもらう。
-pub const VERSION: u16 = 9;
+pub const VERSION: u16 = 10;
 /// 端末から送る1つのかたまりの上限。これより大きいものは分けて送る。
 pub const CHUNK: usize = 64 << 10;
 /// 端末から送る1つの全体の上限。
@@ -45,6 +50,9 @@ pub const MANIFEST: usize = 4 << 20;
 /// 一度に替えられる部分の数の上限。目録は1つに18バイトより多く使うので、これより多くは目録に載らない。
 pub const PARTS: usize = MANIFEST / 18;
 
+/// 封をした画像1枚の大きさの上限。
+pub const IMAGE: u64 = 8 << 20;
+
 /// 署名の使い道：つなぐとき。
 pub const SIGN_HELLO: &str = "fuminel hello";
 /// 署名の使い道：復元コードで入るとき。
@@ -56,6 +64,21 @@ pub type Doc = u64;
 pub const LIBRARY: Doc = 0;
 /// 部分の印。
 pub type Tag = [u8; 16];
+
+/// 画像の番号。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Image {
+    /// 初めに入れた文書。
+    pub doc: Doc,
+    pub id: u64,
+}
+
+/// 置き場や端末での名前に使う形。
+impl fmt::Display for Image {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{:016x}{:016x}", self.doc, self.id)
+    }
+}
 
 /// 署名する中身。サーバーの1回限りの値に、だれのためのものかを足す。
 pub fn signed(nonce: &[u8; 32], account: &Account, device: u64, public: &[u8]) -> Vec<u8> {
@@ -120,6 +143,24 @@ pub enum ToServer {
     /// 作品を完全に消す。同じ番号では、もう残せない。
     Erase {
         doc: Doc,
+    },
+    /// 封をした画像を上げるアドレスを頼む。`size` は、その大きさ。
+    Upload {
+        image: Image,
+        size: u64,
+    },
+    /// 画像を上げ終えた。大きさが合えば、クラウドに残る。
+    Uploaded {
+        image: Image,
+    },
+    /// 画像を下ろすアドレスを頼む。
+    Download {
+        image: Image,
+    },
+    /// 画像を、初めに入れた文書のほかの、文書 `doc` でも使っている。どちらかがある間は消さない。
+    Use {
+        doc: Doc,
+        image: Image,
     },
     /// メールの番号でログインし直した印（JWT）。この接続で、下の操作をしてよいことを示す。
     Prove {
@@ -281,6 +322,8 @@ pub enum ToClient {
         /// 復元コードの公開の鍵の照合値。控えが正しいかを、端末の中で確かめられる。
         recovery: [u8; 32],
         keys: Keys,
+        /// 画像の置き場がある。
+        images: bool,
     },
     /// この端末はまだ承認されていない。
     New {
@@ -339,6 +382,11 @@ pub enum ToClient {
         seq: u64,
         manifest: Vec<u8>,
     },
+    /// 画像について頼まれたことの返事。
+    Image {
+        image: Image,
+        answer: ImageAnswer,
+    },
     Usage(Usage),
     Devices(Vec<Device>),
     /// 復元コードが替わった。
@@ -396,6 +444,22 @@ pub enum ToClient {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageAnswer {
+    /// ここに PUT で上げる。
+    Put(String),
+    /// ここから GET で下ろす。
+    Get(String),
+    /// クラウドに残っている。
+    Kept,
+    /// 容量がいっぱいで、残せない。
+    Full,
+    /// クラウドに無い。
+    Missing,
+    /// いまはできない。しばらくしてから、もう一度頼む。
+    Later,
+}
+
 impl ToClient {
     /// どの文書のことか。
     pub fn doc(&self) -> Option<Doc> {
@@ -450,7 +514,7 @@ where
     impl<'de, T: Deserialize<'de>, const MOST: usize> Visitor<'de> for Few<T, MOST> {
         type Value = Vec<T>;
 
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
             write!(f, "{MOST}個までの並び")
         }
 

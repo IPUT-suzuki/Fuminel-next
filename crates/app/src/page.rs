@@ -1,0 +1,509 @@
+//! 資料のページと、文書に残す文の間の行き来。
+//!
+//! 1行が1段落になる（表だけは、横の並びごとに1段落）。Markdown に近い形にし、行の種類は頭の記号で、
+//! 飾りは文の中の記号で表す。同じ字を文として書いたときは `\` を前に付ける。
+//!
+//! ```text
+//! # 見出し          - 箇条書き      1. 番号      [x] チェック   > 引用   ---
+//! 年齢:: 17歳       |#名前|年齢|    |ハル|17|    !(番号) 画像の説明
+//! **太字** ~~取り消し線~~ ==red|色== [[番号|リンク]] %%薄い案内
+//! ```
+
+use std::mem::discriminant;
+
+use egpui::{Block, BlockKind, Line, LineColor, LineStyle};
+
+const COLORS: [(LineColor, &str); 6] = [
+    (LineColor::Gray, "gray"),
+    (LineColor::Red, "red"),
+    (LineColor::Orange, "orange"),
+    (LineColor::Green, "green"),
+    (LineColor::Blue, "blue"),
+    (LineColor::Purple, "purple"),
+];
+
+const BOLD: &str = "**";
+const STRIKE: &str = "~~";
+const COLOR: &str = "==";
+const LINK: &str = "[[";
+const LINK_END: &str = "]]";
+const HINT: &str = "%%";
+const NAME_END: &str = "::";
+/// 2つ続くと記号になる字。
+const DOUBLED: &str = "*~=[]%:";
+
+/// ページを、文書に残す文にする。
+pub(crate) fn write(blocks: &[Block]) -> String {
+    let mut lines = Vec::new();
+    for block in blocks {
+        if let BlockKind::Table { rows } = &block.kind {
+            for (at, row) in rows.iter().enumerate() {
+                let mut line = String::from(if at == 0 { "|#" } else { "|" });
+                for cell in row {
+                    write_line(&mut line, cell);
+                    line.push('|');
+                }
+                lines.push(line);
+            }
+        } else {
+            lines.push(write_block(block));
+        }
+    }
+    lines.join("\n")
+}
+
+fn write_block(block: &Block) -> String {
+    let mut out = match &block.kind {
+        BlockKind::Heading(level) => format!("{} ", "#".repeat((*level).clamp(1, 3).into())),
+        BlockKind::Bullet => "- ".into(),
+        BlockKind::Numbered => "1. ".into(),
+        BlockKind::Todo(done) => if *done { "[x] " } else { "[ ] " }.into(),
+        BlockKind::Quote => "> ".into(),
+        BlockKind::Divider => return "---".into(),
+        BlockKind::Image { key } => {
+            let mut out = String::from("!(");
+            for c in key.chars() {
+                if matches!(c, ')' | '\\') {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out + ") "
+        }
+        BlockKind::Property { .. } | BlockKind::Text | BlockKind::Table { .. } => String::new(),
+    };
+    if block.kind.is_list() {
+        out.insert_str(0, &"\t".repeat(block.depth.into()));
+    }
+    let marked = !out.is_empty();
+    if let BlockKind::Property { name } = &block.kind {
+        write_text(&mut out, name, true);
+        out += NAME_END;
+        out.push(' ');
+    }
+    write_line(&mut out, &block.line);
+    if !block.hint.is_empty() {
+        out += HINT;
+        write_text(&mut out, &block.hint, false);
+    }
+    // 文の頭が、たまたまほかの種類の記号と同じになっている。
+    if !marked && discriminant(&head(&out).0) != discriminant(&block.kind) {
+        out.insert(0, '\\');
+    }
+    out
+}
+
+/// 文を足す。`closing` なら、すぐ後ろに記号が続く。
+fn write_text(out: &mut String, text: &str, closing: bool) {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let near = |other: Option<char>| other == Some(c);
+        let next = chars.peek().copied();
+        let special = DOUBLED.contains(c)
+            && (near(next) || near(out.chars().next_back()) || next.is_none() && closing);
+        // 表の頭の `|#` と間違えない。
+        let heading = c == '#' && out == "|";
+        if matches!(c, '\\' | '|') || special || heading {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+}
+
+fn write_line(out: &mut String, line: &Line) {
+    let mut cuts: Vec<usize> = line
+        .marks
+        .iter()
+        .flat_map(|(r, _)| [r.start, r.end])
+        .collect();
+    cuts.extend([0, line.text.len()]);
+    cuts.sort();
+    cuts.dedup();
+    let marks = |at: usize| {
+        line.marks
+            .iter()
+            .filter(move |(range, _)| range.contains(&at))
+    };
+    let mut before: Vec<&LineStyle> = Vec::new();
+    for (index, at) in cuts.iter().enumerate() {
+        let now: Vec<&LineStyle> = marks(*at).map(|(_, style)| style).collect();
+        for style in before.iter().filter(|style| !now.contains(style)) {
+            *out += match style {
+                LineStyle::Bold => BOLD,
+                LineStyle::Strikethrough => STRIKE,
+                LineStyle::Color(_) => COLOR,
+                LineStyle::Link(_) => LINK_END,
+            };
+        }
+        for style in now.iter().filter(|style| !before.contains(style)) {
+            match style {
+                LineStyle::Bold => *out += BOLD,
+                LineStyle::Strikethrough => *out += STRIKE,
+                LineStyle::Color(color) => {
+                    let name = COLORS.iter().find(|(each, _)| each == color);
+                    *out += COLOR;
+                    *out += name.map_or("gray", |(_, name)| name);
+                    out.push('|');
+                }
+                LineStyle::Link(target) => {
+                    *out += LINK;
+                    write_text(out, target, false);
+                    out.push('|');
+                }
+            }
+        }
+        if let Some(next) = cuts.get(index + 1) {
+            write_text(out, &line.text[*at..*next], true);
+        }
+        before = now;
+    }
+}
+
+/// 残した文を、ページにする。どんな文も読める。
+pub(crate) fn read(text: &str) -> Vec<Block> {
+    let mut blocks: Vec<Block> = Vec::new();
+    for line in text.split('\n') {
+        if let Some(cells) = line.strip_prefix('|') {
+            let (heading, cells) = match cells.strip_prefix('#') {
+                Some(cells) => (true, cells),
+                None => (false, cells),
+            };
+            let row = read_cells(cells);
+            // 頭の並びがほかの端末で消えていたら、残った初めの並びを頭にする。
+            match blocks.last_mut().map(|block| &mut block.kind) {
+                Some(BlockKind::Table { rows }) if !heading => rows.push(row),
+                _ => blocks.push(Block {
+                    kind: BlockKind::Table { rows: vec![row] },
+                    ..Block::default()
+                }),
+            }
+        } else {
+            blocks.push(read_block(line));
+        }
+    }
+    for block in &mut blocks {
+        if let BlockKind::Table { rows } = &mut block.kind {
+            let columns = rows.iter().map(Vec::len).max().unwrap_or_default();
+            for row in rows {
+                row.resize_with(columns, Line::default);
+            }
+        }
+    }
+    blocks
+}
+
+/// 行の種類と、残りの文の始まり。項目の名前は、ここで読む。
+fn head(line: &str) -> (BlockKind, usize) {
+    let marks = [
+        ("# ", BlockKind::Heading(1)),
+        ("## ", BlockKind::Heading(2)),
+        ("### ", BlockKind::Heading(3)),
+        ("> ", BlockKind::Quote),
+    ];
+    let listed = [
+        ("- ", BlockKind::Bullet),
+        ("1. ", BlockKind::Numbered),
+        ("[ ] ", BlockKind::Todo(false)),
+        ("[x] ", BlockKind::Todo(true)),
+    ];
+    if line == "---" {
+        return (BlockKind::Divider, line.len());
+    }
+    for (mark, kind) in marks {
+        if line.starts_with(mark) {
+            return (kind, mark.len());
+        }
+    }
+    let tabs = line.len() - line.trim_start_matches('\t').len();
+    for (mark, kind) in listed {
+        if line[tabs..].starts_with(mark) {
+            return (kind, tabs + mark.len());
+        }
+    }
+    if let Some(rest) = line.strip_prefix("!(") {
+        let (key, length) = read_until(rest, ")");
+        if length < rest.len() {
+            let end = 2 + length + 1;
+            let space = usize::from(line[end..].starts_with(' '));
+            return (BlockKind::Image { key }, end + space);
+        }
+    }
+    let (name, length) = read_until(line, NAME_END);
+    if length < line.len() {
+        let end = length + NAME_END.len();
+        let space = usize::from(line[end..].starts_with(' '));
+        return (BlockKind::Property { name }, end + space);
+    }
+    (BlockKind::Text, 0)
+}
+
+fn read_block(line: &str) -> Block {
+    let (kind, start) = head(line);
+    let depth = line.len() - line.trim_start_matches('\t').len();
+    let mut block = Block {
+        depth: if kind.is_list() {
+            depth.min(u8::MAX.into()) as u8
+        } else {
+            0
+        },
+        kind,
+        ..Block::default()
+    };
+    if !matches!(block.kind, BlockKind::Divider) {
+        let (text, length) = read_line(&line[start..], false);
+        block.line = text;
+        let rest = &line[start + length..];
+        block.hint = read_until(rest.strip_prefix(HINT).unwrap_or(rest), "\n").0;
+    }
+    block
+}
+
+fn read_cells(mut line: &str) -> Vec<Line> {
+    let mut cells = Vec::new();
+    while !line.is_empty() {
+        let (cell, length) = read_line(line, true);
+        cells.push(cell);
+        line = line.get(length + 1..).unwrap_or_default();
+    }
+    cells
+}
+
+/// `end` の前までの字と、読んだ長さ。`\` の付いた字は、そのままの字として読む。
+fn read_until(text: &str, end: &str) -> (String, usize) {
+    let mut read = String::new();
+    let mut at = 0;
+    while at < text.len() && !text[at..].starts_with(end) {
+        let mut chars = text[at..].chars();
+        let mut c = chars.next();
+        if c == Some('\\') {
+            at += 1;
+            c = chars.next();
+        }
+        if let Some(c) = c {
+            read.push(c);
+            at += c.len_utf8();
+        }
+    }
+    (read, at)
+}
+
+/// 飾りの付いた文と、読んだ長さ。案内か、`cell` なら `|` の前で止まる。
+fn read_line(text: &str, cell: bool) -> (Line, usize) {
+    let mut line = Line::default();
+    let mut open: Vec<(usize, LineStyle)> = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        if rest.starts_with(HINT) || cell && rest.starts_with('|') {
+            break;
+        }
+        // 開いているなら閉じ、いなければ開く。
+        let mut turn = |is: fn(&LineStyle) -> bool, new: Option<LineStyle>| match open
+            .iter()
+            .position(|(_, style)| is(style))
+        {
+            Some(found) => {
+                let (start, style) = open.remove(found);
+                line.marks.push((start..line.text.len(), style));
+                true
+            }
+            None => {
+                let start = line.text.len();
+                open.extend(new.map(|style| (start, style)));
+                false
+            }
+        };
+        if rest.starts_with(BOLD) {
+            turn(|style| *style == LineStyle::Bold, Some(LineStyle::Bold));
+            at += BOLD.len();
+        } else if rest.starts_with(STRIKE) {
+            let strike = LineStyle::Strikethrough;
+            turn(|style| *style == LineStyle::Strikethrough, Some(strike));
+            at += STRIKE.len();
+        } else if let Some(inside) = rest.strip_prefix(COLOR) {
+            let mut colors = COLORS.iter();
+            let found = colors.find(|(_, name)| {
+                let after = inside.strip_prefix(name);
+                after.is_some_and(|after| after.starts_with('|'))
+            });
+            let new = found.map(|(color, _)| LineStyle::Color(*color));
+            let closed = turn(|style| matches!(style, LineStyle::Color(_)), new);
+            at += COLOR.len();
+            if let (false, Some((_, name))) = (closed, found) {
+                at += name.len() + 1;
+            }
+        } else if let Some(inside) = rest.strip_prefix(LINK) {
+            let (target, length) = read_until(inside, "|");
+            open.push((line.text.len(), LineStyle::Link(target)));
+            at = (at + LINK.len() + length + 1).min(text.len());
+        } else if rest.starts_with(LINK_END) {
+            turn(|style| matches!(style, LineStyle::Link(_)), None);
+            at += LINK_END.len();
+        } else {
+            let mut chars = rest.chars();
+            let mut c = chars.next();
+            if c == Some('\\') {
+                at += 1;
+                c = chars.next();
+            }
+            if let Some(c) = c {
+                line.text.push(c);
+                at += c.len_utf8();
+            }
+        }
+    }
+    // 閉じる記号が無ければ、行の終わりまで。
+    for (start, style) in open {
+        line.marks.push((start..line.text.len(), style));
+    }
+    line.marks.retain(|(range, _)| !range.is_empty());
+    line.marks
+        .sort_by(|a, b| (a.0.start, a.0.end, &a.1).cmp(&(b.0.start, b.0.end, &b.1)));
+    (line, at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn again(blocks: &[Block]) {
+        let text = write(blocks);
+        assert_eq!(read(&text), blocks, "{text}");
+    }
+
+    #[test]
+    fn a_page_is_written_as_readable_text() {
+        let line = Line::from("ハルは左利き").styled(9..18, LineStyle::Bold);
+        let mut age = Block::new(
+            BlockKind::Property {
+                name: "年齢".into(),
+            },
+            "",
+        );
+        age.hint = "例：17歳".into();
+        let mut deep = Block::new(BlockKind::Todo(true), "済んだ");
+        deep.depth = 1;
+        let rows = vec![
+            vec!["名前".into(), "年".into()],
+            vec!["ハル".into(), "17".into()],
+        ];
+        let blocks = [
+            Block::new(BlockKind::Heading(2), "人物"),
+            Block::new(BlockKind::Text, line),
+            age,
+            deep,
+            Block::new(BlockKind::Divider, ""),
+            Block::new(BlockKind::Table { rows }, ""),
+            Block::new(BlockKind::Image { key: "a1".into() }, "灯台"),
+        ];
+        let text = "## 人物\nハルは**左利き**\n年齢:: %%例：17歳\n\t[x] 済んだ\n---\n|#名前|年|\n|ハル|17|\n!(a1) 灯台";
+        assert_eq!(write(&blocks), text);
+        assert_eq!(read(text), blocks);
+    }
+
+    #[test]
+    fn text_that_looks_like_marks_stays_text() {
+        let texts = [
+            "",
+            " ",
+            "# a",
+            "- ",
+            "1. b",
+            "[ ] c",
+            "[x] ",
+            "> d",
+            "---",
+            "!(k) e",
+            "a:: b",
+            "::",
+            ":",
+            "|a|",
+            "|#a|",
+            "#a",
+            "=a",
+            "**",
+            "***",
+            "a*",
+            "*a",
+            "__a__",
+            "==red|a==",
+            "[[a|b]]",
+            "]]",
+            "%%a",
+            "\\",
+            "\\\\",
+            "\\# a",
+            "　字下げ",
+            "a:b",
+            "%",
+            "=",
+            "]",
+            "[",
+        ];
+        let styles = [
+            LineStyle::Bold,
+            LineStyle::Strikethrough,
+            LineStyle::Color(LineColor::Red),
+            LineStyle::Link("https://a.jp/?a|b]]::c\\".into()),
+        ];
+        for text in texts {
+            let mut lines = vec![Line::from(text)];
+            for style in &styles {
+                let mut line = Line::from(format!("{text}{text}字"));
+                line.marks = vec![(0..text.len(), style.clone())];
+                line.marks.retain(|(range, _)| !range.is_empty());
+                lines.push(line);
+            }
+            for line in lines {
+                for kind in [
+                    BlockKind::Text,
+                    BlockKind::Heading(1),
+                    BlockKind::Bullet,
+                    BlockKind::Quote,
+                    BlockKind::Property { name: text.into() },
+                    BlockKind::Image { key: text.into() },
+                    BlockKind::Table {
+                        rows: vec![
+                            vec![line.clone(), line.clone()],
+                            vec![line.clone(), line.clone()],
+                        ],
+                    },
+                ] {
+                    let table = matches!(kind, BlockKind::Table { .. });
+                    let mut block =
+                        Block::new(kind, if table { Line::default() } else { line.clone() });
+                    again(&[block.clone(), Block::text("x"), block.clone()]);
+                    if !table {
+                        block.hint = format!("{text}a");
+                        again(&[block]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn looks_may_overlap_and_touch() {
+        let mut line = Line::from("abcdef");
+        line.marks = vec![
+            (0..2, LineStyle::Color(LineColor::Red)),
+            (0..4, LineStyle::Bold),
+            (2..5, LineStyle::Color(LineColor::Blue)),
+            (3..6, LineStyle::Link("1f".into())),
+            (4..6, LineStyle::Strikethrough),
+        ];
+        line.marks
+            .sort_by(|a, b| (a.0.start, a.0.end, &a.1).cmp(&(b.0.start, b.0.end, &b.1)));
+        again(&[Block::new(BlockKind::Text, line)]);
+    }
+
+    #[test]
+    fn any_text_can_be_read() {
+        for text in [
+            "|", "|#", "||", "|a", "!(", "!()", "[[a", "==red", "a\\", "\t", "\t\ta", "**a", "%%",
+        ] {
+            let blocks = read(text);
+            assert_eq!(read(&write(&blocks)), blocks, "{text}");
+        }
+    }
+}

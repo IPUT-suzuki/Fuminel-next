@@ -34,6 +34,8 @@
 | `FUMINEL_CLIENT_IP_HEADER` | 実行。`CF-Connecting-IP` | いいえ |
 | `FUMINEL_SUPABASE_URL`・`FUMINEL_SUPABASE_KEY` | 実行。公開してよい鍵（`sb_publishable_…`）だけを入れる | いいえ |
 | `FUMINEL_DATABASE_URL` | 実行。Supabase の Session pooler（5432 番）の接続文字列 | はい |
+| `FUMINEL_STORAGE_KEY` | 実行。Supabase の秘密の鍵（`sb_secret_…`）。無ければ、資料の画像だけが使えない | はい |
+| `FUMINEL_STORAGE_BUCKET` | 実行。画像を置くバケットの名前。`images` なら要らない | いいえ |
 
 Supabase の3つは、そろえて入れる。1つも無ければ、ログイン無しで、端末の中だけに残す。
 
@@ -50,6 +52,12 @@ Supabase の3つは、そろえて入れる。1つも無ければ、ログイン
 | メールの文面（Magic link or OTP と Confirm sign up） | リンクを入れず、`{{ .Token }}` を入れる |
 
 サーバーの証明書を確かめるための Supabase の証明書は、`apps/server/supabase-ca.crt` に置き、イメージに入れている（2031年4月まで）。
+
+資料の画像を使えるようにするには、次の順で進める。
+
+1. Supabase の Storage で「New bucket」を押し、名前を `images` にして、Public bucket をオフのまま作る。ファイルの大きさの上限は 10 MB にし、MIME type の制限は付けない（封をしたものなので、画像には見えない）。ポリシーも足さない
+2. Supabase の Project Settings の API Keys で、秘密の鍵（`sb_secret_…`）を作る
+3. その鍵を、Coolify の環境変数 `FUMINEL_STORAGE_KEY` に、実行のときだけ使う秘密として入れ、デプロイし直す
 
 ## 戻し方
 

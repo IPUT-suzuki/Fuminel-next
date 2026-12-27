@@ -8,7 +8,7 @@ use std::{
 };
 
 use fuminel_crypto::{Account, Given, Holder, sha256};
-use fuminel_protocol::{Device, Doc, Keys, Mark, NewDevice, Opened, Sealed, Tag};
+use fuminel_protocol::{Device, Doc, Image, Keys, Mark, NewDevice, Opened, Sealed, Tag};
 use sqlx::{
     Connection, Executor, PgConnection, PgPool, Row,
     postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::{
     ledger::{Ledger, Next, Row as Line},
     saver::{Save, Saver},
+    storage::Storage,
 };
 
 #[derive(Clone)]
@@ -95,28 +96,31 @@ impl Replaced {
 macro_rules! lines {
     () => {
         "(select coalesce(json_agg(json_build_array(l.doc, l.erased, l.head, encode(l.mark, 'hex'), \
-                                                    l.base, l.manifest, l.size, l.total, l.folded)), \
+                                                    l.base, l.manifest, l.size, l.total, l.folded, \
+                                                    l.images)), \
                           '[]')::text \
             from fuminel.ledger l where l.account = a.id) as lines"
     };
 }
 
-type Listed = (i64, bool, i64, Option<String>, i64, i64, i64, i64, i64);
+type Listed = (i64, bool, i64, Option<String>, i64, i64, i64, i64, i64, i64);
 
 fn lines(text: &str) -> Result<Vec<Line>> {
     let listed: Vec<Listed> =
         serde_json::from_str(text).map_err(|error| sqlx::Error::Decode(error.into()))?;
-    let line = |(doc, erased, head, mark, base, manifest, size, total, folded): Listed| Line {
-        doc: from_db(doc),
-        erased,
-        head: from_db(head),
-        mark: mark.and_then(|mark| Some(u64::from_str_radix(&mark, 16).ok()?.to_be_bytes())),
-        base: from_db(base),
-        manifest: from_db(manifest),
-        size: from_db(size),
-        total: from_db(total),
-        folded: from_db(folded),
-    };
+    let line =
+        |(doc, erased, head, mark, base, manifest, size, total, folded, images): Listed| Line {
+            doc: from_db(doc),
+            erased,
+            head: from_db(head),
+            mark: mark.and_then(|mark| Some(u64::from_str_radix(&mark, 16).ok()?.to_be_bytes())),
+            base: from_db(base),
+            manifest: from_db(manifest),
+            size: from_db(size),
+            total: from_db(total),
+            folded: from_db(folded),
+            images: from_db(images),
+        };
     Ok(listed.into_iter().map(line).collect())
 }
 
@@ -789,6 +793,115 @@ impl Store {
             .await?;
         Ok(())
     }
+
+    // --- 画像 ---
+
+    /// 使用量に数えている画像の大きさと、上げ終えているか。
+    pub async fn image(&self, account: &Account, image: Image) -> Result<Option<(u64, bool)>> {
+        let sql = "select size, kept from fuminel.images \
+                   where account = $1 and doc = $2 and id = $3 and not gone";
+        let found: Option<(i64, bool)> = sqlx::query_as(sql)
+            .bind(uuid(account))
+            .bind(to_db(image.doc))
+            .bind(to_db(image.id))
+            .fetch_optional(&self.0.get())
+            .await?;
+        Ok(found.map(|(size, kept)| (from_db(size), kept)))
+    }
+
+    /// これから上げる画像の場所を取る。
+    pub async fn add_image(&self, account: &Account, image: Image, size: u64) -> Result<()> {
+        let sql = "insert into fuminel.images as i (account, doc, id, size) values ($1, $2, $3, $4) \
+                   on conflict (account, doc, id) \
+                   do update set size = excluded.size, gone = false, at = now() where not i.kept";
+        sqlx::query(sql)
+            .bind(uuid(account))
+            .bind(to_db(image.doc))
+            .bind(to_db(image.id))
+            .bind(to_db(size))
+            .execute(&self.0.get())
+            .await?;
+        Ok(())
+    }
+
+    /// 画像を上げ終えた。大きさが違っていれば（`good` が `false`）、もう使わないことにする。待っている間に
+    /// 使わなくなっていれば `false`。
+    pub async fn end_image(&self, account: &Account, image: Image, good: bool) -> Result<bool> {
+        let sql = "update fuminel.images set kept = $4, gone = not $4 \
+                   where account = $1 and doc = $2 and id = $3 and not kept and not gone";
+        let ended = sqlx::query(sql)
+            .bind(uuid(account))
+            .bind(to_db(image.doc))
+            .bind(to_db(image.id))
+            .bind(good)
+            .execute(&self.0.get())
+            .await?;
+        Ok(ended.rows_affected() > 0)
+    }
+
+    /// 画像を、文書 `doc` でも使っている。画像がまだ届いていなくてもよい。
+    pub async fn use_image(&self, account: &Account, doc: Doc, image: Image) -> Result<()> {
+        let sql = "insert into fuminel.image_uses (account, doc, id, by_doc) \
+                   values ($1, $2, $3, $4) on conflict do nothing";
+        sqlx::query(sql)
+            .bind(uuid(account))
+            .bind(to_db(image.doc))
+            .bind(to_db(image.id))
+            .bind(to_db(doc))
+            .execute(&self.0.get())
+            .await?;
+        Ok(())
+    }
+
+    /// もう使わない画像を置き場から消し、残りがまだあるかを返す。
+    ///
+    /// 上げるアドレスは2時間使えるので、最後に渡してから3時間は待つ。1日たっても上げ終わらないものも消す。
+    /// 端末が上げ直そうとしていたら、消し終えるまで待たせる。
+    pub async fn sweep(&self, storage: &Storage) -> Result<bool> {
+        let mut transaction = self.0.get().begin().await?;
+        let sql = "select account, doc, id from fuminel.images \
+                    where gone and at < now() - interval '3 hours' \
+                       or not kept and at < now() - interval '1 day' \
+                    order by at limit $1 for update skip locked";
+        let left: Vec<(Uuid, i64, i64)> = sqlx::query_as(sql)
+            .bind(SWEPT)
+            .fetch_all(&mut *transaction)
+            .await?;
+        let path = |(account, doc, id): &(Uuid, i64, i64)| {
+            let image = Image {
+                doc: from_db(*doc),
+                id: from_db(*id),
+            };
+            image_path(account.as_bytes(), image)
+        };
+        if left.is_empty()
+            || storage
+                .delete(left.iter().map(path).collect())
+                .await
+                .is_none()
+        {
+            return Ok(false);
+        }
+        let column = |of: fn(&(Uuid, i64, i64)) -> i64| left.iter().map(of).collect::<Vec<_>>();
+        let sql = "delete from fuminel.images where (account, doc, id) in \
+                     (select * from unnest($1::uuid[], $2::bigint[], $3::bigint[]))";
+        sqlx::query(sql)
+            .bind(left.iter().map(|each| each.0).collect::<Vec<_>>())
+            .bind(column(|each| each.1))
+            .bind(column(|each| each.2))
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(left.len() as i64 == SWEPT)
+    }
+}
+
+/// 一度に置き場から消す画像の数。
+const SWEPT: i64 = 100;
+
+/// 置き場での、画像の名前。
+pub fn image_path(account: &Account, image: Image) -> String {
+    format!("{}/{image}", uuid(account))
 }
 
 /// つながった端末の時刻とログインを書く。書いている間に来た分は、次の1回にまとめる。

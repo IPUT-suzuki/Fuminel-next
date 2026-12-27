@@ -25,6 +25,18 @@ export async function ask(url, headers, body) {
   return [response.status, await response.text()]
 }
 
+/** 画像の置き場に上げ、返事の番号を返す。 */
+export async function put(url, body) {
+  const headers = { 'content-type': 'application/octet-stream' }
+  return (await fetch(url, { method: 'PUT', headers, body })).status
+}
+
+/** 画像の置き場から下ろし、返事の番号と中身を返す。 */
+export async function get(url) {
+  const response = await fetch(url, { cache: 'no-store' })
+  return [response.status, new Uint8Array(await response.arrayBuffer())]
+}
+
 /** サーバーとの1本の接続。 */
 export class Line {
   #socket

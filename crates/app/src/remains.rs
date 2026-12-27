@@ -11,12 +11,15 @@ use gpui::AsyncApp;
 use crate::{
     cloud::{self, SYNCED},
     host::{self, NOBODY, OTHERS},
+    images::{PLACE, UNSENT, USED},
     login::{self, Kept},
     notices::PAST,
 };
 
-/// アカウントごとに残すもの。文書と、文書と一緒に残すものと、前のお知らせ。
-const PREFIXES: [&str; 5] = ["library/", "work-", "summary/", SYNCED, PAST];
+/// アカウントごとに残すもの。文書と、文書と一緒に残すものと、前のお知らせと、画像。
+const PREFIXES: [&str; 8] = [
+    "library/", "work-", "summary/", SYNCED, PAST, PLACE, UNSENT, USED,
+];
 /// 消したあとに、ほかの画面が残し終えて開き直すのを待つ長さ。
 const REOPENED: Duration = Duration::from_secs(1);
 /// ほかの画面が書き戻していたら、消し直す回数。
@@ -83,7 +86,12 @@ async fn scan(cx: &AsyncApp) -> Result<Shelves, String> {
     let names = reading.await?;
     // 頭ごとの、文書の番号。
     let mut docs: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
+    // 送っていない画像のある頭。
+    let mut unsent = BTreeSet::new();
     for (shelf, rest) in names.iter().filter_map(|name| split(name)) {
+        if rest.starts_with(UNSENT) {
+            unsent.insert(shelf);
+        }
         let docs = docs.entry(shelf.to_owned()).or_default();
         docs.extend(rest.split_once('/').and_then(|(name, _)| doc_of(name)));
     }
@@ -99,7 +107,8 @@ async fn scan(cx: &AsyncApp) -> Result<Shelves, String> {
             }
         }
         // 記録の無い文書も、送っていないものとして扱う。
-        shelves.insert(shelf, !docs.is_empty());
+        let left = !docs.is_empty() || unsent.contains(&*shelf);
+        shelves.insert(shelf, left);
     }
     for (shelf, _) in drafts.iter().filter_map(|(name, _)| split(name)) {
         shelves.insert(shelf.to_owned(), true);

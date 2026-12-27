@@ -29,6 +29,7 @@ use crate::{
     document::{self, Beside, Document, Edited, Saving, work_name},
     frame::{is_compact, page_frame, side_panel},
     host::{self, WriteRequest},
+    images,
     openings::Openings,
     outline::{Outline, Wrote},
     rename::Rename,
@@ -416,6 +417,16 @@ impl Library {
     /// 閉じた作品の中身を、端末から消す。
     fn wipe(&self, ids: Vec<WorkId>, saving: Vec<WriteRequest>, cx: &mut Context<Self>) {
         let mut names = Vec::new();
+        let state = self
+            .document
+            .as_ref()
+            .map(|library| library.read(cx).state());
+        // 本棚の文書でも使っている画像は残す。
+        let shared = |id: &WorkId| state.map(|state| images::found(*id, state));
+        let images: Vec<_> = ids
+            .iter()
+            .map(|id| (*id, shared(id).unwrap_or_default()))
+            .collect();
         for id in ids {
             let name = work_name(id);
             for (draft, _) in host::jotted(&format!("{name}/"), cx) {
@@ -432,6 +443,7 @@ impl Library {
                     return;
                 }
             }
+            names.extend(images::names_of(images, cx).await);
             // 消せなければ、次に開いたときに消す。
             let _ = cx.update(|cx| host::erase(&names, cx)).await;
         })
@@ -558,6 +570,9 @@ impl Library {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(shelf) = self.document.clone() else {
+            return;
+        };
         Self::summarize_beside(id, &document, cx);
         let edited = cx.subscribe(&document, move |library, _, _: &Edited, cx| {
             let (now, at) = (now(), library.work(id).map_or(0, |work| work.edited));
@@ -573,7 +588,7 @@ impl Library {
                 document.update(cx, |document, cx| document.tally(cx));
             }
         });
-        let outline = cx.new(|cx| Outline::new(document, window, cx));
+        let outline = cx.new(|cx| Outline::new(document, shelf, window, cx));
         let wrote = cx.subscribe(&outline, |library, _, wrote: &Wrote, cx| {
             library.count(wrote.0, cx);
         });

@@ -95,6 +95,8 @@ pub(crate) struct Contents {
     pub chapters: Vec<Chapter>,
     /// 資料とフォルダ。フォルダのすぐ後ろに、その中のものを並べる。同じ所では、フォルダを先に、足した順に並べる。
     pub materials: Vec<Material>,
+    /// 資料のテンプレート。どの作品でも同じもので、本棚の文書に持つ。
+    pub templates: Vec<Material>,
 }
 
 impl Contents {
@@ -151,6 +153,19 @@ impl Contents {
         let before = std::mem::take(&mut self.materials);
         self.fill(state, episode);
         !self.entries().eq(&entries) || self.materials != before
+    }
+
+    /// 本棚の文書の、テンプレートに合わせる。変わったら `true`。
+    pub fn update_templates(&mut self, shelf: &State) -> bool {
+        let ids = shelf.children().remove(&Parent::Materials);
+        let templates = ids.into_iter().flatten().map(|id| Material {
+            entry: Entry::new(id, shelf),
+            folder: false,
+            within: None,
+            depth: 0,
+        });
+        let before = std::mem::replace(&mut self.templates, templates.collect());
+        self.templates != before
     }
 
     fn fill(&mut self, state: &State, mut episode: impl FnMut(Id) -> Episode) {
@@ -240,16 +255,23 @@ impl Contents {
     }
 
     pub fn entry(&self, id: Id) -> Option<&Entry> {
-        let materials = self.materials.iter().map(|material| &material.entry);
-        self.entries().chain(materials).find(|entry| entry.id == id)
+        let material = || Some(&self.material(id)?.entry);
+        self.entries()
+            .find(|entry| entry.id == id)
+            .or_else(material)
     }
 
-    /// 資料かフォルダ。
+    /// 資料かフォルダかテンプレート。
     pub fn material(&self, id: Id) -> Option<&Material> {
-        self.materials.iter().find(|m| m.entry.id == id)
+        let mut materials = self.materials.iter().chain(&self.templates);
+        materials.find(|material| material.entry.id == id)
     }
 
-    /// 資料か。フォルダは入れない。
+    pub fn is_template(&self, id: Id) -> bool {
+        self.templates.iter().any(|m| m.entry.id == id)
+    }
+
+    /// 資料かテンプレートか。フォルダは入れない。
     pub fn is_material(&self, id: Id) -> bool {
         self.material(id).is_some_and(|material| !material.folder)
     }

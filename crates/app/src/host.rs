@@ -3,7 +3,7 @@
 use std::{pin::Pin, rc::Rc};
 
 use async_channel::Receiver;
-use gpui::{App, AsyncApp, Global};
+use gpui::{App, AsyncApp, BgraImage, Global};
 
 /// 端末に頼んだことの返事。失敗したら、その説明。
 pub type Request<T> = Pin<Box<dyn Future<Output = Result<T, String>>>>;
@@ -16,6 +16,13 @@ pub type ReadRequest = Request<Vec<(String, Vec<u8>)>>;
 pub type WriteRequest = Request<()>;
 /// 残すものの、名前と中身。`None` は消す。
 pub type Written = (String, Option<Vec<u8>>);
+
+/// 選んで縮めた画像。
+pub struct Picked {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
 
 /// 端末ごとに違う、覚えておく場所とフォントの置き場所と、通信。
 pub trait Host {
@@ -63,6 +70,16 @@ pub trait Host {
         headers: &[(&str, String)],
         body: Option<&str>,
     ) -> Request<(u16, String)>;
+    /// 画像の置き場の `url` に上げる。返事の番号を返す。
+    fn put(&self, url: &str, bytes: Vec<u8>) -> Request<u16>;
+    /// 画像の置き場の `url` から下ろす。返事の番号と中身を返す。
+    fn get(&self, url: &str) -> Request<(u16, Vec<u8>)>;
+    /// 画像を選んでもらい、長い辺を `side` までに縮める。やめたら `None`。
+    ///
+    /// 画素から作り直すので、撮った場所などは残らない。押したときにすぐ呼ばないと、選ぶ窓が開かないことがある。
+    fn pick_image(&self, side: u32) -> Request<Option<Picked>>;
+    /// [`Host::pick_image`] で縮めた画像を、画素にする。
+    fn decode_image(&self, bytes: Vec<u8>) -> Request<BgraImage>;
     /// Fuminel のサーバーの `/sync` に、WebSocket でつなぐ。
     fn dial(&self) -> Request<Line>;
     /// ログインのために、ほかのページへ移る。終わると [`Host::address`] に戻ってくる。
@@ -213,6 +230,17 @@ pub(crate) fn write(parts: Vec<Written>, after: Written, cx: &App) -> Request<bo
     let shelf = &cx.global::<Shelf>().0;
     let place = |(name, bytes)| (format!("{shelf}{name}"), bytes);
     get(cx).write(parts.into_iter().map(place).collect(), place(after))
+}
+
+/// いまのアカウントの中身の、すべての名前。
+pub(crate) fn names(cx: &App) -> Request<Vec<String>> {
+    let shelf = cx.global::<Shelf>().0.clone();
+    let reading = get(cx).names();
+    Box::pin(async move {
+        let names = reading.await?;
+        let own = names.iter().filter_map(|name| name.strip_prefix(&shelf));
+        Ok(own.map(str::to_owned).collect())
+    })
 }
 
 /// いまのアカウントの変更を控える。

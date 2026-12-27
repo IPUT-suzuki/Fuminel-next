@@ -8,6 +8,8 @@ use std::{
 
 use async_channel::Sender;
 use fuminel_core::{Batch, Field, Id, MARK, Mirror, Parent, Replica, State, Value};
+use fuminel_protocol::Doc;
+use fuminel_sync::{LIBRARY, doc_of};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, Task, WeakEntity};
 use web_time::Instant;
 
@@ -412,6 +414,11 @@ impl Document {
     }
 
     // --- 読む ---
+
+    /// 文書の番号。
+    pub fn doc(&self) -> Doc {
+        doc_of(&self.name).unwrap_or(LIBRARY)
+    }
 
     pub fn state(&self) -> &State {
         self.replica.state()

@@ -3,8 +3,8 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use fuminel_app::{FontRequest, Host, Line, ReadRequest, Request, WriteRequest, Written};
-use gpui::{App, Application, AsyncApp};
+use fuminel_app::{FontRequest, Host, Line, Picked, ReadRequest, Request, WriteRequest, Written};
+use gpui::{App, Application, AsyncApp, BgraImage};
 use gpui_platform_web::{CanvasFontFallback, WebBackendPreference, WebPlatform};
 use js_sys::Promise;
 use wasm_bindgen::{JsCast, prelude::*};
@@ -19,6 +19,7 @@ struct Browser {
     disk: Disk,
     keys: Keys,
     net: Net,
+    image: Image,
 }
 
 #[wasm_bindgen]
@@ -77,6 +78,12 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn ask(this: &Net, url: &str, headers: js_sys::Array, body: Option<&str>) -> Promise;
 
+    #[wasm_bindgen(method)]
+    fn put(this: &Net, url: &str, bytes: Vec<u8>) -> Promise;
+
+    #[wasm_bindgen(method)]
+    fn get(this: &Net, url: &str) -> Promise;
+
     #[wasm_bindgen(method, getter, js_name = Line)]
     fn line(this: &Net) -> js_sys::Function;
 
@@ -91,6 +98,16 @@ extern "C" {
 
     #[wasm_bindgen(method)]
     fn close(this: &Socket);
+
+    /// `www/image.js` にあるもの。
+    #[wasm_bindgen(js_name = Image)]
+    pub type Image;
+
+    #[wasm_bindgen(method)]
+    fn pick(this: &Image, side: u32) -> Promise;
+
+    #[wasm_bindgen(method)]
+    fn decode(this: &Image, bytes: Vec<u8>) -> Promise;
 }
 
 /// 捨てると切れる接続。
@@ -176,6 +193,7 @@ pub fn start(
     disk: Disk,
     keys: Keys,
     net: Net,
+    image: Image,
     opened: js_sys::Function,
 ) {
     gpui_platform::web_init();
@@ -198,6 +216,7 @@ pub fn start(
                     disk,
                     keys,
                     net,
+                    image,
                 },
                 cx,
             );
@@ -361,6 +380,54 @@ impl Host for Browser {
             let answer = js_sys::Array::from(&asking.await.map_err(message)?);
             let status = answer.get(0).as_f64().unwrap_or_default() as u16;
             Ok((status, answer.get(1).as_string().unwrap_or_default()))
+        })
+    }
+
+    fn put(&self, url: &str, bytes: Vec<u8>) -> Request<u16> {
+        let putting = JsFuture::from(self.net.put(url, bytes));
+        Box::pin(async move {
+            let status = putting.await.map_err(message)?;
+            Ok(status.as_f64().unwrap_or_default() as u16)
+        })
+    }
+
+    fn get(&self, url: &str) -> Request<(u16, Vec<u8>)> {
+        let getting = JsFuture::from(self.net.get(url));
+        Box::pin(async move {
+            let answer = js_sys::Array::from(&getting.await.map_err(message)?);
+            let status = answer.get(0).as_f64().unwrap_or_default() as u16;
+            Ok((status, bytes(answer.get(1)).unwrap_or_default()))
+        })
+    }
+
+    fn pick_image(&self, side: u32) -> Request<Option<Picked>> {
+        let picking = JsFuture::from(self.image.pick(side));
+        Box::pin(async move {
+            let picked = picking.await.map_err(message)?;
+            if picked.is_undefined() {
+                return Ok(None);
+            }
+            let picked = js_sys::Array::from(&picked);
+            let side = |at| picked.get(at).as_f64().unwrap_or_default() as u32;
+            Ok(Some(Picked {
+                bytes: bytes(picked.get(0)).unwrap_or_default(),
+                width: side(1),
+                height: side(2),
+            }))
+        })
+    }
+
+    fn decode_image(&self, image: Vec<u8>) -> Request<BgraImage> {
+        let decoding = JsFuture::from(self.image.decode(image));
+        Box::pin(async move {
+            let decoded = js_sys::Array::from(&decoding.await.map_err(message)?);
+            let side = |at| decoded.get(at).as_f64().unwrap_or_default() as u32;
+            let mut pixels = bytes(decoded.get(2)).unwrap_or_default();
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+            let image = BgraImage::from_bgra(side(0), side(1), pixels);
+            image.map_err(|error| error.to_string())
         })
     }
 

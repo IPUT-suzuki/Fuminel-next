@@ -34,6 +34,9 @@ struct Line {
     /// 残したすべてのまとまりの大きさの合計と、そのうち、部分に替えて消したもの。
     total: u64,
     folded: u64,
+    /// この文書に入れた画像の大きさ。ほかの文書でも使っていれば、文書を消したあとも残る。変わったら、台帳ごと
+    /// 読み直す。
+    images: u64,
     /// 端末ごとの、最後に受け取ったまとまりが何番目か。まだ読んでいなければ `None`。
     senders: Option<HashMap<u64, u64>>,
 }
@@ -49,6 +52,7 @@ pub struct Row {
     pub size: u64,
     pub total: u64,
     pub folded: u64,
+    pub images: u64,
 }
 
 /// 次に足すまとまりの、番号と、足したあとの大きさの合計。
@@ -71,7 +75,7 @@ pub enum Never {
 
 impl Line {
     fn used(&self) -> u64 {
-        self.size + self.total - self.folded
+        self.size + self.total - self.folded + self.images
     }
 }
 
@@ -82,6 +86,7 @@ impl Ledger {
             true => Line {
                 erased: true,
                 size: ROW,
+                images: row.images,
                 ..Line::default()
             },
             false => Line {
@@ -92,6 +97,7 @@ impl Ledger {
                 size: row.size,
                 total: row.total,
                 folded: row.folded,
+                images: row.images,
                 senders: None,
             },
         };
@@ -128,7 +134,7 @@ impl Ledger {
         self.docs.get(&doc).map_or(0, |line| match seq {
             _ if seq >= line.head => line.manifest,
             _ if seq >= line.base => line.manifest + line.total - line.folded,
-            _ => line.used(),
+            _ => line.used() - line.images,
         })
     }
 
@@ -197,17 +203,6 @@ impl Ledger {
         });
     }
 
-    /// 文書を完全に消した。
-    pub fn erase(&mut self, doc: Doc) {
-        self.change(doc, |line| {
-            *line = Line {
-                erased: true,
-                size: ROW,
-                ..Line::default()
-            };
-        });
-    }
-
     fn change(&mut self, doc: Doc, act: impl FnOnce(&mut Line)) {
         // 初めての文書なら、その行の分も、ここで増える。
         let before = self.docs.get(&doc).map_or(0, Line::used);
@@ -247,21 +242,35 @@ mod tests {
         assert_eq!(ledger.usage().used, 1_000 + 856);
         assert_eq!(ledger.reading(7, 0), 1_000 + 856);
         assert_eq!((ledger.reading(7, 1), ledger.reading(7, 2)), (956, 100));
+    }
 
-        ledger.erase(7);
+    fn erased(doc: Doc, images: u64) -> Row {
+        Row {
+            doc,
+            erased: true,
+            head: 3,
+            mark: None,
+            base: 0,
+            manifest: 0,
+            size: 256,
+            total: 900,
+            folded: 0,
+            images,
+        }
+    }
+
+    #[test]
+    fn an_erased_document_counts_only_the_images_used_elsewhere() {
+        let ledger = Ledger::new(5_000, &[erased(7, 1_000)]);
         assert!(ledger.is_erased(7) && !ledger.has(7));
-        assert_eq!(ledger.usage().used, 256);
+        assert_eq!(ledger.usage().used, 1_256);
         assert_eq!(ledger.next(7, 1, 1, 600), Err(Never::Erased));
     }
 
     #[test]
     fn erased_documents_count_towards_how_many_can_be_made() {
-        let mut ledger = Ledger::new(100_000_000, &[]);
-        for doc in 0..DOCS as Doc {
-            let next = ledger.next(doc, 1, 1, 600).unwrap();
-            ledger.keep(doc, 1, 1, next);
-            ledger.erase(doc);
-        }
+        let rows: Vec<_> = (0..DOCS as Doc).map(|doc| erased(doc, 0)).collect();
+        let ledger = Ledger::new(100_000_000, &rows);
         assert_eq!(ledger.next(DOCS as Doc, 1, 1, 600), Err(Never::Full));
         assert_eq!(ledger.next(0, 1, 1, 600), Err(Never::Erased));
     }
@@ -278,9 +287,12 @@ mod tests {
             size: 1_000,
             total: 4_000,
             folded: 2_500,
+            images: 700,
         };
         let mut ledger = Ledger::new(5_000, &[row]);
-        assert_eq!((ledger.usage().used, ledger.spare()), (2_500, 2_500));
+        assert_eq!((ledger.usage().used, ledger.spare()), (3_200, 1_800));
+        // 画像は、文書と一緒には読まない。
+        assert_eq!(ledger.reading(7, 0), 2_500);
         assert!(ledger.lacks_senders(7) && !ledger.lacks_senders(8));
         assert!(ledger.agrees(7, 5) && ledger.agrees(8, 0) && !ledger.agrees(7, 4));
         ledger.learn(7, HashMap::from([(1, 4)]));

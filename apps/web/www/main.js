@@ -1,4 +1,5 @@
 import { Disk } from './disk.js'
+import * as image from './image.js'
 import { Keys } from './keys.js'
 import * as net from './net.js'
 
@@ -105,7 +106,7 @@ try {
   const { start, flush, is_failed, set_visible, setting_changed, written } = await loading
   disk.listen(written, () => flush().finally(() => location.reload()))
   addEventListener('storage', ({ key }) => key && setting_changed(key))
-  start(fonts, gothic, disk, new Keys(), net, (error) => {
+  start(fonts, gothic, disk, new Keys(), net, image, (error) => {
     if (error !== undefined) return fail(error)
     opened = true
     if (status.className === 'failed') return

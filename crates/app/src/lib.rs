@@ -13,6 +13,7 @@ mod editor;
 mod frame;
 mod gate;
 mod host;
+mod images;
 mod items;
 mod library;
 mod login;
@@ -22,6 +23,8 @@ mod materials;
 mod notices;
 mod openings;
 mod outline;
+mod page;
+mod paper;
 mod plugins;
 mod qr;
 mod rare;
@@ -48,7 +51,7 @@ use shortcuts::Shortcuts;
 use status::Online;
 
 pub use assets::Assets;
-pub use host::{FontRequest, Host, Line, ReadRequest, Request, WriteRequest, Written};
+pub use host::{FontRequest, Host, Line, Picked, ReadRequest, Request, WriteRequest, Written};
 
 /// 同梱するプラグイン。足すときはここに並べる。
 fn plugins() -> Vec<Rc<dyn Plugin>> {
@@ -103,6 +106,7 @@ pub fn jotted(cx: &mut App) {
 
 /// 同じ端末のほかの画面が [`Host::write`] で残したものを伝える。`before` は、残す前に `after` の所にあった中身。
 pub fn written(parts: Vec<Written>, before: Option<Vec<u8>>, cx: &mut App) {
+    images::written(&parts, cx);
     document::written(parts, before, cx);
 }
 
@@ -136,6 +140,7 @@ pub fn open(host: impl Host + 'static, cx: &mut App) -> Task<gpui::Result<()>> {
     egpui::init(cx);
     host::set(Rc::new(host), cx);
     rare::init(cx);
+    images::init(cx);
     // 字を打つ所の、右クリックのメニュー。本文を明朝にしても、ほかのメニューと同じ書体で出す。
     cx.set_global(egpui::TextMenu {
         cut: "切り取り".into(),
@@ -143,6 +148,31 @@ pub fn open(host: impl Host + 'static, cx: &mut App) -> Task<gpui::Result<()>> {
         paste: "貼り付け".into(),
         select_all: "すべて選択".into(),
         font: Some(rare::full_font(display::Face::Gothic, cx)),
+    });
+    cx.set_global(egpui::PageWords {
+        text: "文".into(),
+        heading_1: "見出し1".into(),
+        heading_2: "見出し2".into(),
+        heading_3: "見出し3".into(),
+        bullet: "箇条書き".into(),
+        numbered: "番号つき".into(),
+        todo: "チェック".into(),
+        quote: "引用".into(),
+        divider: "区切り線".into(),
+        property: "項目（名前と中身）".into(),
+        table: "表".into(),
+        image: "画像".into(),
+        turn_into: "種類を変える".into(),
+        duplicate: "複製".into(),
+        delete: "削除".into(),
+        row_above: "上に行を足す".into(),
+        row_below: "下に行を足す".into(),
+        column_left: "左に列を足す".into(),
+        column_right: "右に列を足す".into(),
+        delete_row: "行を削除".into(),
+        delete_column: "列を削除".into(),
+        text_to_hint: "薄い案内にする".into(),
+        hint_to_text: "案内を文に戻す".into(),
     });
     display::init(cx);
     shortcuts::init(cx);

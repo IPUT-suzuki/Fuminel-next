@@ -219,7 +219,9 @@ const scenes = {
     await page.keyboard.insertText('ハル')
     await page.keyboard.press('Enter')
     await pause(700)
-    await page.keyboard.insertText('港町の灯台守。十七歳。\n左利き。')
+    await page.keyboard.insertText('港町の灯台守。十七歳。')
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('左利き。')
     await pause(700)
     await shoot(page, 'desk-materials')
     await press(page, [150, 204], { button: 'right' })
@@ -247,6 +249,81 @@ const scenes = {
     await shoot(page, 'desk-version-menu', null)
     await press(page, [150, 185])
     await shoot(page, 'desk-version-delete')
+  },
+
+  async material(url) {
+    const page = await open(url)
+    const type = async (text) => {
+      await page.keyboard.insertText(text)
+      await pause(150)
+    }
+    const key = async (name) => {
+      await page.keyboard.press(name)
+      await pause(300)
+    }
+    /** 「/」の一覧から選んで入れる。 */
+    const choose = async (name) => {
+      await type('/')
+      await type(name)
+      await key('Enter')
+    }
+    await write(page)
+    await key('Enter')
+    await type('　ハルは、灯りを消した。')
+    await press(page, RAIL.materials)
+    await press(page, [120, 98])
+    await type('港町')
+    await key('Enter')
+
+    // テンプレートを作り、それで資料を足す。
+    await press(page, [230, 216])
+    await type('人物')
+    await key('Enter')
+    await choose('こうもく')
+    await type('年齢')
+    await key('Enter')
+    await key('Enter')
+    await choose('こうもく')
+    await type('仕事')
+    await press(page, [120, 98])
+    await shoot(page, 'material-new', null)
+    await press(page, [150, 150])
+    await type('ハル')
+    await key('Enter')
+    await press(page, [500, 90])
+    await type('十七歳')
+    await press(page, [500, 120])
+    await type('灯台守')
+    await key('Enter')
+    for (const [name, text] of [
+      ['みだし', '性格'],
+      ['かじょう', '嘘をつくと、耳を触る。'],
+      ['ちぇっく', '父との関係を決める'],
+      ['いんよう', '灯りを消しても、いいんですか。'],
+    ]) {
+      await choose(name)
+      await type(text)
+      await key('Enter')
+      if (name !== 'みだし') await key('Enter')
+    }
+    await type('港町で生まれた。')
+    await shoot(page, 'material-page')
+    await key('Enter')
+    await type('/')
+    await shoot(page, 'material-slash')
+    await escape(page)
+    await key('Backspace')
+    await key('Backspace')
+    await key('Home')
+    await key('Shift+ArrowRight')
+    await key('Shift+ArrowRight')
+    await press(page, [425, 260])
+    await shoot(page, 'material-link')
+    await escape(page)
+
+    await press(page, [325, 17])
+    await press(page, [362, 125], { button: 'right' })
+    await shoot(page, 'material-mention', null)
   },
 
   async narrow(url) {

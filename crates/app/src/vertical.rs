@@ -6,7 +6,7 @@
 use std::{f32::consts::FRAC_PI_2, ops::Range, time::Duration};
 
 use egpui::{
-    ActiveTheme, PanelNote, TextHistory, TextMenuAction,
+    ActiveTheme, PanelNote, PopupMenuItem, TextHistory, TextMenuAction,
     scrollbar::{self, Scrollbar},
     text_menu,
 };
@@ -119,6 +119,8 @@ fn moved_slot(
 /// この欄で書き始めた。
 pub(crate) struct Focused;
 
+type MenuItems = Box<dyn Fn(&str, Range<usize>, &App) -> Vec<PopupMenuItem>>;
+
 pub(crate) struct VerticalText {
     focus: FocusHandle,
     text: String,
@@ -158,6 +160,7 @@ pub(crate) struct VerticalText {
     selecting: bool,
     /// 右クリックのメニューを開いている所。
     menu: Option<Point<Pixels>>,
+    menu_items: Option<MenuItems>,
     cursor_visible: bool,
     blink: Option<Task<()>>,
     _subscriptions: [Subscription; 2],
@@ -221,6 +224,7 @@ impl VerticalText {
             follow: false,
             selecting: false,
             menu: None,
+            menu_items: None,
             cursor_visible: true,
             blink: None,
             _subscriptions: subscriptions,
@@ -231,6 +235,15 @@ impl VerticalText {
 
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// 右クリックのメニューの上に足すもの。文と、選んでいる所を渡す。
+    pub fn menu_items(
+        mut self,
+        items: impl Fn(&str, Range<usize>, &App) -> Vec<PopupMenuItem> + 'static,
+    ) -> Self {
+        self.menu_items = Some(Box::new(items));
         self
     }
 
@@ -764,7 +777,11 @@ impl VerticalText {
                 cx.notify();
             })
         };
-        Some(text_menu(self.menu?, enabled, on_select, on_close, cx))
+        let at = self.menu?;
+        let more = self.menu_items.as_ref();
+        let more = more.map(|items| items(&self.text, self.selection.clone(), cx));
+        let more = more.unwrap_or_default();
+        Some(text_menu(at, more, enabled, on_select, on_close, cx))
     }
 
     /// メニューからの貼り付け。ブラウザは、利用者に許可を聞いてから渡すことがある。

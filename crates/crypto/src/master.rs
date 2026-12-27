@@ -90,6 +90,20 @@ impl Master {
             ),
         }
     }
+
+    /// 画像 `name` に封をする。どの文書からも同じ画像を見られるように、文書の鍵は使わない。
+    pub fn seal_image(&self, name: &str, bytes: &[u8]) -> Vec<u8> {
+        seal::seal(&image_key(&self.now), name.as_bytes(), bytes, PART_UNIT)
+    }
+
+    pub fn open_image(&self, name: &str, sealed: &[u8]) -> Option<Vec<u8>> {
+        let mut keys = [&self.now].into_iter().chain(self.before.iter().rev());
+        keys.find_map(|key| seal::open(&image_key(key), name.as_bytes(), sealed))
+    }
+}
+
+fn image_key(master: &Secret) -> Secret {
+    derive(&**master, &[], &[b"fuminel image"])
 }
 
 impl Default for Master {
@@ -263,6 +277,20 @@ mod tests {
         assert_eq!((length(1), length(256)), (512, 512));
         // 同じ中身でも、毎回違うものになる。
         assert_ne!(key.seal_batch(1, 1, 0, b"a"), key.seal_batch(1, 1, 0, b"a"));
+    }
+
+    #[test]
+    fn an_image_opens_only_under_its_name_and_after_a_new_master() {
+        let old = Master::new();
+        let sealed = old.seal_image("a", b"picture");
+        assert_eq!(old.open_image("a", &sealed).unwrap(), b"picture");
+        assert_eq!(old.next().open_image("a", &sealed).unwrap(), b"picture");
+        assert!(old.open_image("b", &sealed).is_none());
+        assert!(Master::new().open_image("a", &sealed).is_none());
+        assert!(
+            old.open_image("a", &old.next().seal_image("a", b"x"))
+                .is_none()
+        );
     }
 
     #[test]

@@ -11,6 +11,11 @@
 //!   直接か session 方式でつなぐ。6543 番の transaction 方式では動かない
 //! - `FUMINEL_DB_CA_CERT`：Supabase の証明書のファイル。別の機械のデータベースにつなぐときに要る
 //!
+//! 資料に画像を入れられるようにするには、次も要る。無ければ、画像だけが使えない。
+//!
+//! - `FUMINEL_STORAGE_KEY`：同じ Supabase の秘密の鍵（`sb_secret_…`）。何でもできる鍵なので、表示もコミットもしない
+//! - `FUMINEL_STORAGE_BUCKET`：画像を置く、非公開のバケットの名前（既定 `images`）
+//!
 //! 中継（Cloudflare Tunnel や Traefik）の後ろに置くときは、次も要る。無ければ、どの端末も中継からの接続に見え、
 //! ログイン前の接続の数を、まとめて1つの所として数える。
 //!
@@ -45,6 +50,10 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 Some(name) => Some(name.parse()?),
                 None => None,
             },
+            storage: read("FUMINEL_STORAGE_KEY").map(|key| {
+                let bucket = read("FUMINEL_STORAGE_BUCKET");
+                (key, bucket.unwrap_or_else(|| "images".into()))
+            }),
         }),
         [None, None, None] => None,
         _ => return Err(format!("{} は、すべて要ります", names.join("、")).into()),

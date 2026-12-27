@@ -16,12 +16,13 @@ use gpui::{
 };
 
 use crate::{
-    assets::{NOTEBOOK, PANEL_RIGHT, REDO, TEXT_HORIZONTAL, TEXT_VERTICAL},
+    assets::{NOTEBOOK, PANEL_RIGHT, REDO, TEMPLATE, TEXT_HORIZONTAL, TEXT_VERTICAL},
     display::Display,
     editor::Editor,
     frame::{TOP_HEIGHT, is_compact},
     look::tab_strip,
     outline::{Carried, Grabbed, Outline, Selected, Sent},
+    paper::Paper,
     vertical::Focused,
 };
 
@@ -36,9 +37,12 @@ enum Page {
     Text(Entity<Editor>),
 }
 
-/// 話か資料の印。
-fn icon(id: Id, outline: &Outline) -> Icon {
+/// 話か資料かフォルダかテンプレートの印。
+pub(crate) fn icon(id: Id, outline: &Outline) -> Icon {
     let contents = outline.contents();
+    if contents.is_template(id) {
+        return Icon::path(TEMPLATE);
+    }
     match (contents.is_material(id), contents.is_folder(id)) {
         (true, _) => Icon::path(NOTEBOOK),
         (_, true) => Icon::new(IconName::Folder),
@@ -409,6 +413,12 @@ impl Desk {
         }
         self.write_shown(pane, window, cx);
         self.activate(pane, cx);
+    }
+
+    /// 最後に触った面の、いま出している資料のページ。
+    pub fn paper<'a>(&'a self, cx: &'a App) -> Option<&'a Paper> {
+        let Page::Text(editor) = self.panes[self.active].page()?;
+        Some(editor.read(cx).paper()?.read(cx))
     }
 
     /// 最後に触った面の、いま出しているタブ。

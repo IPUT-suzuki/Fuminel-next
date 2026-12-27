@@ -109,9 +109,11 @@ pub(crate) struct Wrote(pub usize);
 
 pub(crate) struct Outline {
     document: Entity<Document>,
+    /// 本棚の文書。資料のテンプレートを持つ。
+    shelf: Entity<Document>,
     contents: Contents,
-    /// `contents` を作ったときの、文書の版。
-    revision: u64,
+    /// `contents` を作ったときの、2つの文書の版。
+    revision: (u64, u64),
     /// 畳んでいる章と、「ピン留め済み」で開いている章。
     folded: BTreeSet<Id>,
     pins_open: BTreeSet<Id>,
@@ -126,11 +128,13 @@ pub(crate) struct Outline {
     rename: Option<Rename<(Id, Place)>>,
     menu: Option<Menu>,
     /// 最後に消したものの写し。消した直後の「元に戻す」に使う。
-    deleted: Option<fuminel_core::Deleted>,
+    deleted: Option<(Entity<Document>, fuminel_core::Deleted)>,
+    /// 画像を足せなかったわけ。次に足すまで持つ。
+    refused: Option<SharedString>,
     scroll: ScrollHandle,
     /// 次に描くとき、足した章か話の行が見える所まで送る。
     reveal: Option<Id>,
-    _events: [Subscription; 2],
+    _events: [Subscription; 3],
 }
 
 impl EventEmitter<Selected> for Outline {}
@@ -143,7 +147,12 @@ impl EventEmitter<Deleted> for Outline {}
 impl EventEmitter<AskDelete> for Outline {}
 
 impl Outline {
-    pub fn new(document: Entity<Document>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        document: Entity<Document>,
+        shelf: Entity<Document>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("検索")
@@ -165,15 +174,18 @@ impl Outline {
                 outline.locked_elsewhere = Some(id);
             }
         });
-        let contents = Contents::new(document.read(cx).replica());
+        let changed_shelf = cx.observe(&shelf, |outline, _, cx| outline.follow(cx));
+        let mut contents = Contents::new(document.read(cx).replica());
+        contents.update_templates(shelf.read(cx).state());
         let selected = document
             .read(cx)
             .here()
             .filter(|id| contents.has_episode(*id));
         let selected = selected.or_else(|| contents.episodes().next().map(|(id, ..)| id));
         Self {
-            revision: document.read(cx).replica().revision(),
+            revision: Self::revision(&document, &shelf, cx),
             document,
+            shelf,
             contents,
             folded: BTreeSet::new(),
             pins_open: BTreeSet::new(),
@@ -184,18 +196,22 @@ impl Outline {
             rename: None,
             menu: None,
             deleted: None,
+            refused: None,
             scroll: ScrollHandle::new(),
             reveal: None,
-            _events: [events, changed],
+            _events: [events, changed, changed_shelf],
         }
     }
 
     /// 文書が変わったら、一覧も合わせる。
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let replica = self.document.read(cx).replica();
-        if self.revision != replica.revision() {
-            self.revision = replica.revision();
-            if self.contents.update(replica) {
+        let revision = Self::revision(&self.document, &self.shelf, cx);
+        let before = std::mem::replace(&mut self.revision, revision);
+        if before != revision {
+            let replica = self.document.read(cx).replica();
+            let changed = before.0 != revision.0 && self.contents.update(replica);
+            let shelf = self.shelf.read(cx).state();
+            if before.1 != revision.1 && self.contents.update_templates(shelf) || changed {
                 // ほかの画面で消されたら、メニューを閉じる。
                 self.menu = self.menu.filter(|menu| self.shows(menu.id));
                 cx.notify();
@@ -204,8 +220,33 @@ impl Outline {
         }
     }
 
+    fn revision(document: &Entity<Document>, shelf: &Entity<Document>, cx: &App) -> (u64, u64) {
+        let of = |document: &Entity<Document>| document.read(cx).replica().revision();
+        (of(document), of(shelf))
+    }
+
     pub fn document(&self) -> &Entity<Document> {
         &self.document
+    }
+
+    /// 話か資料かテンプレートを持つ文書。
+    pub fn document_of(&self, id: Id) -> &Entity<Document> {
+        match self.contents.is_template(id) {
+            true => &self.shelf,
+            false => &self.document,
+        }
+    }
+
+    /// 画像を足せなかったわけ。
+    pub fn refused_image(&self) -> Option<SharedString> {
+        self.refused.clone()
+    }
+
+    pub fn refuse_image(&mut self, why: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.refused != why {
+            self.refused = why;
+            cx.emit(Revised);
+        }
     }
 
     pub fn contents(&self) -> &Contents {
@@ -218,7 +259,16 @@ impl Outline {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Document, &mut Context<Document>) -> R,
     ) -> R {
-        let result = self.document.update(cx, change);
+        self.change_in(self.document.clone(), cx, change)
+    }
+
+    fn change_in<R>(
+        &mut self,
+        document: Entity<Document>,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Document, &mut Context<Document>) -> R,
+    ) -> R {
+        let result = document.update(cx, change);
         self.follow(cx);
         result
     }
@@ -297,8 +347,10 @@ impl Outline {
     ) {
         // 目次には、欄にまだ写していない、ほかの端末の文が入っていることがある。
         let before = mirror.text().to_owned();
-        if self.change(cx, |document, cx| document.write(mirror, text, cx))
-            && typed
+        let document = self.document_of(id).clone();
+        if self.change_in(document, cx, |document, cx| {
+            document.write(mirror, text, cx)
+        }) && typed
             && !self.contents.is_material(id)
         {
             let count = added(&before, text);
@@ -344,10 +396,32 @@ impl Outline {
         })
     }
 
+    /// `from` の名前と文を写したテンプレートを足す。`from` が無ければ、空のものを足す。
+    pub fn add_template(&mut self, from: Option<Id>, cx: &mut Context<Self>) -> Id {
+        let shelf = self.shelf.clone();
+        let id = self.change_in(shelf, cx, |shelf, cx| shelf.add(Parent::Materials, cx));
+        if let Some(from) = from {
+            let title = self.contents.entry(from).map(|entry| entry.title.clone());
+            self.set_title(id, title.unwrap_or_default().into(), cx);
+            self.copy_text(from, id, cx);
+        }
+        id
+    }
+
+    /// 資料かテンプレートの文を写す。写したあとは、別々に書ける。
+    pub fn copy_text(&mut self, from: Id, to: Id, cx: &mut Context<Self>) {
+        let text = self.document_of(from).read(cx).replica().text(from);
+        let document = self.document_of(to).clone();
+        self.change_in(document, cx, |document, cx| {
+            let mut mirror = Mirror::new(to, document.replica());
+            document.write(&mut mirror, &text, cx);
+        });
+    }
+
     /// 資料かフォルダを、`to` へ移してよいか。フォルダは、自分の中には入れられない。
     pub fn may_move(&self, id: Id, to: Option<Id>) -> bool {
-        let found = self.contents.material(id);
-        found.is_some_and(|material| material.within != to)
+        let mut found = self.contents.materials.iter();
+        found.any(|material| material.entry.id == id && material.within != to)
             && to.is_none_or(|to| self.contents.is_folder(to) && !self.contents.is_under(to, id))
     }
 
@@ -364,7 +438,10 @@ impl Outline {
     /// 空なら、名前を付けていないことにする。
     pub fn set_title(&mut self, id: Id, title: String, cx: &mut Context<Self>) {
         let title = (!title.is_empty()).then(|| Value::Text(title.into()));
-        self.change(cx, |document, cx| document.set(id, Field::Title, title, cx));
+        let document = self.document_of(id).clone();
+        self.change_in(document, cx, |document, cx| {
+            document.set(id, Field::Title, title, cx)
+        });
     }
 
     pub fn select(&mut self, id: Id, write: bool, cx: &mut Context<Self>) {
@@ -404,9 +481,11 @@ impl Outline {
             return;
         }
         let name = self.name(id);
-        self.deleted = self.change(cx, |document, cx| {
+        let document = self.document_of(id).clone();
+        let deleted = self.change_in(document.clone(), cx, |document, cx| {
             document.change(cx, |replica| replica.delete(id))
         });
+        self.deleted = deleted.map(|deleted| (document, deleted));
         cx.emit(Deleted { id, name });
     }
 
@@ -420,8 +499,8 @@ impl Outline {
 
     /// 最後に消したものを、元に戻す。
     pub fn undo_delete(&mut self, cx: &mut Context<Self>) {
-        if let Some(deleted) = self.deleted.take() {
-            self.change(cx, |document, cx| {
+        if let Some((document, deleted)) = self.deleted.take() {
+            self.change_in(document, cx, |document, cx| {
                 document.change(cx, |replica| replica.undelete(deleted))
             });
         }
