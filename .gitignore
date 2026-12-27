@@ -1,4 +1,7 @@
 /target/
 node_modules/
+# 秘密を書くことのあるファイル
+.env
+.env.*
 # レビューの結果は公開しない
 /docs/reviews
