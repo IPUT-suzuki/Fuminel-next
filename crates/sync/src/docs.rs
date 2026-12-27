@@ -1,7 +1,7 @@
 //! 開いている文書の同期。
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, hash_map::Entry},
     fmt,
 };
 
@@ -99,8 +99,12 @@ struct Link {
     live: bool,
     /// つながったばかりで、まだ続きを受け取り終えていない。
     returning: bool,
+    /// 続きを受け取り終えたときの番号。手元がこれより前に戻ったら、受け取り終える前と同じに扱う。
+    caught: u64,
     /// 送れないでいる間にほかの端末が書き進めていたら、手元の分をバージョンに移す。本棚は、項目ごとに合わせる。
     aside: bool,
+    /// 送れないでいる間に、ほかの端末が書き進めた。送れるようになったら、続きをまとめて受け取る。
+    behind: bool,
     others: bool,
     /// ほかの端末に見せている、書いている途中の文。
     flowed: Vec<Draft>,
@@ -125,29 +129,16 @@ pub struct Docs(HashMap<Doc, Link>);
 impl Docs {
     /// 文書を開く。つなぎ直したときと、続きがそろわなかったときにも呼ぶ。
     pub fn open(&mut self, doc: Doc, master: &Master, replica: &Replica) -> ToServer {
-        let seq = replica.seq();
-        let before = self.0.remove(&doc);
-        let link = Link {
-            key: master.doc(doc),
-            asked: seq,
-            asking: before.as_ref().map_or(0, |link| link.asking) + 1,
-            live: false,
-            returning: before.as_ref().is_none_or(|link| link.returning),
-            aside: doc != LIBRARY,
-            // サーバーでは開いたままなので、ほかの端末のことは、変わるまで伝えてこない。
-            others: before.as_ref().is_some_and(|link| link.others),
-            flowed: before.map(|link| link.flowed).unwrap_or_default(),
-            pushing: None,
-            compacting: false,
-            full: false,
-            tried: None,
-            large: None,
-            log_size: 0,
-            manifest: Manifest::default(),
-            trouble: None,
+        let key = master.doc(doc);
+        let link = match self.0.entry(doc) {
+            Entry::Occupied(link) => {
+                let link = link.into_mut();
+                link.key = key;
+                link
+            }
+            Entry::Vacant(empty) => empty.insert(Link::new(doc, key)),
         };
-        self.0.insert(doc, link);
-        ToServer::Open { doc, seq }
+        link.ask(doc, replica)
     }
 
     pub fn close(&mut self, doc: Doc) -> Option<ToServer> {
@@ -176,7 +167,7 @@ impl Docs {
     /// 続きを受け取り終えて、送るものも残っていない。
     pub fn is_settled(&self, doc: Doc, replica: &Replica) -> bool {
         let link = self.0.get(&doc);
-        link.is_some_and(|link| link.live && !link.waits()) && !replica.is_pending()
+        link.is_some_and(|link| link.live && !link.waits() && !link.behind) && !replica.is_pending()
     }
 
     /// 送って、返事を待っている。
@@ -219,6 +210,9 @@ impl Docs {
             return None;
         }
         let link = self.0.get_mut(&doc)?;
+        if link.behind {
+            return link.fits(replica).then(|| link.ask(doc, replica));
+        }
         if link.full {
             return link.fold(doc, me, replica);
         }
@@ -272,6 +266,10 @@ impl Docs {
             // 送れなかったものを、すべて消した。
             link.large = None;
         }
+        if link.behind {
+            // 送るものが無くなったので、続きを受け取れる。
+            return (!replica.is_pending()).then(|| link.ask(doc, replica));
+        }
         if !link.live || link.full || link.waits() {
             return None;
         }
@@ -324,7 +322,7 @@ impl Docs {
                 replica.clear_drafts();
                 link.opened(opened, replica)
             }
-            ToClient::Live { .. } if !link.live => return None,
+            ToClient::Live { .. } if !link.live || link.behind => return None,
             ToClient::Live {
                 link: from,
                 device,
@@ -344,16 +342,19 @@ impl Docs {
                 return None;
             }
             // 続きを受け取る前に届いたものは、続きの中にも入っている。
+            ToClient::Batch { .. } | ToClient::Compacted { .. } if link.behind => return None,
             ToClient::Batch { .. } if !link.live => return None,
             ToClient::Batch { sealed, .. } => {
-                // つながっていても、残せないでいる間は、オフラインと同じに扱う。
+                // つながっていても、残せないでいる間は、オフラインと同じに扱う。1つ届くたびに手元の分を移すと、
+                // バージョンがいくつもできて、古いものが消える。
                 let stuck = link.aside && (link.full || link.large.is_some());
-                let before = (stuck && replica.is_pending()).then(|| replica.clone());
-                let result = link.batch(&sealed, replica);
-                if let (Ok(()), Some(before)) = (&result, before) {
-                    replica.set_aside(&before);
+                if stuck && replica.is_pending() {
+                    link.behind = true;
+                    (link.pushing, link.compacting) = (None, false);
+                    replica.clear_drafts();
+                    return None;
                 }
-                result
+                link.batch(&sealed, replica)
             }
             ToClient::Kept { seq, .. } => {
                 let pushed = link.pushing.take();
@@ -432,6 +433,54 @@ impl From<Trouble> for Problem {
 }
 
 impl Link {
+    fn new(doc: Doc, key: DocKey) -> Self {
+        Self {
+            key,
+            asked: 0,
+            asking: 0,
+            live: false,
+            returning: true,
+            caught: 0,
+            aside: doc != LIBRARY,
+            behind: false,
+            others: false,
+            flowed: Vec::new(),
+            pushing: None,
+            compacting: false,
+            full: false,
+            tried: None,
+            large: None,
+            log_size: 0,
+            manifest: Manifest::default(),
+            trouble: None,
+        }
+    }
+
+    /// いまの番号からの続きを頼む。サーバーでは開いたままなので、ほかの端末のことは、変わるまで伝えてこない。
+    fn ask(&mut self, doc: Doc, replica: &Replica) -> ToServer {
+        let seq = replica.seq();
+        self.returning |= self.behind || seq < self.caught;
+        self.asked = seq;
+        self.asking += 1;
+        (self.live, self.behind) = (false, false);
+        (self.pushing, self.compacting) = (None, false);
+        (self.full, self.tried, self.large) = (false, None, None);
+        self.log_size = 0;
+        self.manifest = Manifest::default();
+        self.trouble = None;
+        ToServer::Open { doc, seq }
+    }
+
+    /// 送れなかったものが、断られたときより小さくなったか、空きができた。
+    fn fits(&self, replica: &mut Replica) -> bool {
+        if self.full {
+            let after = after(replica);
+            return after.is_some_and(|after| self.tried.is_none_or(|tried| after.size() < tried));
+        }
+        let whole = replica.outgoing().map(|(_, batch)| batch.to_bytes());
+        whole.is_none_or(|whole| self.large.is_none_or(|large| whole.len() < large))
+    }
+
     /// 返事を待っている。返事がどれへのものか分かるように、送るのは1つずつにする。
     fn waits(&self) -> bool {
         self.pushing.is_some() || self.compacting
@@ -456,8 +505,7 @@ impl Link {
         let batch = batch.clone();
         let seen = replica.seq();
         let seq = seen + 1;
-        let mut after = replica.clone();
-        after.acknowledge(seq).ok()?;
+        let after = after(replica)?;
         let size = after.size();
         if self.tried.is_some_and(|tried| size >= tried) {
             return None;
@@ -493,9 +541,10 @@ impl Link {
             _ => {}
         }
         match result {
-            Ok(()) => self.returning = false,
+            Ok(()) => (self.returning, self.caught) = (false, replica.seq()),
             Err(Problem::Behind | Problem::Forked) => {
                 self.returning = matches!(result, Err(Problem::Forked));
+                self.caught = 0;
                 replica.restart();
                 return Err(Problem::Gap);
             }
@@ -607,6 +656,14 @@ impl Link {
         }
         Ok(opened)
     }
+}
+
+/// 送ると決めたまとまりが、残ったあとの中身。
+fn after(replica: &mut Replica) -> Option<Replica> {
+    replica.outgoing()?;
+    let mut after = replica.clone();
+    after.acknowledge(replica.seq() + 1).ok()?;
+    Some(after)
 }
 
 #[cfg(test)]
@@ -981,6 +1038,19 @@ mod tests {
         }
     }
 
+    /// 種から決まる乱数。
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, below: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 33) as usize % below
+        }
+    }
+
     /// 端末と、行き来している途中のもの。
     struct Peer {
         device: Device,
@@ -1017,7 +1087,7 @@ mod tests {
             before > 0 && replica.seq() == 0
         }
 
-        fn push(&mut self) {
+        fn push(&mut self, dice: &mut Dice) {
             let Device { docs, replica } = &mut self.device;
             if docs.is_full(DOC) {
                 replica.unsend(true);
@@ -1026,7 +1096,7 @@ mod tests {
             self.sent.extend(docs.push(DOC, me, replica));
             // 部分を替えるのは、変更がたまったとき。
             if let Some(link) = docs.0.get_mut(&DOC)
-                && random::<1>()[0] < 40
+                && dice.roll(256) < 40
             {
                 link.log_size += LOG_LIMIT;
             }
@@ -1052,6 +1122,9 @@ mod tests {
     #[test]
     fn honest_clouds_never_look_wrong() {
         for round in 0..100 {
+            // 落ちたら、終わりに出た種の回だけを流すと、同じ順番で起こせる。
+            println!("種 {round}");
+            let mut dice = Dice(round);
             let master = Master::new();
             let mut cloud = Cloud::default();
             let mut peers: Vec<Peer> = (1..4)
@@ -1066,8 +1139,7 @@ mod tests {
             let mut restored = false;
             let mut written = Vec::new();
             for step in 0..300 {
-                let [at, what] = random::<2>().map(usize::from);
-                let at = at % peers.len();
+                let (at, what) = (dice.roll(peers.len()), dice.roll(256));
                 let peer = &mut peers[at];
                 match what % 32 {
                     0 => peer.connect(&master),
@@ -1091,7 +1163,7 @@ mod tests {
                         peer.device.replica.edit(EPISODE, &shown, &whole);
                         written.push(text);
                     }
-                    10..15 => peer.push(),
+                    10..15 => peer.push(&mut dice),
                     15..23 => {
                         let again = peer.hear(&master);
                         assert!(restored || !again);
@@ -1107,7 +1179,7 @@ mod tests {
                     if turn % 20 == 0 {
                         peers[at].connect(&master);
                     }
-                    peers[at].push();
+                    peers[at].push(&mut dice);
                     while !peers[at].sent.is_empty() {
                         serve(&mut cloud, &mut peers, at);
                     }
@@ -1126,6 +1198,88 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 端末2が書いて、`cloud` に残す。
+    fn write_elsewhere(cloud: &mut Cloud, other: &mut Device, text: &str, master: &Master) {
+        other.docs.disconnect();
+        other.docs.open(DOC, master, &other.replica);
+        other.hear(cloud.read(other.replica.seq()), master);
+        let shown = other.replica.lines(EPISODE);
+        other.replica.edit(EPISODE, &shown, text);
+        let push = other.docs.push(DOC, 2, &mut other.replica).unwrap();
+        cloud.take(2, push);
+    }
+
+    #[test]
+    fn a_tab_that_goes_back_still_gives_way_to_the_cloud() {
+        let master = Master::new();
+        let (mut cloud, mut other) = (Cloud::default(), Device::new(2, &master));
+        write_elsewhere(&mut cloud, &mut other, "海", &master);
+        let mut device = Device::new(1, &master);
+        device.hear(cloud.read(0), &master);
+        device.docs.disconnect();
+        let shown = device.replica.lines(EPISODE);
+        device.replica.edit(EPISODE, &shown, "赤い海");
+        write_elsewhere(&mut cloud, &mut other, "青い海", &master);
+
+        // もう1つのタブが、つなぎ直す前の中身を残していて、それに合わせ直した。
+        let kept = device.replica.clone();
+        device.docs.open(DOC, &master, &device.replica);
+        device.hear(cloud.read(1), &master);
+        assert_eq!(device.replica.text(EPISODE), "青い海");
+        device.replica = kept;
+        device.docs.open(DOC, &master, &device.replica);
+        device.hear(cloud.read(1), &master);
+        assert_eq!(device.replica.text(EPISODE), "青い海");
+        assert!(all_text(&device.replica).contains("赤い海"));
+    }
+
+    #[test]
+    fn what_cannot_be_sent_becomes_one_version_when_it_can() {
+        let master = Master::new();
+        let (mut cloud, mut other) = (Cloud::default(), Device::new(2, &master));
+        write_elsewhere(&mut cloud, &mut other, "海", &master);
+        let mut device = Device::new(1, &master);
+        device.hear(cloud.read(0), &master);
+        let write = |device: &mut Device, text: &str| {
+            let shown = device.replica.lines(EPISODE);
+            device.replica.edit(EPISODE, &shown, text);
+            // アプリと同じに、断られたものはまとめ直してから送る。
+            if device.docs.is_full(DOC) {
+                device.replica.unsend(true);
+            }
+            device.docs.push(DOC, 1, &mut device.replica)
+        };
+        let full = ToClient::Full { doc: DOC };
+        assert!(write(&mut device, "海\n空").is_some());
+        for _ in 0..2 {
+            let Device { docs, replica } = &mut device;
+            docs.receive(DOC, full.clone(), &master, replica);
+            replica.unsend(true);
+            docs.push(DOC, 1, replica);
+        }
+        for turn in 0..30 {
+            write_elsewhere(&mut cloud, &mut other, &format!("青い海{turn}"), &master);
+            let sealed = cloud.log.last().unwrap().clone();
+            let batch = ToClient::Batch { doc: DOC, sealed };
+            let Device { docs, replica } = &mut device;
+            assert_eq!(docs.receive(DOC, batch, &master, replica), None);
+            assert_eq!(
+                write(&mut device, &format!("海\n空{turn}\n長くした文")),
+                None
+            );
+        }
+        assert_eq!(device.replica.state().snapshots().count(), 0);
+        assert_eq!(device.replica.text(EPISODE), "海\n空29\n長くした文");
+
+        device.docs.make_room();
+        let open = device.docs.push(DOC, 1, &mut device.replica);
+        assert_eq!(open, Some(ToServer::Open { doc: DOC, seq: 1 }));
+        device.hear(cloud.read(1), &master);
+        assert_eq!(device.replica.text(EPISODE), "青い海29");
+        assert_eq!(device.replica.state().snapshots().count(), 1);
+        assert!(all_text(&device.replica).contains("海\n空29\n長くした文"));
     }
 
     /// 端末1が書き、端末2がそれを見てから書いた、2つのまとまり。

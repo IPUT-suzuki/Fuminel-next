@@ -35,6 +35,19 @@ pub fn new_id() -> Id {
     random()
 }
 
+/// 試験では、失敗をもう一度起こせるように、いつも同じ並びにする。
+#[cfg(test)]
+fn random() -> u64 {
+    use std::cell::Cell;
+    thread_local!(static STATE: Cell<u64> = const { Cell::new(0) });
+    STATE.set(STATE.get().wrapping_add(0x9e37_79b9_7f4a_7c15));
+    let mixed = STATE.get();
+    let mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    mixed ^ (mixed >> 31)
+}
+
+#[cfg(not(test))]
 fn random() -> u64 {
     // 乱数を出せない端末では、番号が重なって中身を壊すより、止まるほうがよい。
     getrandom::u64().expect("乱数を出せません")

@@ -254,6 +254,28 @@ fn only_the_newest_versions_from_away_are_kept() {
     assert!(a.state().blobs.len() <= 21);
 }
 
+/// 時計の遅れた端末が移したばかりの分も、いっぱいだからといって消さない。
+#[test]
+fn a_new_version_stays_even_when_the_clock_is_behind() {
+    let (mut server, mut a, mut b) = pair("海");
+    let mut late = Replica::new(3);
+    for turn in 1..=21 {
+        let writer = if turn == 21 { &mut late } else { &mut b };
+        server.give(writer);
+        type_text(&mut a, &format!("青い海{turn}"));
+        server.take(&mut a);
+        writer.set_now(if turn == 21 { 1 } else { 100 + turn });
+        type_text(writer, &format!("赤い海{turn}"));
+        come_back(&server, writer);
+        while writer.is_pending() {
+            server.take(writer);
+        }
+        server.give(&mut a);
+    }
+    let texts = versions(&a, EPISODE);
+    assert_eq!((texts.len(), &*texts[0].1), (20, "赤い海21"));
+}
+
 #[test]
 fn writing_wins_over_deleting() {
     for writer_first in [true, false] {
@@ -358,6 +380,25 @@ fn a_part_that_cannot_be_read_is_told() {
     );
     let newer = [("meta".to_owned(), vec![FORMAT + 1, 0])];
     assert!(Replica::load(1, newer).is_err());
+}
+
+/// ほかの画面が残したものを読めなくても、見えている文は消えない。
+#[test]
+fn what_cannot_be_followed_changes_nothing() {
+    let (_, mut a, _) = pair("海\n空");
+    a.take_dirty();
+    let mut fields = a.part("fields").unwrap();
+    let text = a.part(&text_part(EPISODE)).unwrap();
+    fields[0] = FORMAT + 1;
+    let before = (a.confirmed.clone(), a.lasts.clone());
+    let parts = [
+        ("lasts".to_owned(), None),
+        (text_part(EPISODE), Some(text)),
+        ("fields".to_owned(), Some(fields)),
+    ];
+    assert!(!a.follow(&parts));
+    assert_eq!((a.confirmed.clone(), a.lasts.clone()), before);
+    assert_eq!(a.text(EPISODE), "海\n空");
 }
 
 /// 3台がでたらめに書き、止まり、読み直し、好きなときに送り受けても、
@@ -575,6 +616,25 @@ fn a_restart_keeps_everything() {
         }
         assert_eq!(look(&b), before);
     }
+}
+
+/// 大きな作品を送り直すときは、一度に送れる大きさに分ける。
+#[test]
+fn a_restart_sends_a_large_work_in_pieces() {
+    let long = "長い文を書く".repeat(20);
+    let text = vec![&*long; 40].join("\n");
+    let (_, mut a, _) = pair(&text);
+    a.restart();
+    let mut server = Server::default();
+    while a.is_pending() {
+        server.take(&mut a);
+    }
+    assert!(server.log.len() > 5);
+    let largest = server.log.iter().map(|(.., batch)| pack(batch).len());
+    assert!(largest.max().unwrap() <= PIECE + 100);
+    let mut b = Replica::new(2);
+    server.give(&mut b);
+    assert_eq!((b.text(EPISODE), b.state()), (text, a.state()));
 }
 
 // --- バージョン ---

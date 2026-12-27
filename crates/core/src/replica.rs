@@ -31,6 +31,9 @@ pub const MARK: &str = "mark-";
 /// 控えの形の番号。
 const DRAFT: u8 = 4;
 
+/// すべてを送り直すときの、1つのまとまりの大きさの目安。一度に送れる大きさより、小さくしておく。
+const PIECE: usize = if cfg!(test) { 1 << 10 } else { 8 << 20 };
+
 /// 残す部分の、名前と中身。`None` は消す。
 pub type Part = (String, Option<Vec<u8>>);
 
@@ -1309,13 +1312,20 @@ impl Replica {
         if !self.dirty.iter().all(is_told) {
             return false;
         }
+        // 1つでも読めなければ、どこも変えない。
+        let mut trial = Self::new(self.me);
+        let mut all = parts.iter();
+        if !all.all(|(name, bytes)| {
+            let bytes = bytes.as_ref();
+            bytes.is_none_or(|bytes| trial.read(name, bytes).is_some())
+        }) {
+            return false;
+        }
         let before: Vec<Id> = self.view.lines.keys().copied().collect();
         for (name, bytes) in parts {
             self.clear(name);
-            if let Some(bytes) = bytes
-                && self.read(name, bytes).is_none()
-            {
-                return false;
+            if let Some(bytes) = bytes {
+                self.read(name, bytes);
             }
         }
         self.confirmed.index();
@@ -1504,8 +1514,18 @@ impl Replica {
         // ほかの端末が書いたものが消えないように、バージョンを先に入れる。
         let ops = versions.chain(fields).chain(texts).chain(locks);
         let ops = ops.chain(erased.map(|(id, _)| Op::Delete(*id)));
-        self.open = Batch { ops: ops.collect() };
+        // 1つにまとめると、大きな作品は一度に送れない。
+        let mut size = 0;
+        self.open = Batch::default();
         self.closed = Vec::new();
+        for op in ops {
+            size += pack(&op).len();
+            if size > PIECE && !self.open.is_empty() {
+                self.closed.push(std::mem::take(&mut self.open));
+                size = pack(&op).len();
+            }
+            self.open.ops.push(op);
+        }
         self.seq = 0;
         self.dirty.extend(LOCAL.map(String::from));
         self.revision += 1;

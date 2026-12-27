@@ -171,17 +171,17 @@ impl State {
             }
         }
         self.snapshots.insert(id, Arc::new(snapshot));
-        self.drop_old();
+        self.drop_old(id);
     }
 
-    /// オフラインで書いた分は、新しいものだけを残す。
-    fn drop_old(&mut self) {
+    /// オフラインで書いた分は、新しいものだけを残す。いま入れた `new` は、端末の時計が遅れていても残す。
+    fn drop_old(&mut self, new: Id) {
         let offline = self
             .snapshots()
             .filter(|(_, each)| each.why == Why::Offline);
-        let mut old: Vec<_> = offline.map(|(id, each)| (each.at, id)).collect();
+        let mut old: Vec<_> = offline.map(|(id, each)| (id == new, each.at, id)).collect();
         old.sort();
-        for (_, id) in old.iter().rev().skip(MOST) {
+        for (.., id) in old.iter().rev().skip(MOST) {
             self.forget(*id);
         }
     }
