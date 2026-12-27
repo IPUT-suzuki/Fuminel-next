@@ -12,6 +12,7 @@
 use std::mem::discriminant;
 
 use egpui::{Block, BlockKind, Line, LineColor, LineStyle};
+use gpui::SharedString;
 
 const COLORS: [(LineColor, &str); 6] = [
     (LineColor::Gray, "gray"),
@@ -50,6 +51,20 @@ pub(crate) fn write(blocks: &[Block]) -> String {
         }
     }
     lines.join("\n")
+}
+
+/// 文にある項目の、名前と中身。同じ名前がいくつもあれば、初めのものだけ。中身は、書いていなければ空。
+pub(crate) fn items(text: &str) -> Vec<(SharedString, SharedString)> {
+    let mut items: Vec<(SharedString, SharedString)> = Vec::new();
+    for block in read(text) {
+        if let BlockKind::Property { name } = block.kind {
+            let name: SharedString = name.trim().to_owned().into();
+            if !name.is_empty() && items.iter().all(|(other, _)| *other != name) {
+                items.push((name, block.line.text.trim().to_owned().into()));
+            }
+        }
+    }
+    items
 }
 
 fn write_block(block: &Block) -> String {

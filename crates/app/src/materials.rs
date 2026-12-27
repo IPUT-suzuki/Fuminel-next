@@ -291,7 +291,15 @@ impl Materials {
                     .submenu(starts(within)),
             };
             let icon = Icon::new(IconName::FolderPlus);
+            let table = self.outline.clone();
+            let table = PopupMenuItem::new("一覧表で見る")
+                .icon(Icon::new(IconName::Table))
+                .on_select(move |_, cx| {
+                    table.update(cx, |outline, cx| outline.select(id, false, cx))
+                });
             menu = menu
+                .item(table)
+                .separator()
                 .item(new)
                 .item(add("フォルダを追加".into(), icon, New::Folder { within }))
                 .separator();

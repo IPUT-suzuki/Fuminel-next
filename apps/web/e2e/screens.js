@@ -215,7 +215,7 @@ const scenes = {
     await page.keyboard.press('Enter')
     await pause(700)
     await press(page, [150, 170], { button: 'right' })
-    await press(page, [215, 189])
+    await press(page, [215, 228])
     await page.keyboard.insertText('ハル')
     await page.keyboard.press('Enter')
     await pause(700)
@@ -324,6 +324,30 @@ const scenes = {
     await press(page, [325, 17])
     await press(page, [362, 125], { button: 'right' })
     await shoot(page, 'material-mention', null)
+    await escape(page)
+
+    // もう1人を足し、2人をフォルダに入れて、一覧表で見る。
+    await press(page, [120, 98])
+    await press(page, [150, 150])
+    await type('ミナ')
+    await key('Enter')
+    await press(page, [500, 90])
+    await type('二十四歳')
+    await press(page, [500, 120])
+    await type('船乗り')
+    await press(page, [120, 130])
+    await type('登場人物')
+    await key('Enter')
+    for (const y of [238, 272]) {
+      await page.mouse.move(150, y)
+      await page.mouse.down()
+      await page.mouse.move(150, 170, { steps: 10 })
+      await page.mouse.up()
+      await pause(700)
+    }
+    await press(page, [150, 170], { button: 'right' })
+    await press(page, [215, 189])
+    await shoot(page, 'material-table')
   },
 
   async narrow(url) {

@@ -319,9 +319,9 @@ impl Contents {
         self.episodes().any(|(episode, ..)| episode == id)
     }
 
-    /// 話か資料が一覧にある。
+    /// 話か資料かフォルダが一覧にある。どれも、執筆面に開ける。
     pub fn has(&self, id: Id) -> bool {
-        self.has_episode(id) || self.is_material(id)
+        self.has_episode(id) || self.material(id).is_some()
     }
 }
 
@@ -350,7 +350,7 @@ mod tests {
         };
         assert_eq!(look(&replica), [(2, 0), (4, 1), (5, 2), (3, 1), (1, 0)]);
         let contents = Contents::new(&replica);
-        assert!(contents.is_under(5, 2) && !contents.is_under(2, 4) && !contents.has(2));
+        assert!(contents.is_under(5, 2) && !contents.is_under(2, 4) && contents.has(2));
 
         let place = Value::Place(Parent::Folder(4), Order::between(None, None));
         replica.set(2, Field::Place, Some(place));

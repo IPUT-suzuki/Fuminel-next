@@ -310,7 +310,7 @@ impl Outline {
             .collect()
     }
 
-    /// 話か資料が一覧にある。
+    /// 話か資料かフォルダが一覧にある。どれも、執筆面に開ける。
     pub fn has(&self, id: Id) -> bool {
         self.contents.has(id)
     }

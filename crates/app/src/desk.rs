@@ -10,7 +10,7 @@ use egpui::{
 };
 use fuminel_core::Id;
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Context, Entity, EventEmitter, HitboxBehavior,
+    AnyElement, AnyView, App, Bounds, Context, Entity, EntityId, EventEmitter, HitboxBehavior,
     LongPressEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString,
     Subscription, TouchPhase, Window, canvas, div, prelude::*, px, relative,
 };
@@ -23,6 +23,7 @@ use crate::{
     look::tab_strip,
     outline::{Carried, Grabbed, Outline, Selected, Sent},
     paper::Paper,
+    table::Table,
     vertical::Focused,
 };
 
@@ -35,6 +36,8 @@ const THRESHOLD: f64 = 6.;
 #[derive(Clone)]
 enum Page {
     Text(Entity<Editor>),
+    /// フォルダの中の資料の、一覧表。
+    Table(Entity<Table>),
 }
 
 /// 話か資料かフォルダかテンプレートの印。
@@ -51,21 +54,36 @@ pub(crate) fn icon(id: Id, outline: &Outline) -> Icon {
 }
 
 impl Page {
+    /// 開いている話か資料かフォルダ。
+    fn id(&self, cx: &App) -> Id {
+        match self {
+            Page::Text(editor) => editor.read(cx).id(),
+            Page::Table(table) => table.read(cx).folder(),
+        }
+    }
+
     fn icon(&self, outline: &Outline, cx: &App) -> Icon {
         match self {
-            Page::Text(editor) => icon(editor.read(cx).id(), outline),
+            Page::Text(_) => icon(self.id(cx), outline),
+            Page::Table(_) => Icon::new(IconName::Table),
         }
     }
 
     fn name(&self, outline: &Outline, cx: &App) -> SharedString {
-        match self {
-            Page::Text(editor) => outline.name(editor.read(cx).id()),
+        outline.name(self.id(cx))
+    }
+
+    /// 縦書きか横書きに替える。一覧表は、いつも同じ。
+    fn turn(&self, vertical: bool, window: &mut Window, cx: &mut App) {
+        if let Page::Text(editor) = self {
+            editor.update(cx, |editor, cx| editor.set_vertical(vertical, window, cx));
         }
     }
 
     fn view(&self) -> AnyView {
         match self {
             Page::Text(editor) => editor.clone().into(),
+            Page::Table(table) => table.clone().into(),
         }
     }
 }
@@ -113,10 +131,7 @@ impl Pane {
     }
 
     fn find(&self, id: Id, cx: &App) -> Option<usize> {
-        self.tabs.iter().position(|tab| {
-            let Page::Text(editor) = &tab.page;
-            editor.read(cx).id() == id
-        })
+        self.tabs.iter().position(|tab| tab.page.id(cx) == id)
     }
 }
 
@@ -249,10 +264,7 @@ impl Desk {
     }
 
     pub fn kept_tabs(&self, cx: &App) -> Tabs {
-        let episode = |page: &Page| {
-            let Page::Text(editor) = page;
-            editor.read(cx).id()
-        };
+        let episode = |page: &Page| page.id(cx);
         let panes = self.panes.iter().map(|pane| PaneTabs {
             episodes: pane.tabs.iter().map(|tab| episode(&tab.page)).collect(),
             shown: pane.page().map(episode),
@@ -304,18 +316,32 @@ impl Desk {
 
     fn new_tab(&self, id: Id, vertical: bool, window: &mut Window, cx: &mut Context<Self>) -> Tab {
         let outline = self.outline.clone();
+        if outline.read(cx).contents().is_folder(id) {
+            let table = cx.new(|cx| Table::new(id, outline, window, cx));
+            let focused = cx.subscribe(&table, |desk, table, _: &Focused, cx| {
+                desk.touch(table.entity_id(), cx)
+            });
+            return Tab {
+                page: Page::Table(table),
+                _focused: focused,
+            };
+        }
         let editor = cx.new(|cx| Editor::new(id, outline, vertical, window, cx));
         let focused = cx.subscribe(&editor, |desk, editor, _: &Focused, cx| {
-            let pane = desk.panes.iter().position(
-                |pane| matches!(pane.page(), Some(Page::Text(shown)) if *shown == editor),
-            );
-            if let Some(pane) = pane {
-                desk.activate(pane, cx);
-            }
+            desk.touch(editor.entity_id(), cx)
         });
         Tab {
             page: Page::Text(editor),
             _focused: focused,
+        }
+    }
+
+    /// 中身に触った面を、最後に触った面にする。
+    fn touch(&mut self, view: EntityId, cx: &mut Context<Self>) {
+        let mut panes = self.panes.iter();
+        let shows = |pane: &Pane| pane.page().is_some_and(|p| p.view().entity_id() == view);
+        if let Some(pane) = panes.position(shows) {
+            self.activate(pane, cx);
         }
     }
 
@@ -336,10 +362,7 @@ impl Desk {
 
     fn activate(&mut self, pane: usize, cx: &mut Context<Self>) {
         self.active = pane;
-        let id = self.panes[pane].page().map(|page| {
-            let Page::Text(editor) = page;
-            editor.read(cx).id()
-        });
+        let id = self.panes[pane].page().map(|page| page.id(cx));
         self.outline.update(cx, |outline, cx| outline.show(id, cx));
         cx.notify();
     }
@@ -375,10 +398,8 @@ impl Desk {
     fn close_gone(&mut self, cx: &mut Context<Self>) {
         let outline = self.outline.read(cx);
         let found = self.panes.iter().enumerate().find_map(|(index, pane)| {
-            let tab = pane.tabs.iter().position(|tab| {
-                let Page::Text(editor) = &tab.page;
-                !outline.has(editor.read(cx).id())
-            })?;
+            let mut tabs = pane.tabs.iter();
+            let tab = tabs.position(|tab| !outline.has(tab.page.id(cx)))?;
             Some((index, tab))
         });
         let gone = |held: Held| matches!(held, Held::Listed(id) if !outline.shows(id));
@@ -391,12 +412,11 @@ impl Desk {
         }
     }
 
-    /// 出しているタブが、縦書きにできるか。資料は、いつも横書き。
+    /// 出しているタブが、縦書きにできるか。資料と一覧表は、いつも横書き。
     fn may_turn(&self, pane: usize, cx: &App) -> bool {
         self.panes[pane].page().is_some_and(|page| {
-            let Page::Text(editor) = page;
-            let id = editor.read(cx).id();
-            !self.outline.read(cx).contents().is_material(id)
+            let contents = self.outline.read(cx).contents();
+            contents.has_episode(page.id(cx))
         })
     }
 
@@ -408,8 +428,7 @@ impl Desk {
         let vertical = !self.panes[pane].vertical;
         self.panes[pane].vertical = vertical;
         for tab in &self.panes[pane].tabs {
-            let Page::Text(editor) = &tab.page;
-            editor.update(cx, |editor, cx| editor.set_vertical(vertical, window, cx));
+            tab.page.turn(vertical, window, cx);
         }
         self.write_shown(pane, window, cx);
         self.activate(pane, cx);
@@ -417,8 +436,10 @@ impl Desk {
 
     /// 最後に触った面の、いま出している資料のページ。
     pub fn paper<'a>(&'a self, cx: &'a App) -> Option<&'a Paper> {
-        let Page::Text(editor) = self.panes[self.active].page()?;
-        Some(editor.read(cx).paper()?.read(cx))
+        match self.panes[self.active].page()? {
+            Page::Text(editor) => Some(editor.read(cx).paper()?.read(cx)),
+            Page::Table(_) => None,
+        }
     }
 
     /// 最後に触った面の、いま出しているタブ。
@@ -435,10 +456,7 @@ impl Desk {
             .episodes()
             .map(|episode| episode.0)
             .collect();
-        let shown = self.panes[self.active].page().map(|page| {
-            let Page::Text(editor) = page;
-            editor.read(cx).id()
-        });
+        let shown = self.panes[self.active].page().map(|page| page.id(cx));
         let at = ids.iter().position(|id| Some(*id) == shown);
         let next = match (at, forward) {
             (Some(at), true) => at + 1,
@@ -497,7 +515,7 @@ impl Desk {
         if let Held::Listed(id) = drag.held
             && !self.outline.read(cx).has(id)
         {
-            // フォルダは、開けない。
+            // 章は、開けない。
             return None;
         }
         let at = drag.pointer - self.area.origin;
@@ -589,9 +607,8 @@ impl Desk {
 
     /// タブを面に入れて出す。同じ話のタブがあれば、1つにまとめる。
     fn place(&mut self, tab: Tab, pane: usize, before: usize, cx: &mut Context<Self>) {
-        let Page::Text(editor) = &tab.page;
         let pane = &mut self.panes[pane];
-        let at = pane.find(editor.read(cx).id(), cx).unwrap_or_else(|| {
+        let at = pane.find(tab.page.id(cx), cx).unwrap_or_else(|| {
             pane.tabs.insert(before, tab);
             before
         });
@@ -612,9 +629,7 @@ impl Desk {
             self.panes[to].tabs.insert(at, taken);
             return self.show_tab(to, at, cx);
         }
-        let Page::Text(editor) = &taken.page;
-        let vertical = self.panes[to].vertical;
-        editor.update(cx, |editor, cx| editor.set_vertical(vertical, window, cx));
+        taken.page.turn(self.panes[to].vertical, window, cx);
         self.place(taken, to, before, cx);
         if self.panes[from].tabs.is_empty() {
             self.panes.remove(from);
@@ -632,8 +647,7 @@ impl Desk {
                 self.panes[pane].take(tab)
             }
             Held::Tab { pane, tab } => {
-                let Page::Text(editor) = &self.panes[pane].tabs[tab].page;
-                let id = editor.read(cx).id();
+                let id = self.panes[pane].tabs[tab].page.id(cx);
                 self.new_tab(id, vertical, window, cx)
             }
             Held::Listed(id) => self.new_tab(id, vertical, window, cx),
@@ -687,8 +701,7 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Page::Text(editor) = &self.panes[from].tabs[tab].page;
-        let id = editor.read(cx).id();
+        let id = self.panes[from].tabs[tab].page.id(cx);
         if self.panes.len() == 1 {
             return self.split(Held::Listed(id), false, window, cx);
         }
@@ -927,7 +940,7 @@ impl Desk {
                         }))
                 };
                 let strip = match pane.page() {
-                    None => strip,
+                    None | Some(Page::Table(_)) => strip,
                     Some(Page::Text(editor)) => {
                         let (can_undo, can_redo) = editor.read(cx).can_undo(cx);
                         strip

@@ -346,6 +346,16 @@ const chromiumTests = {
     await compose('か', 'リンク先', within(360, 400, 250, 420))
     await commit('')
     await page.keyboard.press('Escape')
+    await page.waitForTimeout(500)
+
+    // フォルダを足して、一覧表を絞り込む欄。
+    await press(120, 130)
+    await page.keyboard.press('Enter')
+    await press(150, 170, { button: 'right' })
+    await press(215, 189)
+    await press(500, 82)
+    await compose('か', '一覧表の絞り込み', within(310, 335, 65, 100))
+    await commit('')
 
     // 付箋。設定でプラグインをオンにし、右の端の束から引き出す。
     await press(19, 657)
