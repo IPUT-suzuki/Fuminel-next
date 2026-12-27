@@ -100,6 +100,22 @@ fn to_units(slots: &[Slot], at: usize) -> usize {
     slot.units + slot.text[..at - slot.start].encode_utf16().count()
 }
 
+/// `text` の `range` を `new` に替えたあとの、`start` から始まる `index` 番目の段落の番号。
+fn moved_slot(
+    text: &str,
+    (index, start): (usize, usize),
+    range: &Range<usize>,
+    new: &str,
+) -> usize {
+    let breaks = |text: &str| text.matches('\n').count();
+    // 段落の始まりに改行までを足すと、その段落は1つ後ろになる。
+    let before = range.start < start || range.end == start && new.ends_with('\n');
+    match before {
+        true => index - breaks(&text[range.start..range.end.min(start)]) + breaks(new),
+        false => index,
+    }
+}
+
 /// この欄で書き始めた。
 pub(crate) struct Focused;
 
@@ -122,6 +138,8 @@ pub(crate) struct VerticalText {
     font_size: f32,
     pitch: f32,
     face: Face,
+    /// `face` を読み込み終えて組んだ。
+    loaded: bool,
     /// 1行の字数の上限。
     measure: usize,
     /// はじめの行の前の余白。
@@ -191,6 +209,7 @@ impl VerticalText {
             font_size: display.text_size().into(),
             pitch: display.line_height().into(),
             face: display.face(),
+            loaded: display.loading(display.face()) == Loading::Done,
             measure: display.measure as usize,
             before: 0.,
             slots: Vec::new(),
@@ -225,17 +244,31 @@ impl VerticalText {
         self.before = before.into();
     }
 
-    /// 字の大きさなどを替えて、組み直す。見ている所は動かさない。
+    /// 字の大きさなどを替えて、組み直す。見ている所は動かさない。組み方に関わらないものなら、描き直すだけにする。
     pub fn set_display(&mut self, display: Display, cx: &mut Context<Self>) {
+        cx.notify();
+        let (size, pitch) = (display.text_size().into(), f32::from(display.line_height()));
+        let (face, measure) = (display.face(), display.measure as usize);
+        let loaded = display.loading(face) == Loading::Done;
+        let now = (
+            self.font_size,
+            self.pitch,
+            self.face,
+            self.loaded,
+            self.measure,
+        );
+        if now == (size, pitch, face, loaded, measure) {
+            return;
+        }
         let top = self.top_line();
-        self.font_size = display.text_size().into();
-        self.pitch = display.line_height().into();
-        self.face = display.face();
-        self.measure = display.measure as usize;
+        self.font_size = size;
+        self.pitch = pitch;
+        self.face = face;
+        self.loaded = loaded;
+        self.measure = measure;
         self.slots.iter_mut().for_each(|slot| slot.laid = None);
         self.number();
         self.keep_top(top);
-        cx.notify();
     }
 
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -271,11 +304,13 @@ impl VerticalText {
             false => range.start + new.len() + at.saturating_sub(range.end),
         };
         self.selection = moved(self.selection.start)..moved(self.selection.end);
+        let (index, past) = self.top_line();
+        let start = self.slots[index].start;
+        let index = moved_slot(&self.text, (index, start), &range, new);
         self.text.replace_range(range.clone(), new);
         self.history.record_foreign(range, new);
-        let top = self.top_line();
         self.split();
-        self.keep_top((top.0.min(self.slots.len() - 1), top.1));
+        self.keep_top((index.min(self.slots.len() - 1), past));
         cx.notify();
     }
 
@@ -1260,6 +1295,21 @@ impl Render for VerticalText {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_paragraph_in_view_is_found_after_edits_before_it() {
+        // 見ているのは「う」。
+        let (text, top) = ("あ\nい\nう\nえ", (2, 8));
+        let moved = |range, new| moved_slot(text, top, &range, new);
+        assert_eq!(moved(4..4, "か\nき\n"), 4);
+        assert_eq!(moved(8..8, "か\n"), 3);
+        assert_eq!(moved(4..8, ""), 1);
+        assert_eq!(moved(0..3, "か"), 2);
+        // 見ている段落の中と、その後ろでは変わらない。
+        assert_eq!(moved(8..8, "か"), 2);
+        assert_eq!(moved(8..12, ""), 2);
+        assert_eq!(moved(12..12, "か\n"), 2);
+    }
 
     #[test]
     fn places_are_told_in_both_units() {

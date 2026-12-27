@@ -1815,6 +1815,7 @@ dependencies = [
  "jlreq",
  "qrcodegen",
  "serde_json",
+ "unicode-segmentation",
  "web-time",
 ]
 

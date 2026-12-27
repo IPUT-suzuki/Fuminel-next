@@ -11,6 +11,7 @@ use fuminel_jlreq::{
     style::{HangingPunctuation, PunctuationSpacing},
 };
 use gpui::{App, Global};
+use unicode_segmentation::GraphemeCursor;
 
 use crate::display::Face;
 
@@ -258,6 +259,8 @@ impl Typesetter {
         // 同じ升目に並ぶ字（縦中横）の、始まりのバイト位置と、升目の範囲。
         let mut cells: Vec<(Vec<usize>, Range<f32>)> = Vec::new();
         let mut dash: Option<(Range<f32>, usize)> = None;
+        // いま置いている字の範囲と、その始まりと、それより前の字形の数。
+        let mut placing = (0..0, 0., 0);
         for glyph in line.glyphs() {
             let cell = glyph.cell_bounds();
             let (size, source) = (glyph.font_size(), glyph.source_range());
@@ -283,16 +286,23 @@ impl Typesetter {
             } else {
                 out.dashes.extend(long(dash.take()));
             }
+            if placing.0 != source {
+                placing = (source.clone(), span.start, out.glyphs.len());
+            }
+            let gone = out.missing.last_mut().filter(|last| last.range == source);
+            if let Some(last) = gone {
+                // 絵文字のように、いくつもの字形で1つの字になるもの。
+                last.length = span.end - last.along;
+                continue;
+            }
             if glyph.glyph_id() == 0 {
-                match out.missing.last_mut() {
-                    // 絵文字のように、いくつもの字形で1つの字になるもの。
-                    Some(last) if last.range == source => last.length = span.end - last.along,
-                    _ => out.missing.push(Missing {
-                        range: source,
-                        along: span.start,
-                        length: cell.height(),
-                    }),
-                }
+                // `1️⃣` の `1` のように、一部の字形だけがあっても、字の全体を別の書体で描く。
+                out.glyphs.truncate(placing.2);
+                out.missing.push(Missing {
+                    range: source,
+                    along: placing.1,
+                    length: span.end - placing.1,
+                });
                 continue;
             }
             let rotated = glyph.transform() == GlyphTransform::RotateClockwise;
@@ -353,13 +363,18 @@ fn runs(text: &str, test: impl Fn(char) -> bool) -> Vec<Range<usize>> {
 }
 
 /// 横に並べて立てる範囲（縦中横）。2桁までの半角の数字と、2つまでの半角の `!`・`?`。
+///
+/// `1️⃣` のように、続く印と合わせて1つの字になるものは入れない。字の途中で切ると、段落を組めない。
 fn upright(text: &str) -> Vec<Range<usize>> {
+    let whole = |at| GraphemeCursor::new(at, text.len(), true).is_boundary(text, 0) == Ok(true);
     let mut words = runs(text, |c| c.is_ascii_graphic());
     words.retain(|range| {
         let word = &text[range.clone()];
         word.len() <= 2
             && (word.bytes().all(|b| b.is_ascii_digit())
                 || word.bytes().all(|b| matches!(b, b'!' | b'?')))
+            && whole(range.start)
+            && whole(range.end)
     });
     words
 }
@@ -379,4 +394,16 @@ fn plain(text: &str) -> String {
             },
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_character_made_with_marks_is_not_cut() {
+        assert_eq!(upright("12時!?"), [0..2, 5..7]);
+        assert!(upright("1\u{fe0f}\u{20e3}時!\u{fe0f}2\u{301}").is_empty());
+        assert!(upright("123時").is_empty());
+    }
 }

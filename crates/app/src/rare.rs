@@ -117,7 +117,7 @@ fn fetch(part: Part, cx: &mut App) {
                 return;
             }
             parts.insert(part, true);
-            // 本文は、見え方の設定が変わったときに組み直す。
+            // 本文は、見え方の設定が変わったときに描き直す。
             cx.global_mut::<Display>();
             cx.refresh_windows();
         });
