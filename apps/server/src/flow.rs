@@ -54,6 +54,11 @@ impl Flows {
         docs
     }
 
+    /// 接続が開いている文書の数。
+    pub fn count(&self, link: u64) -> usize {
+        self.links().get(&link).map_or(0, |flow| flow.docs.len())
+    }
+
     /// もう開いていれば `false`。
     pub fn open(&self, link: u64, doc: Doc) -> bool {
         let mut links = self.links();

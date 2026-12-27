@@ -13,7 +13,7 @@ use sqlx::{
     Connection, Executor, PgConnection, PgPool, Row,
     postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
 };
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::timeout};
 use uuid::Uuid;
 
 use crate::{
@@ -22,7 +22,10 @@ use crate::{
 };
 
 #[derive(Clone)]
-pub struct Store(Pool, Saver, mpsc::UnboundedSender<(Uuid, i64)>);
+pub struct Store(Pool, Saver, mpsc::UnboundedSender<Seen>);
+
+/// つながった端末と、そのログイン。
+type Seen = (Uuid, i64, Option<Uuid>);
 
 /// データベースとの接続。線が途切れたあとで、まるごと新しくできる。
 #[derive(Clone)]
@@ -38,6 +41,9 @@ const TRANSACTION_POOLER: u16 = 6543;
 
 /// これより長く使っていない接続は、使う前に、まだつながっているかを確かめる。
 const IDLE: Duration = Duration::from_secs(10);
+
+/// 初めにつなぐときに、返事を待つ長さ。
+const FIRST: Duration = Duration::from_secs(10);
 
 /// 使わない接続を閉じるまでの長さ。データベースの側の期限（[`LIMITS`]）より短くする。
 const UNUSED: Duration = Duration::from_secs(240);
@@ -144,6 +150,18 @@ pub struct Words {
     pub given: Option<Vec<u8>>,
 }
 
+/// 主鍵を新しくするときの、復元コードの側。
+pub enum Renewed<'a> {
+    /// 端末 `.0` を外す。復元コードはそのままで、新しい主鍵を渡す。
+    Removed(u64, &'a Given),
+    /// 復元コードを替える。
+    Words {
+        public: &'a [u8],
+        wrapped: &'a [u8],
+        holder: &'a Holder,
+    },
+}
+
 /// 新しい主鍵を渡す相手。
 pub struct Holders {
     pub generation: u64,
@@ -216,12 +234,21 @@ fn pool_options() -> PgPoolOptions {
 impl Store {
     /// 表を用意して、つなぐ。
     pub async fn open(options: PgConnectOptions) -> Result<Self> {
-        let mut connection = PgConnection::connect_with(&options).await?;
-        // 表の版の記録も、外に出ない schema に置く。
+        let connecting = timeout(FIRST, PgConnection::connect_with(&options));
+        let late = |_| sqlx::Error::Io(std::io::ErrorKind::TimedOut.into());
+        let mut connection = connecting.await.map_err(late)??;
+        // 表の版の記録も、外に出ない schema に置く。前のサーバーがまだ書いているので、表の錠を長く待つと、その間の
+        // 保存も止めてしまう。待ちすぎたら、前の版のままにする。
         connection
-            .execute("create schema if not exists fuminel; set search_path to fuminel")
+            .execute(
+                "set lock_timeout = '10s'; \
+                 create schema if not exists fuminel; set search_path to fuminel",
+            )
             .await?;
-        sqlx::migrate!().run(&mut connection).await?;
+        // `run` は、裏で動かす仕事の中から呼べない（sqlx の型の都合）。中身は同じ。
+        sqlx::migrate!()
+            .run_direct(None, &mut connection, false)
+            .await?;
         connection.close().await?;
         let pool = pool_options().connect_with(options.clone()).await?;
         let pool = Pool {
@@ -240,9 +267,10 @@ impl Store {
         *self.0.now.write().unwrap_or_else(PoisonError::into_inner) = new;
     }
 
-    /// 端末がつながった時刻を、あとで書く。
-    pub fn see(&self, account: &Account, device: u64) {
-        let _ = self.2.send((uuid(account), to_db(device)));
+    /// 端末がつながった時刻と、そのログインを、あとで書く。
+    pub fn see(&self, account: &Account, device: u64, login: &str) {
+        let login = login.parse().ok();
+        let _ = self.2.send((uuid(account), to_db(device), login));
     }
 
     /// アカウントが無ければ `None`。
@@ -280,13 +308,18 @@ impl Store {
         if made.rows_affected() == 0 {
             return Ok(false);
         }
-        add_device(&mut *transaction, account, device).await?;
+        add_device(&mut *transaction, account, device, false).await?;
         transaction.commit().await?;
         Ok(true)
     }
 
-    /// 端末を加える。
-    pub async fn add_device(&self, account: &Account, device: &NewDevice) -> Result<Added> {
+    /// 端末を加える。`by_words` なら、承認されたのではなく、復元コードで加わる。
+    pub async fn add_device(
+        &self,
+        account: &Account,
+        device: &NewDevice,
+        by_words: bool,
+    ) -> Result<Added> {
         let sql = "select count(*) from fuminel.devices where account = $1 and id <> $2";
         let others: i64 = sqlx::query_scalar(sql)
             .bind(uuid(account))
@@ -296,7 +329,8 @@ impl Store {
         if others >= DEVICES {
             return Ok(Added::Full);
         }
-        Ok(match add_device(&self.0.get(), account, device).await? {
+        let added = add_device(&self.0.get(), account, device, by_words).await?;
+        Ok(match added {
             true => Added::Done,
             false => Added::Taken,
         })
@@ -327,7 +361,8 @@ impl Store {
     }
 
     pub async fn remove_device(&self, account: &Account, device: u64) -> Result<()> {
-        remove_device(&self.0.get(), account, device).await
+        remove_device(&self.0.get(), account, device).await?;
+        Ok(())
     }
 
     /// 端末が、新しい主鍵を受け取る鍵を残す。
@@ -380,28 +415,51 @@ impl Store {
         })
     }
 
-    /// 端末 `remove` を外し、残りに新しい主鍵を渡す。`devices` のうち、渡すものの無い端末も外す。
+    /// 主鍵を新しくして、残りの端末に渡す。`devices` のうち、渡すものの無い端末は外す。外した端末の、最後の
+    /// ログインを返す。
     pub async fn rotate(
         &self,
         account: &Account,
-        remove: u64,
+        recovery: Renewed<'_>,
         devices: &[(u64, Option<Given>)],
-        recovery: &Given,
-    ) -> Result<()> {
+    ) -> Result<Vec<Uuid>> {
         let mut transaction = self.0.get().begin().await?;
-        sqlx::query(
-            "update fuminel.accounts set generation = generation + 1, recovery_given = $2, \
-             recovery_tag = $3 where id = $1",
-        )
-        .bind(uuid(account))
-        .bind(&recovery.wrapped)
-        .bind(&recovery.tag[..])
-        .execute(&mut *transaction)
-        .await?;
-        remove_device(&mut *transaction, account, remove).await?;
+        let mut logins = Vec::new();
+        match recovery {
+            Renewed::Removed(remove, given) => {
+                sqlx::query(
+                    "update fuminel.accounts set generation = generation + 1, \
+                     recovery_given = $2, recovery_tag = $3 where id = $1",
+                )
+                .bind(uuid(account))
+                .bind(&given.wrapped)
+                .bind(&given.tag[..])
+                .execute(&mut *transaction)
+                .await?;
+                logins.extend(remove_device(&mut *transaction, account, remove).await?);
+            }
+            Renewed::Words {
+                public,
+                wrapped,
+                holder,
+            } => {
+                sqlx::query(
+                    "update fuminel.accounts set generation = generation + 1, \
+                     recovery_public = $2, recovery_wrapped = $3, recovery_holder = $4, \
+                     recovery_tag = $5, recovery_given = null where id = $1",
+                )
+                .bind(uuid(account))
+                .bind(public)
+                .bind(wrapped)
+                .bind(&holder.public)
+                .bind(&holder.tag[..])
+                .execute(&mut *transaction)
+                .await?;
+            }
+        }
         for (device, given) in devices {
             let Some(given) = given else {
-                remove_device(&mut *transaction, account, *device).await?;
+                logins.extend(remove_device(&mut *transaction, account, *device).await?);
                 continue;
             };
             sqlx::query(
@@ -414,27 +472,18 @@ impl Store {
             .execute(&mut *transaction)
             .await?;
         }
-        transaction.commit().await
+        transaction.commit().await?;
+        Ok(logins)
     }
 
-    pub async fn set_recovery(
-        &self,
-        account: &Account,
-        public: &[u8],
-        wrapped: &[u8],
-        holder: &Holder,
-    ) -> Result<()> {
-        sqlx::query(
-            "update fuminel.accounts set recovery_public = $2, recovery_wrapped = $3, \
-             recovery_holder = $4, recovery_tag = $5, recovery_given = null where id = $1",
-        )
-        .bind(uuid(account))
-        .bind(public)
-        .bind(wrapped)
-        .bind(&holder.public)
-        .bind(&holder.tag[..])
-        .execute(&self.0.get())
-        .await?;
+    /// ログインを終わらせる。印を取り直せなくなり、Supabase もその印を受け付けない。
+    pub async fn end_logins(&self, account: &Account, logins: &[Uuid]) -> Result<()> {
+        let sql = "delete from auth.sessions where user_id = $1 and id = any ($2)";
+        sqlx::query(sql)
+            .bind(uuid(account))
+            .bind(logins)
+            .execute(&self.0.get())
+            .await?;
         Ok(())
     }
 
@@ -468,7 +517,7 @@ impl Store {
                     a.space, a.recovery_public, a.generation, me.public, me.wrapped, \
                     coalesce(me.holder is not null, false) as registered, \
                     a.recovery_holder is not null as recoverable, \
-                    devices.ids as devices, devices.labels, devices.seen, ",
+                    devices.ids as devices, devices.labels, devices.seen, devices.gone, ",
             lines!(),
             " from fuminel.accounts a \
               left join fuminel.devices me on me.account = a.id and me.id = $2 \
@@ -476,9 +525,14 @@ impl Store {
                    (select coalesce(array_agg(d.id order by d.at desc), '{}') as ids, \
                            coalesce(array_agg(d.label order by d.at desc), '{}') as labels, \
                            coalesce(array_agg(extract(epoch from d.at)::bigint order by d.at desc), \
-                                    '{}') as seen \
-                      from (select id, label, case when id = $2 then now() else seen_at end as at \
-                              from fuminel.devices where account = a.id) d) devices \
+                                    '{}') as seen, \
+                           coalesce(array_agg(d.gone order by d.at desc), '{}') as gone \
+                      from (select id, label, false as gone, \
+                                   case when id = $2 then now() else seen_at end as at \
+                              from fuminel.devices where account = a.id \
+                            union all \
+                            select id, label, true, at from fuminel.removed \
+                             where account = a.id and label is not null) d) devices \
              where a.id = $1"
         );
         let row = sqlx::query(sql)
@@ -503,10 +557,12 @@ impl Store {
             ledger: Ledger::new(from_db(row.try_get("space")?), &lines),
             devices: devices
                 .zip(numbers("seen")?)
-                .map(|((id, label), seen)| Device {
+                .zip(row.try_get::<Vec<bool>, _>("gone")?)
+                .map(|(((id, label), seen), gone)| Device {
                     id: from_db(id),
                     label,
                     seen: from_db(seen),
+                    gone,
                 })
                 .collect(),
             recovery: row.try_get("recovery_public")?,
@@ -559,16 +615,22 @@ impl Store {
     }
 
     pub async fn devices(&self, account: &Account) -> Result<Vec<Device>> {
-        let sql = "select id, label, extract(epoch from seen_at)::bigint from fuminel.devices \
-                   where account = $1 order by seen_at desc";
-        let devices: Vec<(i64, String, i64)> = sqlx::query_as(sql)
+        let sql = "select id, label, extract(epoch from at)::bigint, gone from \
+                     (select id, label, seen_at as at, false as gone from fuminel.devices \
+                       where account = $1 \
+                      union all \
+                      select id, label, at, true from fuminel.removed \
+                       where account = $1 and label is not null) d \
+                   order by at desc";
+        let devices: Vec<(i64, String, i64, bool)> = sqlx::query_as(sql)
             .bind(uuid(account))
             .fetch_all(&self.0.get())
             .await?;
-        let device = |(id, label, seen)| Device {
+        let device = |(id, label, seen, gone)| Device {
             id: from_db(id),
             label,
             seen: from_db(seen),
+            gone,
         };
         Ok(devices.into_iter().map(device).collect())
     }
@@ -729,19 +791,27 @@ impl Store {
     }
 }
 
-/// つながった端末の時刻を書く。書いている間に来た分は、次の1回にまとめる。
-async fn see(pool: Pool, mut waiting: mpsc::UnboundedReceiver<(Uuid, i64)>) {
+/// つながった端末の時刻とログインを書く。書いている間に来た分は、次の1回にまとめる。
+async fn see(pool: Pool, mut waiting: mpsc::UnboundedReceiver<Seen>) {
     let mut group = Vec::new();
     while waiting.recv_many(&mut group, 1000).await > 0 {
-        let (accounts, devices): (Vec<_>, Vec<_>) = group.drain(..).unzip();
+        let column = |of: fn(&Seen) -> i64| group.iter().map(of).collect::<Vec<_>>();
+        let accounts: Vec<_> = group.iter().map(|seen| seen.0).collect();
+        let (devices, logins) = (
+            column(|seen| seen.1),
+            group.iter().map(|seen| seen.2).collect::<Vec<_>>(),
+        );
+        group.clear();
         // 端末を外している途中の行は待たない。互いに待ち合って、外すほうが誤りになるのを防ぐ。
-        let sql = "with here as (select d.account, d.id from fuminel.devices d \
-                                   join unnest($1::uuid[], $2::bigint[]) as s (account, id) \
+        let sql = "with here as (select d.account, d.id, s.login from fuminel.devices d \
+                                   join unnest($1::uuid[], $2::bigint[], $3::uuid[]) \
+                                     as s (account, id, login) \
                                      on s.account = d.account and s.id = d.id \
                                     for update of d skip locked) \
-                   update fuminel.devices d set seen_at = now() from here \
+                   update fuminel.devices d \
+                      set seen_at = now(), login = coalesce(here.login, d.login) from here \
                     where d.account = here.account and d.id = here.id";
-        let seeing = sqlx::query(sql).bind(accounts).bind(devices);
+        let seeing = sqlx::query(sql).bind(accounts).bind(devices).bind(logins);
         if let Err(error) = seeing.execute(&pool.get()).await {
             eprintln!("端末がつながった時刻を書けませんでした：{error}");
         }
@@ -754,44 +824,50 @@ fn columns(parts: Vec<(Tag, Option<Vec<u8>>)>) -> (Vec<Vec<u8>>, Vec<Option<Vec<
     parts.map(|(tag, bytes)| (tag.to_vec(), bytes)).unzip()
 }
 
+/// 端末を外す。その端末の、最後のログインを返す。
 async fn remove_device(
     to: impl sqlx::PgExecutor<'_>,
     account: &Account,
     device: u64,
-) -> Result<()> {
+) -> Result<Option<Uuid>> {
     // 外したことを残す。残っていなければ、控えから戻すなどで登録が消えただけだと分かる。
     let sql = "with gone as (delete from fuminel.devices where account = $1 and id = $2 \
-                             returning account, id), \
+                             returning account, id, login, \
+                                       case when by_words then label end as label), \
                old as (delete from fuminel.removed where account = $1 and id in \
                         (select id from fuminel.removed where account = $1 \
-                          order by at desc offset $3)) \
-               insert into fuminel.removed (account, id) select account, id from gone \
-               on conflict do nothing";
-    sqlx::query(sql)
+                          order by at desc offset $3)), \
+               kept as (insert into fuminel.removed (account, id, label) \
+                        select account, id, label from gone on conflict do nothing) \
+               select login from gone";
+    let login = sqlx::query_scalar(sql)
         .bind(uuid(account))
         .bind(to_db(device))
         .bind(DEVICES - 1)
-        .execute(to)
+        .fetch_optional(to)
         .await?;
-    Ok(())
+    Ok(login.flatten())
 }
 
 async fn add_device(
     to: impl sqlx::PgExecutor<'_>,
     account: &Account,
     device: &NewDevice,
+    by_words: bool,
 ) -> Result<bool> {
     // 番号は端末が決める。ほかの端末の鍵を、上から書き替えさせない。
     let added = sqlx::query(
         "with back as (delete from fuminel.removed where account = $1 and id = $2) \
-         insert into fuminel.devices as d (account, id, public, label) values ($1, $2, $3, $4) \
-         on conflict (account, id) do update set label = excluded.label \
+         insert into fuminel.devices as d (account, id, public, label, by_words) \
+         values ($1, $2, $3, $4, $5) on conflict (account, id) \
+         do update set label = excluded.label, by_words = d.by_words or excluded.by_words \
          where d.public = excluded.public",
     )
     .bind(uuid(account))
     .bind(to_db(device.id))
     .bind(&device.public)
     .bind(&device.label)
+    .bind(by_words)
     .execute(to)
     .await?;
     Ok(added.rows_affected() > 0)

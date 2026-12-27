@@ -15,6 +15,7 @@ const COUNT: usize = 24;
 const BITS: usize = 11;
 
 /// 復元コード。
+#[derive(Clone)]
 pub struct Recovery(Secret);
 
 /// 復元コードとして読めない。

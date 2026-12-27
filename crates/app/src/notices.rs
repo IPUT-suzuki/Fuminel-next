@@ -682,12 +682,23 @@ fn cloud_notices(cloud: &Cloud, notices: &mut Vec<Notice>) {
             ));
         }
     }
-    for (id, label) in cloud.strangers() {
+    for device in cloud.strangers() {
+        let (id, label) = (device.id, &device.label);
+        let (title, text) = match device.gone {
+            true => (
+                format!("「{label}」が復元コードで加わり、もう外れています"),
+                "心当たりが無ければ、復元コードをだれかに見られています。設定の「アカウント」で作り直してください。",
+            ),
+            false => (
+                format!("「{label}」が、このアカウントに加わりました"),
+                "心当たりが無ければ、設定の「アカウント」でその端末を外し、復元コードを作り直してください。",
+            ),
+        };
         notices.push(Notice::new(
-            format!("device-{id}"),
+            format!("device-{id}{}", if device.gone { "-gone" } else { "" }),
             AlertTone::Warning,
-            format!("「{label}」が、このアカウントに加わりました"),
-            "心当たりが無ければ、設定の「アカウント」でその端末を外し、復元コードを作り直してください。",
+            title,
+            text,
             Some(Action::KnowDevice(id)),
         ));
     }

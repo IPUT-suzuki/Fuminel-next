@@ -5,7 +5,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use sqlx::{PgConnection, Postgres, pool::PoolConnection};
+use sqlx::{PgConnection, Postgres, error::DatabaseError, pool::PoolConnection};
 use tokio::{
     sync::{Mutex, mpsc, oneshot},
     time::timeout,
@@ -95,7 +95,7 @@ async fn work(pool: Pool, waiting: Arc<Mutex<mpsc::Receiver<Waiting>>>) {
                 }
             }
             // 1つでも誤りがあると、まとめた全部が取り消される。ほかの人を巻き込まないように、1つずつやり直す。
-            Err(sqlx::Error::Database(_)) if saves.len() > 1 => {
+            Err(sqlx::Error::Database(error)) if saves.len() > 1 && !is_busy(&*error) => {
                 held = None;
                 for (answer, save) in answers.into_iter().zip(saves) {
                     let saving = async { write(&mut *pool.get().acquire().await?, &[save]).await };
@@ -115,18 +115,28 @@ async fn work(pool: Pool, waiting: Arc<Mutex<mpsc::Receiver<Waiting>>>) {
     }
 }
 
+/// 期限切れや資源の不足など、どれか1つの保存のせいではない誤り。やり直しても、また待つだけになる。
+fn is_busy(error: &dyn DatabaseError) -> bool {
+    let code = error.code().unwrap_or_default();
+    code.starts_with("53") || code.starts_with("57")
+}
+
 /// 同じ人のものは、部屋の中で1つずつ来るので、1つの組にも、並べて書いている組にも、2つは入らない。
 async fn write(connection: &mut PgConnection, saves: &[Save]) -> Result<()> {
     let column = |of: fn(&Save) -> i64| saves.iter().map(of).collect::<Vec<_>>();
-    // 1番なら、文書の行も一緒に作る。
+    // 1番なら、文書の行も一緒に作る。作った行は、同じ文の中からは見えない。
+    //
+    // 遅れて届いた書き込みが、もう部分に替えた番号や、消した作品の所に入ると、番号と使用量が狂うので、入れない。
     let sql = "with s as (select * from unnest($1::uuid[], $2::bigint[], $3::bigint[], $4::bigint[], \
                                                $5::bigint[], $6::bigint[], $7::bytea[]) \
                           as s (account, doc, seq, device, count, total, bytes)), \
                     new as (insert into fuminel.docs (account, id) \
                             select account, doc from s where seq = 1 on conflict do nothing) \
                insert into fuminel.batches (account, doc, seq, device, count, total, bytes) \
-               select account, doc, seq, device, count, total, bytes from s";
-    sqlx::query(sql)
+               select s.account, s.doc, s.seq, s.device, s.count, s.total, s.bytes from s \
+                 left join fuminel.docs d on d.account = s.account and d.id = s.doc \
+                where case when d.id is null then s.seq = 1 else not d.erased and s.seq > d.base end";
+    let written = sqlx::query(sql)
         .bind(saves.iter().map(|save| save.account).collect::<Vec<_>>())
         .bind(column(|save| save.doc))
         .bind(column(|save| save.seq))
@@ -136,5 +146,8 @@ async fn write(connection: &mut PgConnection, saves: &[Save]) -> Result<()> {
         .bind(saves.iter().map(|save| &save.bytes[..]).collect::<Vec<_>>())
         .execute(connection)
         .await?;
-    Ok(())
+    match written.rows_affected() == saves.len() as u64 {
+        true => Ok(()),
+        false => Err(sqlx::Error::Protocol("もう替えた番号に書こうとした".into())),
+    }
 }

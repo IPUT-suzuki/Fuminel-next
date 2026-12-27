@@ -11,11 +11,17 @@ mod socket;
 mod store;
 mod turn;
 
+/// 試験だけで使う。
+#[doc(hidden)]
+pub mod inside {
+    pub use crate::{ledger::Next, store::Store};
+}
+
 use std::{
     error::Error,
     net::SocketAddr,
     pin::{Pin, pin},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     task::{Context, Poll},
     time::Duration,
 };
@@ -54,12 +60,20 @@ use turn::turned;
 
 /// 同時につなげる数。
 const CONNECTIONS: usize = 10_000;
-/// 同時に開いておく HTTP の接続の数。同期に移ったものは数えない。超えた分は、空くまで待たせる。
-/// 1本がソケットとファイルを1つずつ開いても、よくある上限の1024に、同期の分を残す。
-const REQUESTS: usize = 400;
+/// 同時に扱う HTTP の接続の数。同期に移ったものは数えない。超えた分は、空くまで待たせる。
+const REQUESTS: usize = 1_000;
+/// 空くのを待たせておく接続の数。これも超えたら、すぐに切る。
+const QUEUE: usize = 1_000;
+/// 1つの所からの、HTTP の頼みの数。初めて開くときは大きいファイルをいくつか読むので、同じ学校や職場の何十人かが
+/// 一度に開いても足りる数にする。
+const REQUESTS_EACH: usize = 200;
 /// ログインを確かめている途中の接続の数。つながったものとは別に数え、ログインの無い接続だけで全体を埋められない
 /// ようにする。
 const GREETINGS: usize = 1_000;
+/// 1つの所からの、ログインを確かめている途中の接続の数。どれもすぐ終わる。
+const GREETINGS_EACH: usize = 100;
+/// 始めたときにデータベースにつながらなければ、これだけ間を置いて試し続ける。
+const AGAIN: Duration = Duration::from_secs(5);
 /// 送ったものを相手が少しも受け取らないときに、切るまで待つ長さ。遅くても、進んでいれば切らない。
 #[cfg(target_os = "linux")]
 const STALLED: Duration = Duration::from_secs(30);
@@ -85,13 +99,24 @@ pub struct Cloud {
 
 pub struct Server {
     app: Router,
-    /// 同期の順番を取るための、つなぎ方と、口を開けているか。
-    turn: Option<(PgConnectOptions, watch::Sender<bool>, Store)>,
+    starting: Option<Starting>,
+}
+
+/// 同期を始めるのに要るもの。
+struct Starting {
+    options: PgConnectOptions,
+    /// 始めたときに、データベースにつながらなければ `None`。
+    store: Option<Store>,
+    login: Login,
+    hub: Arc<OnceLock<Arc<Hub>>>,
+    /// 口を開けているか。
+    open: watch::Sender<bool>,
 }
 
 #[derive(Clone)]
 struct Sync {
-    hub: Arc<Hub>,
+    /// 口を開ける前に入る。
+    hub: Arc<OnceLock<Arc<Hub>>>,
     doors: Doors,
     inside: Arc<Semaphore>,
     open: watch::Sender<bool>,
@@ -100,12 +125,15 @@ struct Sync {
 
 impl Server {
     /// 表を用意する。待ち受けは、まだ始めない。
+    ///
+    /// データベースにつながらないだけなら、誤りにしない。画面は配れるので、つながったときに同期を始める。設定や表の
+    /// 誤りなら、前の版が動き続けられるように、始めない。
     pub async fn new(config: Config) -> Result<Self, Box<dyn Error>> {
         let files = ServeDir::new(config.site)
             .precompressed_br()
             .precompressed_gzip();
-        let mut app = Router::new().route("/healthz", get(|| async { "ok" }));
-        let (mut public, mut auth, mut turn) = (Value::Null, String::new(), None);
+        let mut app = Router::new();
+        let (mut public, mut auth, mut starting) = (Value::Null, String::new(), None);
         let client_ip = config.cloud.as_ref().and_then(|c| c.client_ip.clone());
         if let Some(cloud) = config.cloud {
             // 貼り付けたときに付いた空白は、落とす。
@@ -119,24 +147,32 @@ impl Server {
             auth = format!("{url}/auth/v1");
             public = json!({ "auth": auth, "key": key });
             let options = store::options(&cloud.database, cloud.certificate.as_deref())?;
-            let store = Store::open(options.clone()).await?;
-            let login = Login::new(auth.clone(), key);
-            let kept = store.clone();
-            let open = watch::Sender::new(false);
+            let store = match Store::open(options.clone()).await {
+                Err(sqlx::Error::Io(error)) => {
+                    eprintln!("データベースにつながらないので、画面だけを配ります：{error}");
+                    None
+                }
+                opened => Some(opened?),
+            };
+            let (hub, open) = (Arc::default(), watch::Sender::new(false));
             let sync = Sync {
-                hub: Arc::new(Hub::new(store, login)),
-                doors: Doors::new(GREETINGS),
+                hub: Arc::clone(&hub),
+                doors: Doors::new(GREETINGS, GREETINGS_EACH),
                 inside: Arc::new(Semaphore::new(CONNECTIONS)),
                 open: open.clone(),
                 client_ip: cloud.client_ip,
             };
-            let hub = sync.hub.clone();
-            tokio::spawn(async move { hub.login.renew().await });
             app = app.route("/sync", get(connect).with_state(sync));
-            turn = Some((options, open, kept));
+            starting = Some(Starting {
+                options,
+                store,
+                login: Login::new(auth.clone(), key),
+                hub,
+                open,
+            });
         }
         let policy = HeaderValue::from_str(&policy(&auth))?;
-        let doors = Doors::new(REQUESTS);
+        let doors = Doors::new(REQUESTS, REQUESTS_EACH);
         let app = app
             .route("/config.json", get(async || Json(public)))
             .fallback_service(files)
@@ -153,16 +189,17 @@ impl Server {
                         door => hold(guard(next, request, policy).await, door.flatten()),
                     }
                 }
-            }));
-        Ok(Self { app, turn })
+            }))
+            // 混んでいるだけで、止まったと見なされないように、枠を数えない。
+            .route("/healthz", get(|| async { "ok" }));
+        Ok(Self { app, starting })
     }
 
     /// `end` まで動かす。終わるときは、同期を切り、送りかけのものを少しだけ待つ。
     pub async fn run(self, listener: TcpListener, end: impl Future<Output = ()>) {
         let (ending, ended) = watch::channel(false);
-        if let Some((options, open, store)) = self.turn {
-            let lost = move || store.renew();
-            tokio::spawn(turn::keep(options, open, ended.clone(), lost));
+        if let Some(starting) = self.starting {
+            tokio::spawn(starting.run(ended.clone()));
         }
         tokio::spawn(accept(listener, self.app, ended));
         end.await;
@@ -171,25 +208,56 @@ impl Server {
     }
 }
 
+impl Starting {
+    /// データベースにつながるのを待ち、同期を始める。
+    async fn run(self, mut ended: watch::Receiver<bool>) {
+        let mut store = self.store;
+        let store = loop {
+            if let Some(store) = store {
+                break store;
+            }
+            tokio::select! {
+                () = turned(&mut ended, true) => return,
+                () = sleep(AGAIN) => {}
+            }
+            let opened = Store::open(self.options.clone()).await;
+            store = opened
+                .inspect_err(|error| eprintln!("データベースにつながりません：{error}"))
+                .ok();
+        };
+        let hub = Arc::new(Hub::new(store.clone(), self.login));
+        let hub = self.hub.get_or_init(|| hub).clone();
+        tokio::spawn(async move { hub.login.renew().await });
+        turn::keep(self.options, self.open, ended, move || store.renew()).await;
+    }
+}
+
 async fn accept(listener: TcpListener, app: Router, mut ended: watch::Receiver<bool>) {
     let requests = Arc::new(Semaphore::new(REQUESTS));
+    let queue = Arc::new(Semaphore::new(QUEUE));
     loop {
-        let accepting = async {
-            let request = requests.clone().acquire_owned().await;
-            (request, listener.accept().await)
-        };
-        let (request, accepted) = tokio::select! {
+        let accepted = tokio::select! {
             () = turned(&mut ended, true) => return,
-            accepting = accepting => accepting,
+            accepted = listener.accept() => accepted,
         };
         match accepted {
             Ok((stream, peer)) => {
+                // 同じ機械の中からの動作確認は、混んでいても待たせない。
+                let near = peer.ip().to_canonical().is_loopback();
+                let waiting = queue.clone().try_acquire_owned();
+                if !near && waiting.is_err() {
+                    continue;
+                }
                 #[cfg(target_os = "linux")]
                 let _ = socket2::SockRef::from(&stream).set_tcp_user_timeout(Some(STALLED));
-                let answering = answer(stream, peer, app.clone(), ended.clone());
+                let (requests, app, ended) = (requests.clone(), app.clone(), ended.clone());
                 tokio::spawn(async move {
-                    answering.await;
-                    drop(request);
+                    let _request = match near {
+                        true => None,
+                        false => requests.acquire_owned().await.ok(),
+                    };
+                    drop(waiting);
+                    answer(stream, peer, app, ended).await;
                 });
             }
             // 開けるファイルの数を使い切ったときなど。少し待てば空く。
@@ -235,7 +303,7 @@ async fn connect(
     let from = doors::origin(peer.ip(), sync.client_ip.as_ref(), &headers);
     // ほかのサーバーがまだ同期をしているか、つなぎすぎている。端末は、少し待ってつなぎ直す。
     let door = (*open.borrow()).then(|| sync.doors.take(from)).flatten();
-    let Some(door) = door else {
+    let (Some(door), Some(hub)) = (door, sync.hub.get().cloned()) else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     // 大きなものは、分けて送られてくる。
@@ -245,7 +313,7 @@ async fn connect(
         .max_message_size(CHUNK + 1)
         .max_frame_size(CHUNK + 1)
         .on_upgrade(async move |socket| {
-            socket::serve(socket, sync.hub, door, sync.inside, open).await;
+            socket::serve(socket, hub, door, sync.inside, open).await;
         })
 }
 

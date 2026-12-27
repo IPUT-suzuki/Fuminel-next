@@ -1,6 +1,6 @@
 //! この端末の鍵。
 
-use fuminel_crypto::{Account, Holder, Master, Receiver, Recovery, Signer};
+use fuminel_crypto::{Account, Given, Holder, Master, Receiver, Recovery, Signer};
 use fuminel_protocol::{Doc, NewDevice, SIGN_HELLO, SIGN_RECOVER, ToServer, VERSION, signed};
 use serde::{Deserialize, Serialize};
 
@@ -90,31 +90,49 @@ impl Identity {
             return None;
         }
         let next = self.master.next();
-        let give = |who, holder: &Holder| self.master.give(&next, &self.account, who, holder);
-        let recovery = give(None, recovery)?;
+        let recovery = self.master.give(&next, &self.account, None, recovery)?;
         let left = devices.into_iter().filter(|(device, _)| *device != remove);
-        let give = |(device, holder): (u64, Option<Holder>)| {
-            (
-                device,
-                holder.and_then(|holder| give(Some(device), &holder)),
-            )
-        };
         Some(ToServer::Rotate {
             remove,
             generation,
-            devices: left.map(give).collect(),
+            devices: self.give(&next, left),
             recovery,
         })
     }
 
-    /// 復元コードを替える。
-    pub fn set_recovery(&self, recovery: &Recovery) -> ToServer {
-        ToServer::SetRecovery {
-            public: recovery.signer().public(),
-            wrapped: recovery.wrap(&self.account, &self.master),
-            holder: recovery.receiver().holder(&self.account, &self.master),
-            generation: self.master.generation(),
+    /// 復元コードを替える。前の24語で開けるものからは、このあとのものを読めないように、主鍵も新しくして、すべての
+    /// 端末に渡す。
+    pub fn set_recovery(
+        &self,
+        recovery: &Recovery,
+        generation: u64,
+        devices: Vec<(u64, Option<Holder>)>,
+    ) -> Option<ToServer> {
+        if generation != self.master.generation() {
+            return None;
         }
+        let next = self.master.next();
+        Some(ToServer::SetRecovery {
+            public: recovery.signer().public(),
+            wrapped: recovery.wrap(&self.account, &next),
+            holder: recovery.receiver().holder(&self.account, &next),
+            generation,
+            devices: self.give(&next, devices.into_iter()),
+        })
+    }
+
+    /// 新しい主鍵 `next` を、端末ごとに包む。
+    fn give(
+        &self,
+        next: &Master,
+        devices: impl Iterator<Item = (u64, Option<Holder>)>,
+    ) -> Vec<(u64, Option<Given>)> {
+        let give = |(device, holder): (u64, Option<Holder>)| {
+            let given = holder
+                .and_then(|holder| self.master.give(next, &self.account, Some(device), &holder));
+            (device, given)
+        };
+        devices.map(give).collect()
     }
 
     /// この端末を初めての端末として、アカウントを作る。

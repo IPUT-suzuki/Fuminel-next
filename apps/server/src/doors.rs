@@ -8,11 +8,6 @@ use std::{
 
 use axum::http::{HeaderMap, HeaderName};
 
-/// 1つの所からの数。どれもすぐ終わるので、同じ家や学校の何台もが一度に開いても足りる。
-const EACH: usize = 100;
-/// IPv6 の /48 からの数。1人に広い範囲が配られることがあるので、/64 ごとの数とは別に限る。
-const WIDE: usize = 200;
-
 /// 数える範囲。番地の頭と、その長さ。
 type Place = (IpAddr, u32);
 
@@ -20,6 +15,8 @@ type Place = (IpAddr, u32);
 pub struct Doors {
     used: Arc<Mutex<Used>>,
     most: usize,
+    /// 1つの所からの数。IPv6 では、1人に広い範囲が配られることがあるので、/48 からの数もこの2倍までにする。
+    each: usize,
 }
 
 #[derive(Default)]
@@ -35,11 +32,12 @@ pub struct Door {
 }
 
 impl Doors {
-    /// 全体の数を `most` までにする。
-    pub fn new(most: usize) -> Self {
+    /// 全体の数を `most`、1つの所からの数を `each` までにする。
+    pub fn new(most: usize, each: usize) -> Self {
         Self {
             used: Arc::default(),
             most,
+            each,
         }
     }
 
@@ -47,11 +45,11 @@ impl Doors {
     pub fn take(&self, from: IpAddr) -> Option<Door> {
         let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
         let is_full = |(place, most)| used.places.get(&place).is_some_and(|count| *count >= most);
-        if used.whole >= self.most || places(from).any(is_full) {
+        if used.whole >= self.most || places(from, self.each).any(is_full) {
             return None;
         }
         used.whole += 1;
-        for (place, _) in places(from) {
+        for (place, _) in places(from, self.each) {
             *used.places.entry(place).or_default() += 1;
         }
         Some(Door {
@@ -69,7 +67,7 @@ impl Drop for Door {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         used.whole -= 1;
-        for (place, _) in places(self.from) {
+        for (place, _) in places(self.from, self.doors.each) {
             if let Some(count) = used.places.get_mut(&place) {
                 *count -= 1;
                 if *count == 0 {
@@ -81,16 +79,16 @@ impl Drop for Door {
 }
 
 /// `from` を数える範囲と、それぞれの上限。IPv6 は1つの家に /64 が配られるので、そこまでを1つの所とする。
-fn places(from: IpAddr) -> impl Iterator<Item = (Place, usize)> {
+fn places(from: IpAddr, each: usize) -> impl Iterator<Item = (Place, usize)> {
     let places = match from.to_canonical() {
         IpAddr::V6(from) => {
             let head = |length| {
                 let bits = from.to_bits() & (!0u128 << (128 - length));
                 (Ipv6Addr::from_bits(bits).into(), length)
             };
-            [Some((head(64), EACH)), Some((head(48), WIDE))]
+            [Some((head(64), each)), Some((head(48), 2 * each))]
         }
-        from => [Some(((from, 32), EACH)), None],
+        from => [Some(((from, 32), each)), None],
     };
     places.into_iter().flatten()
 }
@@ -108,7 +106,8 @@ mod tests {
 
     #[test]
     fn one_place_cannot_take_every_door() {
-        let doors = Doors::new(1_000);
+        const EACH: usize = 100;
+        let doors = Doors::new(1_000, EACH);
         let ip = |text: &str| text.parse::<IpAddr>().unwrap();
         let mut held: Vec<_> = (0..EACH)
             .map(|n| doors.take(ip(&format!("2001:db8::{n:x}"))).unwrap())
@@ -121,7 +120,7 @@ mod tests {
         assert!(doors.take(ip("::ffff:192.0.2.2")).is_some());
         // 広い範囲を持つ人が /64 を替えても、枠を取り続けられない。
         held.extend((2..).map_while(|n| doors.take(ip(&format!("2001:db8:0:{n:x}::1")))));
-        assert_eq!(held.len(), WIDE + EACH);
+        assert_eq!(held.len(), 3 * EACH);
         assert!(doors.take(ip("2001:db8:1::1")).is_some());
         held.clear();
         let used = doors.used.lock().unwrap();

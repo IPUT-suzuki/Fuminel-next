@@ -30,7 +30,12 @@ use libtest_mimic::{Arguments, Trial};
 use p256::{SecretKey, elliptic_curve::sec1::ToSec1Point, pkcs8::EncodePrivateKey};
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Executor};
-use tokio::{net::TcpListener, sync::oneshot, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    sync::oneshot,
+    time::timeout,
+};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, tungstenite::Message};
 
 const EPISODE: Id = 10;
@@ -100,6 +105,9 @@ fn main() {
         a_number_past_the_end_is_refused,
         what_a_false_device_reads_is_counted,
         a_silent_database_line_does_not_stop_everyone,
+        a_device_that_came_and_left_is_told,
+        a_late_save_does_not_come_back,
+        pages_are_served_while_the_database_is_away,
     ];
     let trials = trials
         .into_iter()
@@ -130,9 +138,12 @@ impl Database {
             .await;
         database.run("create database", "template template0").await;
         let pool = sqlx::PgPool::connect(&database.url).await.unwrap();
-        pool.execute("create schema auth; create table auth.users (id uuid primary key)")
-            .await
-            .unwrap();
+        pool.execute(
+            "create schema auth; create table auth.users (id uuid primary key); \
+                      create table auth.sessions (id uuid primary key, user_id uuid)",
+        )
+        .await
+        .unwrap();
         pool.close().await;
         database
     }
@@ -766,6 +777,21 @@ async fn rotation(wire: &mut Wire, mine: &Identity, device: u64) -> ToServer {
     }
 }
 
+/// 復元コードを `new` に替える頼み。
+async fn renewal(wire: &mut Wire, mine: &Identity, new: &Recovery) -> ToServer {
+    wire.send(&ToServer::AskHolders).await;
+    loop {
+        if let Some(ToClient::Holders {
+            generation,
+            devices,
+            ..
+        }) = wire.next().await
+        {
+            return mine.set_recovery(new, generation, devices).unwrap();
+        }
+    }
+}
+
 /// `device` を外し、新しい主鍵を受け取る。
 async fn remove(wire: &mut Wire, mine: &mut Identity, device: u64) {
     wire.send(&mine.register()).await;
@@ -833,8 +859,9 @@ async fn a_removed_device_cannot_read_what_comes_after(world: World) {
     a.write("海\n空");
     a.settle().await;
 
-    let sql = "select device, count, bytes from fuminel.batches where doc = $1 order by seq desc";
-    let last = sqlx::query_as(sql).bind(WORK as i64);
+    let sql_last =
+        "select device, count, bytes from fuminel.batches where doc = $1 order by seq desc";
+    let last = sqlx::query_as(sql_last).bind(WORK as i64);
     let (device, count, bytes): (i64, i64, Vec<u8>) =
         last.fetch_one(&world.pool().await).await.unwrap();
     let reads = |master: &Master| {
@@ -868,14 +895,146 @@ async fn a_removed_device_cannot_read_what_comes_after(world: World) {
         .unwrap();
     assert_eq!(gone, 2);
 
-    // 行き違いに届いた、前の主鍵を包んだものは預からない。
+    // 行き違いに主鍵が新しくなっていたら、前の主鍵を包んだものは預からない。
     let new = Recovery::new();
-    wire.send(&lost.set_recovery(&new)).await;
+    let mut late = renewal(&mut wire, &a.identity, &new).await;
+    if let ToServer::SetRecovery { generation, .. } = &mut late {
+        *generation -= 1;
+    }
+    wire.send(&late).await;
+    while !matches!(wire.next().await, Some(ToClient::Holders { .. })) {}
     let words = second(&world, &a.identity, &recovery, 6).await;
     assert!(reads(&words.master));
-    wire.send(&a.identity.set_recovery(&new)).await;
-    while !matches!(wire.next().await, Some(ToClient::Recovery(_))) {}
+
+    // 復元コードを替えると、前の24語で開けるものからは、そのあとに書いたものを読めない。
+    let renew = renewal(&mut wire, &a.identity, &new).await;
+    wire.send(&renew).await;
+    let replaced = ToClient::Recovery(sha256(&new.signer().public()));
+    loop {
+        match wire.next().await {
+            Some(ToClient::Rekeyed { wrapped }) => assert!(a.identity.rekey(&wrapped)),
+            Some(message) if message == replaced => break,
+            Some(_) => {}
+            None => panic!("切れた"),
+        }
+    }
+    a.docs.rekey(&a.identity.master);
+    a.write("海\n空\n星");
+    a.settle().await;
+    let last = sqlx::query_as(sql_last).bind(WORK as i64);
+    let (device, count, bytes): (i64, i64, Vec<u8>) =
+        last.fetch_one(&world.pool().await).await.unwrap();
+    let reads = |master: &Master| {
+        let key = master.doc(WORK);
+        key.open_batch(device as u64, count as u64, &bytes)
+            .is_some()
+    };
+    assert!(reads(&a.identity.master) && !reads(&words.master) && !reads(&back.identity.master));
     assert!(reads(&second(&world, &a.identity, &new, 7).await.master));
+}
+
+/// 復元コードで加わった端末は、外れたあとも、ほかの端末に伝わる。外した端末のログインも終わる。
+async fn a_device_that_came_and_left_is_told(world: World) {
+    let (mut mine, recovery) = world.found().await;
+    let pool = world.pool().await;
+    let there = async |identity: &Identity| {
+        let mut claims = world.claims(&identity.account);
+        let login: uuid::Uuid = claims["session_id"].as_str().unwrap().parse().unwrap();
+        let add = sqlx::query("insert into auth.sessions (id, user_id) values ($1, $2)");
+        let user = uuid::Uuid::from_bytes(identity.account);
+        add.bind(login).bind(user).execute(&pool).await.unwrap();
+        claims["amr"] = json!([]);
+        let (mut wire, nonce) = world.dial().await;
+        let hello = identity.hello(&nonce, world.sign(&claims));
+        wire.send(&hello).await;
+        assert!(matches!(wire.next().await, Some(ToClient::Welcome { .. })));
+        wire
+    };
+    let logins = async || -> i64 {
+        let count = sqlx::query_scalar("select count(*) from auth.sessions");
+        count.fetch_one(&pool).await.unwrap()
+    };
+
+    let visitor = second(&world, &mine, &recovery, 2).await;
+    let mut wire = there(&visitor).await;
+    wire.send(&ToServer::RemoveDevice(2)).await;
+    while wire.next().await.is_some() {}
+    let (_, first) = world.known(&mine).await;
+    let ToClient::Welcome { devices, .. } = first else {
+        panic!("つながらない");
+    };
+    let gone: Vec<_> = devices.iter().map(|each| (each.id, each.gone)).collect();
+    assert!(gone.contains(&(1, false)) && gone.contains(&(2, true)) && gone.len() == 2);
+
+    let lost = second(&world, &mine, &recovery, 3).await;
+    let before = logins().await;
+    let _lost = there(&lost).await;
+    // ログインは、つないだあとで、まとめて書く。
+    let sql = "select exists (select 1 from fuminel.devices where id = 3 and login is not null)";
+    while !sqlx::query_scalar::<_, bool>(sql)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(logins().await, before + 1);
+    let (mut wire, _) = world.known(&mine).await;
+    wire.send(&world.proof(&mine.account, "otp", 0)).await;
+    remove(&mut wire, &mut mine, 3).await;
+    while !matches!(wire.next().await, Some(ToClient::Devices(_))) {}
+    assert_eq!(logins().await, before);
+}
+
+/// データベースにつながらない間も画面は配り、つながったら同期を始める。
+async fn pages_are_served_while_the_database_is_away(world: World) {
+    let (user, rest) = world.database.split_once('@').unwrap();
+    let (real, name) = rest.split_once('/').unwrap();
+    let port = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let away = port.local_addr().unwrap();
+    drop(port);
+    let (address, _end) = sync(&world.auth, &format!("{user}@{away}/{name}")).await;
+    let status = async |path: &str| {
+        let mut stream = tokio::net::TcpStream::connect(&address).await.unwrap();
+        let ask = format!("GET {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n");
+        stream.write_all(ask.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer.split(' ').nth(1).unwrap().to_owned()
+    };
+    assert_eq!(status("/healthz").await, "200");
+    assert_eq!(status("/config.json").await, "200");
+    assert!(!is_open(&address).await);
+
+    // 前のサーバーを止めてから、データベースへの道をつなぐ。
+    let _ = world.end.send(());
+    let port = TcpListener::bind(away).await.unwrap();
+    let real = real.to_owned();
+    tokio::spawn(async move {
+        while let Ok((mut from, _)) = port.accept().await {
+            let mut to = tokio::net::TcpStream::connect(&real).await.unwrap();
+            tokio::spawn(async move { tokio::io::copy_bidirectional(&mut from, &mut to).await });
+        }
+    });
+    until_open(&address).await;
+}
+
+/// もう部分に替えた番号や、消した作品の所に、遅れて届いた保存は入らない。
+async fn a_late_save_does_not_come_back(world: World) {
+    let (mine, _) = world.found().await;
+    let pool = world.pool().await;
+    let account = uuid::Uuid::from_bytes(mine.account);
+    let add = "insert into fuminel.docs (account, id, base, erased) values ($1, 8, 5, false), ($1, 9, 0, true)";
+    sqlx::query(add).bind(account).execute(&pool).await.unwrap();
+    let store = fuminel_server::inside::Store::open(world.database.parse().unwrap());
+    let store = store.await.unwrap();
+    let save = async |doc, seq| {
+        let next = fuminel_server::inside::Next { seq, total: 600 };
+        let saving = store.push(&mine.account, doc, (1, seq), next, &[0; 600]);
+        saving.await.is_ok()
+    };
+    assert!(!save(8, 5).await && save(8, 6).await && !save(9, 1).await);
+    assert!(save(10, 1).await && !save(10, 1).await && !save(11, 2).await);
 }
 
 /// 開いたままの端末を触られても、メールの番号が無ければ、ほかの端末を外すことも、復元コードを替えることも、
@@ -890,7 +1049,7 @@ async fn an_open_device_alone_cannot_lock_the_owner_out(world: World) {
     let grave = [
         ToServer::RemoveDevice(2),
         rotation(&mut wire, &mine, 2).await,
-        mine.set_recovery(&new),
+        renewal(&mut wire, &mine, &new).await,
         ToServer::DeleteAccount,
     ];
     let bad = [
@@ -914,10 +1073,20 @@ async fn an_open_device_alone_cannot_lock_the_owner_out(world: World) {
     let (mut wire, _) = world.known(&mine).await;
     wire.send(&world.proof(&mine.account, "otp", 0)).await;
     remove(&mut wire, &mut mine, 2).await;
-    assert!(matches!(wire.next().await, Some(ToClient::Devices(devices)) if devices.len() == 1));
-    wire.send(&mine.set_recovery(&new)).await;
-    let replaced = ToClient::Recovery(sha256(&new.signer().public()));
-    assert_eq!(wire.next().await, Some(replaced));
+    let Some(ToClient::Devices(devices)) = wire.next().await else {
+        panic!("端末の一覧が来ない");
+    };
+    assert_eq!(devices.iter().filter(|device| !device.gone).count(), 1);
+    let renew = renewal(&mut wire, &mine, &new).await;
+    wire.send(&renew).await;
+    let replaced = Some(ToClient::Recovery(sha256(&new.signer().public())));
+    loop {
+        let message = wire.next().await;
+        if message == replaced {
+            break;
+        }
+        assert!(message.is_some(), "切れた");
+    }
     // ログアウトは、確かめ直さなくてもできる。
     let (mut wire, _) = world.known(&mine).await;
     wire.send(&ToServer::RemoveDevice(mine.device)).await;

@@ -12,7 +12,7 @@ use fuminel_protocol::{Doc, Mark, Usage};
 /// 中身の無い行もデータベースの場所を使うので、1行をこれだけに数える。
 const ROW: u64 = 256;
 /// 1つのアカウントで作れる文書の数。消したものも、行が残るので数える。台帳とつなぐときの一覧の大きさを、これで限る。
-const DOCS: usize = 10_000;
+pub const DOCS: usize = 10_000;
 
 pub struct Ledger {
     pub space: u64,

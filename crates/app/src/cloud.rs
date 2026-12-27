@@ -301,6 +301,8 @@ pub(crate) struct Cloud {
     /// 送って、残ったという返事を待っているものの大きさ。
     sending: HashMap<Doc, u64>,
     pub devices: Vec<Device>,
+    /// 復元コードで加わり、もう外れた端末。
+    gone: Vec<Device>,
     /// 知らないうちに加わった端末の番号。
     strangers: Vec<u64>,
     recovery: Option<[u8; 32]>,
@@ -314,6 +316,8 @@ pub(crate) struct Cloud {
     undone: bool,
     /// 復元コードを替えるように頼んだ。
     renewing: Option<[u8; 32]>,
+    /// これから替える復元コード。新しい主鍵を渡す相手が届いたら、替える。
+    words: Option<Recovery>,
     /// ほかの端末で、復元コードが替えられた。
     replaced: bool,
     /// 本人と確かめたときの印と、その時刻。つなぎ直したときに、また送る。
@@ -368,6 +372,7 @@ impl Cloud {
                     usage: None,
                     sending: HashMap::new(),
                     devices: Vec::new(),
+                    gone: Vec::new(),
                     strangers: Vec::new(),
                     recovery: None,
                     asks: Vec::new(),
@@ -376,6 +381,7 @@ impl Cloud {
                     leaving: None,
                     undone: false,
                     renewing: None,
+                    words: None,
                     replaced: false,
                     proof: None,
                     removing: None,
@@ -473,7 +479,8 @@ impl Cloud {
 
     /// 端末の名前。もう無い端末なら `None`。
     pub fn device_name(&self, id: u64) -> Option<&str> {
-        let device = self.devices.iter().find(|device| device.id == id);
+        let mut devices = self.devices.iter().chain(&self.gone);
+        let device = devices.find(|device| device.id == id);
         device.map(|device| &*device.label)
     }
 
@@ -513,7 +520,7 @@ impl Cloud {
         self.behind.clear();
         self.stuck.clear();
         self.sending.clear();
-        self.removing = None;
+        (self.removing, self.words) = (None, None);
         for watched in self.watched.values_mut() {
             watched.push = None;
             watched.flow = None;
@@ -725,7 +732,7 @@ impl Cloud {
             }
             ToClient::Devices(devices) => self.hear_devices(devices, cx),
             ToClient::Recovery(recovery) => {
-                self.recoverable = true;
+                (self.recoverable, self.words) = (true, None);
                 self.hear_recovery(recovery, cx);
             }
             ToClient::Holders {
@@ -733,11 +740,16 @@ impl Cloud {
                 devices,
                 recovery,
             } => {
-                let rotate = self.removing.zip(recovery).and_then(|(remove, recovery)| {
-                    self.identity.rotate(remove, generation, devices, &recovery)
-                });
-                if let Some(rotate) = rotate {
-                    self.send(&rotate);
+                let identity = &self.identity;
+                let renew = match (&self.words, self.removing.zip(recovery)) {
+                    (Some(words), _) => identity.set_recovery(words, generation, devices),
+                    (None, Some((remove, recovery))) => {
+                        identity.rotate(remove, generation, devices, &recovery)
+                    }
+                    (None, None) => None,
+                };
+                if let Some(renew) = renew {
+                    self.send(&renew);
                 }
             }
             ToClient::Rekeyed { wrapped } => {
@@ -749,7 +761,7 @@ impl Cloud {
             }
             ToClient::Unproven => {
                 self.proof = None;
-                self.removing = None;
+                (self.removing, self.words) = (None, None);
                 if self.leaving == Some(Leaving::Deleted) {
                     (self.leaving, self.undone) = (None, true);
                 }
@@ -1307,7 +1319,7 @@ impl Cloud {
     /// ほかの端末を外す。残りの端末と復元コードに新しい主鍵を渡し、外した端末の鍵では、このあと書いたものを
     /// 読めなくする。
     pub fn remove_device(&mut self, id: u64) {
-        self.removing = Some(id);
+        (self.removing, self.words) = (Some(id), None);
         self.send(&ToServer::RemoveDevice(id));
     }
 
@@ -1345,7 +1357,7 @@ impl Cloud {
     ///
     /// 24語を盗まれると、だれも承認しないまま端末が加わる。
     fn hear_devices(&mut self, devices: Vec<Device>, cx: &mut Context<Self>) {
-        self.devices = devices;
+        (self.gone, self.devices) = devices.into_iter().partition(|device| device.gone);
         let (known, _) = self.tell_apart(cx);
         host::get(cx).save(&self.known_devices(), &known);
         self.compare_devices(cx);
@@ -1359,14 +1371,15 @@ impl Cloud {
 
     fn tell_apart(&self, cx: &App) -> (String, Vec<u64>) {
         let before = host::get(cx).load(&self.known_devices());
-        let now: Vec<_> = self.devices.iter().map(|device| device.id).collect();
+        let now = self.devices.iter().chain(&self.gone);
+        let now: Vec<_> = now.map(|device| (device.id, device.gone)).collect();
         tell_apart(before.as_deref(), &now, self.me())
     }
 
-    /// 知らないうちに加わった端末の、番号と名前。
-    pub fn strangers(&self) -> impl Iterator<Item = (u64, &str)> {
-        let strangers = self.strangers.iter();
-        strangers.filter_map(|id| Some((*id, self.device_name(*id)?)))
+    /// 知らないうちに加わった端末。もう外れたものもある。
+    pub fn strangers(&self) -> impl Iterator<Item = &Device> {
+        let devices = self.devices.iter().chain(&self.gone);
+        devices.filter(|device| self.strangers.contains(&device.id))
     }
 
     /// 端末を、利用者が知っているものとして覚える。
@@ -1374,7 +1387,8 @@ impl Cloud {
         let host = host::get(cx);
         let name = self.known_devices();
         if let Some(known) = host.load(&name) {
-            host.save(&name, &format!("{known} {id:x}"));
+            let gone = self.gone.iter().any(|device| device.id == id);
+            host.save(&name, &format!("{known} {}", known_as(id, gone)));
         }
         self.strangers.retain(|each| *each != id);
         cx.notify();
@@ -1385,10 +1399,11 @@ impl Cloud {
         self.recovery == Some(sha256(&recovery.signer().public()))
     }
 
-    /// 復元コードを替える。
+    /// 復元コードを替える。前の24語で開けるものからは、このあとのものを読めないように、主鍵も新しくする。
     pub fn set_recovery(&mut self, recovery: &Recovery) {
         self.renewing = Some(sha256(&recovery.signer().public()));
-        self.send(&self.identity.set_recovery(recovery));
+        (self.words, self.removing) = (Some(recovery.clone()), None);
+        self.send(&ToServer::AskHolders);
     }
 
     /// クラウドにある復元コードの照合値が届いた。前に見たものと違えば、利用者に知らせる。
@@ -1614,17 +1629,32 @@ impl Cloud {
     }
 }
 
+/// 知っている端末として覚える形。外れたものは分けて、同じ番号でまた加わったら知らせられるようにする。
+fn known_as(id: u64, gone: bool) -> String {
+    format!("{id:x}{}", if gone { "-" } else { "" })
+}
+
 /// 前に覚えた端末と比べて、これから覚えるものと、知らない端末に分ける。初めて見るときは、すべて知っているものとする。
-fn tell_apart(before: Option<&str>, now: &[u64], me: u64) -> (String, Vec<u64>) {
-    let before = before.map(|before| {
-        let ids = before.split_whitespace();
-        ids.filter_map(|id| u64::from_str_radix(id, 16).ok())
-            .collect::<HashSet<_>>()
-    });
-    let is_known = |id: &u64| *id == me || before.as_ref().is_none_or(|known| known.contains(id));
-    let (known, strangers): (Vec<_>, _) = now.iter().partition(|id| is_known(id));
-    let known: Vec<_> = known.iter().map(|id: &u64| format!("{id:x}")).collect();
-    (known.join(" "), strangers)
+///
+/// `now` は、端末の番号と、もう外れたか。
+fn tell_apart(before: Option<&str>, now: &[(u64, bool)], me: u64) -> (String, Vec<u64>) {
+    let before = before.map(|before| before.split_whitespace().collect::<HashSet<_>>());
+    let is_known = |(id, gone): &(u64, bool)| {
+        let knows = |gone| {
+            let known = before.as_ref();
+            known.is_none_or(|known| known.contains(&*known_as(*id, gone)))
+        };
+        *id == me || knows(false) || *gone && knows(true)
+    };
+    let (known, strangers): (Vec<_>, Vec<_>) = now.iter().partition(|device| is_known(device));
+    let known: Vec<_> = known
+        .iter()
+        .map(|(id, gone)| known_as(*id, *gone))
+        .collect();
+    (
+        known.join(" "),
+        strangers.iter().map(|(id, _)| *id).collect(),
+    )
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1637,12 +1667,21 @@ mod tests {
 
     #[test]
     fn only_devices_added_later_are_strangers() {
-        let (known, strangers) = tell_apart(None, &[1, 2], 1);
+        let tell = |before: Option<&str>, now: &[u64], gone: &[u64]| {
+            let now = now.iter().map(|id| (*id, false));
+            let now: Vec<_> = now.chain(gone.iter().map(|id| (*id, true))).collect();
+            tell_apart(before, &now, 1)
+        };
+        let (known, strangers) = tell(None, &[1, 2], &[]);
         assert_eq!((&*known, strangers), ("1 2", vec![]));
-        let (known, strangers) = tell_apart(Some(&known), &[1, 2, 31], 1);
+        let (known, strangers) = tell(Some(&known), &[1, 2, 31], &[]);
         assert_eq!((&*known, strangers), ("1 2", vec![31]));
+        // 知っている端末が外れても知らせず、知らないうちに来て外れたものは知らせる。
+        let (known, strangers) = tell(Some(&known), &[1], &[2, 31]);
+        assert_eq!((&*known, strangers), ("1 2-", vec![31]));
         // 外した端末がまた加わったら、もう一度知らせる。
-        let (known, _) = tell_apart(Some(&known), &[1], 1);
-        assert_eq!(tell_apart(Some(&known), &[1, 2], 1).1, vec![2]);
+        assert_eq!(tell(Some(&known), &[1, 2], &[]).1, vec![2]);
+        let (known, _) = tell(Some(&known), &[1], &[]);
+        assert_eq!(tell(Some(&known), &[1, 2], &[]).1, vec![2]);
     }
 }

@@ -29,10 +29,10 @@ use tokio::{
 
 use crate::{
     flow::Flows,
-    ledger::{Ledger, Never, Next},
+    ledger::{DOCS, Ledger, Never, Next},
     login::{Login, Session, is_proven},
     meter::{Quotas, Reader},
-    store::{Added, Replaced, Store, Words},
+    store::{Added, Renewed, Replaced, Store, Words},
 };
 
 /// 1つのアカウントで、同時につなげる数。
@@ -386,11 +386,6 @@ impl Room {
         }
     }
 
-    fn take_ask(&mut self, id: u64) -> Option<Ask> {
-        let at = self.asks.iter().position(|ask| ask.request.id == id)?;
-        Some(self.asks.swap_remove(at))
-    }
-
     fn end_ask(&self, ask: &Ask, approved: bool) {
         let id = ask.request.id;
         self.tell_known(&ToClient::AskEnded { id, approved });
@@ -501,7 +496,7 @@ impl Hub {
                         }
                         self.quotas
                             .has_read(&readers.0, overview.ledger.space, overview.size);
-                        self.store.see(&account, device);
+                        self.store.see(&account, device, &login.id);
                         inside.space = overview.ledger.space;
                         let now = Instant::now();
                         inside.asks.retain(|ask| ask.until > now);
@@ -580,7 +575,19 @@ impl Hub {
         if room.link(seat.id).is_none_or(|link| link.device.is_none()) {
             return Err(Leave::Refused(Refusal::Removed));
         }
-        within(self.take_in_room(seat, me, room, message)).await
+        let removes = matches!(
+            message,
+            ToServer::RemoveDevice(_)
+                | ToServer::Rotate { .. }
+                | ToServer::SetRecovery { .. }
+                | ToServer::DeleteAccount
+        );
+        let taken = within(self.take_in_room(seat, me, room, message)).await;
+        if removes && matches!(taken, Err(Leave::Trouble(_))) {
+            // 外せたか分からない。全員につなぎ直してもらい、データベースのとおりにする。
+            seat.room.lock().await.links.iter().for_each(Link::cut);
+        }
+        taken
     }
 
     async fn take_in_room(
@@ -631,6 +638,10 @@ impl Hub {
                 let space = room.going.take(usize::try_from(most).unwrap_or(usize::MAX));
                 let mut space = space.ok_or(Leave::Refused(Refusal::TooMany))?;
                 if !self.quotas.may_read(&reader, room.space, most) {
+                    return Err(Leave::Refused(Refusal::TooMany));
+                }
+                // 無い文書を開き続けて、覚えておくものを増やさせない。
+                if !here && room.flows.count(seat.id) >= DOCS {
                     return Err(Leave::Refused(Refusal::TooMany));
                 }
                 let mut opened = Opened::default();
@@ -822,45 +833,24 @@ impl Hub {
                 let devices = self.store.devices(account).await?;
                 room.tell_known(&ToClient::Devices(devices));
             }
-            ToServer::RemoveDevice(_) => self.tell_holders(&room, seat).await?,
+            ToServer::RemoveDevice(_) | ToServer::AskHolders => {
+                self.tell_holders(&room, seat).await?
+            }
             ToServer::Rotate {
                 remove,
                 generation,
                 devices,
                 recovery,
             } => {
-                let given = devices.iter().filter_map(|(_, given)| given.as_ref());
-                if given
-                    .chain([&recovery])
-                    .any(|given| given.wrapped.len() > WRAPPED)
-                {
+                if recovery.wrapped.len() > WRAPPED {
                     return Err(Leave::Refused(Refusal::Broken));
                 }
-                let holders = self.store.holders(account).await?;
-                let left = holders.devices.iter().map(|(id, _)| *id);
-                let left: HashSet<_> = left.filter(|id| *id != remove).collect();
-                let given: HashSet<_> = devices.iter().map(|(id, _)| *id).collect();
-                // 相手を尋ねてから、端末が加わるか外れるかした。ここで進めると、加わった端末が開けなくなる。
-                if remove == me
-                    || generation != holders.generation
-                    || given != left
-                    || holders.recovery.is_none()
-                {
+                if remove == me {
                     return self.tell_holders(&room, seat).await;
                 }
-                let rotating = self.store.rotate(account, remove, &devices, &recovery);
-                rotating.await?;
-                room.remove(Some(remove), Refusal::Removed);
-                for (device, given) in devices {
-                    let Some(Given { wrapped, .. }) = given else {
-                        room.remove(Some(device), Refusal::Removed);
-                        continue;
-                    };
-                    let links = room.links.iter().filter(|link| link.device == Some(device));
-                    room.tell(links, &ToClient::Rekeyed { wrapped });
-                }
-                let devices = self.store.devices(account).await?;
-                room.tell_known(&ToClient::Devices(devices));
+                let renewed = Renewed::Removed(remove, &recovery);
+                self.rotate(seat, &mut room, generation, renewed, devices)
+                    .await?;
             }
             ToServer::Register(holder) => {
                 check_holder(&holder)?;
@@ -871,16 +861,21 @@ impl Hub {
                 wrapped,
                 holder,
                 generation,
+                devices,
             } => {
                 check_sizes(&public, &wrapped)?;
                 check_holder(&holder)?;
-                // 行き違いに主鍵が新しくなった。前の主鍵を預かると、24語で新しいものを読めなくなる。
-                if generation != self.store.generation(account).await? {
-                    return Ok(());
+                let renewed = Renewed::Words {
+                    public: &public,
+                    wrapped: &wrapped,
+                    holder: &holder,
+                };
+                if self
+                    .rotate(seat, &mut room, generation, renewed, devices)
+                    .await?
+                {
+                    room.tell_known(&ToClient::Recovery(sha256(&public)));
                 }
-                let setting = self.store.set_recovery(account, &public, &wrapped, &holder);
-                setting.await?;
-                room.tell_known(&ToClient::Recovery(sha256(&public)));
             }
             ToServer::DeleteAccount => {
                 self.store.delete_account(account).await?;
@@ -927,24 +922,26 @@ impl Hub {
                     ask.until > Instant::now()
                         && (ask.request.route == Route::Scan || ask.approver == Some(seat.id))
                 };
-                let found = room
-                    .asks
-                    .iter()
-                    .any(|ask| ask.request.id == id && allowed(ask));
-                let Some(ask) = found.then(|| room.take_ask(id)).flatten() else {
+                let mut asks = room.asks.iter();
+                let found = asks.position(|ask| ask.request.id == id && allowed(ask));
+                let Some(at) = found else {
                     let approved = false;
                     reply(&room, &ToClient::AskEnded { id, approved });
                     return Ok(());
                 };
+                // データベースの返事が無いまま切れたときに、頼んだ端末を待たせ続けないように、頼みは最後に外す。
+                let now = self.store.generation(account).await?;
                 // 行き違いに主鍵が新しくなった。前の主鍵では、もう何も読めない。
-                if generation != self.store.generation(account).await? {
+                if generation != now {
+                    let ask = room.asks.swap_remove(at);
                     if let Some(link) = room.link(ask.from) {
                         link.send(&ToClient::Denied);
                     }
                     room.end_ask(&ask, false);
                     return Ok(());
                 }
-                let added = self.add(account, &ask).await?;
+                let added = self.add(account, &room.asks[at]).await?;
+                let ask = room.asks.swap_remove(at);
                 if let Some(refusal) = why(&added) {
                     if let Some(link) = room.link(ask.from) {
                         link.send(&ToClient::Refused(refusal));
@@ -1029,13 +1026,66 @@ impl Hub {
         Ok(())
     }
 
+    /// 主鍵を新しくして、残りの端末に渡す。渡す相手が変わっていたら、伝え直して `false` を返す。
+    async fn rotate(
+        &self,
+        seat: &Seat,
+        room: &mut Room,
+        generation: u64,
+        renewed: Renewed<'_>,
+        devices: Vec<(u64, Option<Given>)>,
+    ) -> Result<bool, Leave> {
+        let account = &seat.account;
+        let mut given = devices.iter().filter_map(|(_, given)| given.as_ref());
+        if given.any(|given| given.wrapped.len() > WRAPPED) {
+            return Err(Leave::Refused(Refusal::Broken));
+        }
+        let remove = match &renewed {
+            Renewed::Removed(remove, _) => Some(*remove),
+            Renewed::Words { .. } => None,
+        };
+        let holders = self.store.holders(account).await?;
+        let left = holders.devices.iter().map(|(id, _)| *id);
+        let left: HashSet<_> = left.filter(|id| Some(*id) != remove).collect();
+        let given: HashSet<_> = devices.iter().map(|(id, _)| *id).collect();
+        // 相手を尋ねてから、端末が加わるか外れるかした。ここで進めると、加わった端末が開けなくなる。
+        if generation != holders.generation
+            || given != left
+            || remove.is_some() && holders.recovery.is_none()
+        {
+            self.tell_holders(room, seat).await?;
+            return Ok(false);
+        }
+        let logins = self.store.rotate(account, renewed, &devices).await?;
+        if remove.is_some() {
+            room.remove(remove, Refusal::Removed);
+        }
+        for (device, given) in devices {
+            let Some(Given { wrapped, .. }) = given else {
+                room.remove(Some(device), Refusal::Removed);
+                continue;
+            };
+            let links = room.links.iter().filter(|link| link.device == Some(device));
+            room.tell(links, &ToClient::Rekeyed { wrapped });
+        }
+        // 端末はもう外れているので、ログインを終わらせられなくても続ける。
+        if !logins.is_empty()
+            && let Err(error) = self.store.end_logins(account, &logins).await
+        {
+            eprintln!("外した端末のログインを終わらせられませんでした：{error}");
+        }
+        let devices = self.store.devices(account).await?;
+        room.tell_known(&ToClient::Devices(devices));
+        Ok(true)
+    }
+
     async fn add(&self, account: &Account, ask: &Ask) -> Result<Added, Leave> {
         let device = NewDevice {
             id: ask.request.device,
             public: ask.request.public.clone(),
             label: ask.label.clone(),
         };
-        Ok(self.store.add_device(account, &device).await?)
+        Ok(self.store.add_device(account, &device, false).await?)
     }
 
     async fn take_stranger(&self, seat: &Seat, message: ToServer) -> Result<(), Leave> {
@@ -1090,7 +1140,7 @@ impl Hub {
                         wrapped,
                         given,
                     }) if verify(&public, SIGN_RECOVER, &message, &signature) => {
-                        let added = self.store.add_device(account, &device).await?;
+                        let added = self.store.add_device(account, &device, true).await?;
                         if let Some(refusal) = why(&added) {
                             ToClient::Refused(refusal)
                         } else {

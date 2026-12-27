@@ -20,7 +20,7 @@ use serde::{
 };
 
 /// 形を変えたら増やす。サーバーと違えば、画面を読み直してもらう。
-pub const VERSION: u16 = 8;
+pub const VERSION: u16 = 9;
 /// 端末から送る1つのかたまりの上限。これより大きいものは分けて送る。
 pub const CHUNK: usize = 64 << 10;
 /// 端末から送る1つの全体の上限。
@@ -128,6 +128,8 @@ pub enum ToServer {
     /// 端末を外す。自分なら、すぐに外れる。ほかの端末なら、新しい主鍵を渡す相手（[`ToClient::Holders`]）が
     /// 返るので、[`ToServer::Rotate`] で外す。
     RemoveDevice(u64),
+    /// 新しい主鍵を渡す相手（[`ToClient::Holders`]）を尋ねる。[`ToServer::SetRecovery`] の前に送る。
+    AskHolders,
     /// 端末 `remove` を外し、残りに新しい主鍵を渡す。
     Rotate {
         remove: u64,
@@ -140,13 +142,17 @@ pub enum ToServer {
     },
     /// この端末が、新しい主鍵を受け取る鍵。
     Register(Holder),
-    /// 復元コードを作り直した。
+    /// 復元コードを作り直した。主鍵も新しくし、すべての端末に渡す。
     SetRecovery {
         public: Vec<u8>,
+        /// 新しい主鍵を、新しい復元コードで包んだもの。
         wrapped: Vec<u8>,
         holder: Holder,
-        /// 包んだ主鍵の世代。
+        /// いまの主鍵の世代。ほかの端末が先に新しくしていたら断られる。
         generation: u64,
+        /// この端末を含む、すべての端末。渡せなかった端末は `None` で、外れる。
+        #[serde(deserialize_with = "few::<_, _, DEVICES>")]
+        devices: Vec<(u64, Option<Given>)>,
     },
     /// アカウントとクラウドの中身を、すべて消す。
     DeleteAccount,
@@ -231,8 +237,10 @@ pub struct Usage {
 pub struct Device {
     pub id: u64,
     pub label: String,
-    /// 最後につないだ時刻（1970年からの秒）。
+    /// 最後につないだ時刻（1970年からの秒）。外れた端末なら、外れた時刻。
     pub seen: u64,
+    /// 復元コードで加わり、もう外れた。だれも承認していないので、いたことを伝える。
+    pub gone: bool,
 }
 
 /// 封をしたまとまりの照合値。
@@ -335,13 +343,13 @@ pub enum ToClient {
     Devices(Vec<Device>),
     /// 復元コードが替わった。
     Recovery([u8; 32]),
-    /// 端末を外すときに、新しい主鍵を渡す相手。
+    /// 端末を外すか復元コードを替えるときに、新しい主鍵を渡す相手。
     Holders {
         generation: u64,
         devices: Vec<(u64, Option<Holder>)>,
         recovery: Option<Holder>,
     },
-    /// 端末が外れ、主鍵が新しくなった。この端末に宛てて包まれている。このあとに届くものは、新しい主鍵で読む。
+    /// 端末が外れるか復元コードが替わり、主鍵が新しくなった。この端末に宛てて包まれている。このあとに届くものは、新しい主鍵で読む。
     Rekeyed {
         wrapped: Vec<u8>,
     },
