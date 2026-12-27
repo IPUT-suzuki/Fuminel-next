@@ -24,12 +24,26 @@ async function resume(page) {
 
 /** 執筆面に見えている本文。 */
 async function shown(page) {
-  await type(page, 700, 500, '')
+  // WebKit は、空の字を入れると、終わりの改行を消す。押すだけにする。
+  await page.mouse.click(700, 500)
+  await page.waitForTimeout(500)
   await page.evaluate(() => (globalThis.copied = ''))
   await shortcut(page, 'a')
   await shortcut(page, 'c')
   await page.waitForTimeout(200)
   return page.evaluate(() => globalThis.copied)
+}
+
+/** 名前が `name` で始まる文書を、クラウドに送り終えたか。記録の9バイト目が、送っていない変更があるか。 */
+function sent(page, name) {
+  return page.evaluate(async (name) => {
+    const done = (request) => new Promise((resolve) => (request.onsuccess = () => resolve(request.result)))
+    const base = await done(indexedDB.open('fuminel'))
+    const store = base.transaction('parts').objectStore('parts')
+    const notes = await done(store.getAll(IDBKeyRange.bound(`synced/${name}`, `synced/${name}~`)))
+    base.close()
+    return notes.length > 0 && notes.every((note) => note[8] === 0)
+  }, name)
 }
 
 /**
@@ -94,14 +108,21 @@ const tests = {
     }
     for (const [how, go] of Object.entries(leave)) {
       await page.waitForTimeout(1000)
-      await page.keyboard.insertText(how)
-      await page.waitForTimeout(100)
+      // 遅い機械では、閉じる前にふつうの保存が済むことがある。控えだけに残っている所で閉じる。
+      let text
+      for (let time = 0; ; time++) {
+        text = `${how}${time}`
+        await page.keyboard.insertText(text)
+        await page.waitForTimeout(100)
+        if (!(await kept(page, text))) break
+        assert(time < 9, `${how}：閉じる前に、いつも残ってしまう`)
+      }
       page = await go(page)
       await ready(page)
       await resume(page)
-      await until(`${how}直前に書いた文が残る`, () => kept(page, how))
-      const text = await shown(page)
-      assert.equal(text.split(how).length, 2, text)
+      await until(`${how}直前に書いた文が残る`, () => kept(page, text))
+      const all = await shown(page)
+      assert.equal(all.split(text).length, 2, all)
       await until('控えが消える', () => page.evaluate(() => !Object.keys(localStorage).some((name) => name.includes('draft'))))
       await page.keyboard.press('End')
     }
@@ -253,9 +274,48 @@ const chromiumTests = {
     await compose('いろはにほへと', '縦書きの次の行', (at) => at.vertical && wrapped(at))
     await commit('')
 
-    // 作品を削除する窓の、作品名の欄。本棚を一覧にしてから開く。
+    /** `x`・`y` を押して、動きが止まるのを待つ。 */
+    const press = async (x, y, options) => {
+      await page.mouse.click(x, y, options)
+      await page.waitForTimeout(800)
+    }
+    // 話の名前を変える欄。
+    await press(150, 171, { button: 'right' })
+    await press(215, 229)
+    await compose('か', '話の名前', within(55, 75, 190, 215))
+    await commit('か')
+    await page.keyboard.press('Enter')
+
+    // 新しい資料の、名前の欄。
+    await press(19, 97)
+    await press(120, 98)
+    await compose('か', '資料の名前', within(55, 75, 157, 180))
+    await commit('か')
+    await page.keyboard.press('Enter')
+
+    // 付箋。設定でプラグインをオンにし、右の端の束から引き出す。
+    await press(19, 657)
+    await press(120, 158)
+    await press(641, 174)
+    await press(19, 58)
+    await page.mouse.move(1092, 500)
+    await page.waitForTimeout(700)
+    await page.mouse.move(1080, 505)
+    await page.mouse.down()
+    await page.mouse.move(850, 300, { steps: 15 })
+    await page.mouse.up()
+    await page.waitForTimeout(900)
+    await compose('か', '付箋', within(815, 835, 308, 330))
+    await commit('か')
+
+    // 本棚の検索。
     await shortcut(page, 'o')
     await page.waitForTimeout(900)
+    await press(390, 314)
+    await compose('か', '本棚の検索', within(315, 335, 295, 318))
+    await commit('')
+
+    // 作品を削除する窓の、作品名の欄。本棚を一覧にしてから開く。
     await page.mouse.click(537, 313)
     await page.waitForTimeout(700)
     await page.mouse.click(700, 428, { button: 'right' })
@@ -263,6 +323,46 @@ const chromiumTests = {
     await page.mouse.click(735, 517)
     await page.waitForTimeout(700)
     await compose('か', '削除する作品の名前', within(360, 400, 360, 405))
+  },
+
+  async '画面の版が替わっても、出たときに読んだ書体が残る'({ page }) {
+    await page.evaluate(() => navigator.serviceWorker.ready)
+    const kept = await page.evaluate(async () => {
+      const fonts = (await caches.keys()).find((name) => name.startsWith('fuminel-fonts-'))
+      await (await caches.open(fonts)).put('./more', new Response('書体'))
+      await caches.open('fuminel-0123456789abcdef')
+      await caches.open('fuminel-fonts-0123456789abcdef')
+      await (await navigator.serviceWorker.ready).unregister()
+      return fonts
+    })
+    await page.reload()
+    await ready(page)
+    await until('前の版のファイルと、替わった書体は消える', () => {
+      return page.evaluate(async () => !(await caches.keys()).some((name) => name.endsWith('0123456789abcdef')))
+    })
+    assert(await page.evaluate(async (fonts) => !!(await (await caches.open(fonts)).match('./more')), kept))
+  },
+
+  async '混んでいて断られても、端末に空きが無くても開ける'({ page, context }) {
+    await page.evaluate(() => navigator.serviceWorker.ready)
+    const [worker] = context.serviceWorkers()
+    await worker.evaluate(() => {
+      globalThis.asked = fetch
+      globalThis.fetch = async () => new Response('', { status: 429 })
+    })
+    await page.reload()
+    await ready(page)
+    await worker.evaluate(async () => {
+      globalThis.fetch = asked
+      Cache.prototype.put = async () => {
+        throw new DOMException('', 'QuotaExceededError')
+      }
+      for (const name of await caches.keys()) await caches.delete(name)
+    })
+    await page.reload()
+    await ready(page)
+    // 何も残せていないまま、開けた。
+    assert(!(await page.evaluate(() => caches.match(document.querySelector('script[src*="main.js"]').src))))
   },
 
   async '変換している間に、ほかのタブが書いた文が残る'({ page, context, url }) {
@@ -363,8 +463,7 @@ const cloudTests = {
         await page.waitForTimeout(400)
       }
     })()
-    await page.waitForTimeout(1500)
-    assert.match(await shown(other), /名前はまだ無い。\nとんと/)
+    await until('残す前の文が、2台目に出る', async () => /名前はまだ無い。\nとんと/.test(await shown(other)))
     assert.equal(await kept(other, 'とんと'), false)
     await writing
     await until('書き終えた文が、2台目に届く', () => kept(other, 'とんと見当がつかぬ'))
@@ -376,8 +475,7 @@ const cloudTests = {
     await until('手元に残る', () => kept(page, 'どこで生れたか'))
     await type(other, 700, 300, 'ニャーニャー')
     await until('手元に残る', () => kept(other, 'ニャーニャー'))
-    // 送り終えるのを待つ。
-    await other.waitForTimeout(3000)
+    await until('ほかの端末が書いた文を送り終える', () => sent(other, 'work-'))
     await context.setOffline(false)
     for (const one of [page, other]) {
       await until('オフラインで書いた分も、バージョンに残る', async () => {
@@ -432,23 +530,32 @@ const cloudTests = {
     await other.keyboard.insertText('無題の作品')
     await other.keyboard.press('Enter')
     await until('消した端末から消える', async () => !(await kept(other, '人間というもの')))
-    // 消したことを送り終えるのを待つ。
-    await other.waitForTimeout(3000)
+    await until('消したことを送り終える', () => sent(other, 'library'))
     await context.setOffline(false)
-    await page.waitForTimeout(5000)
+    await until('消された作品の名前が、端末に残る', () => page.evaluate(async () => {
+      const done = (request) => new Promise((resolve) => (request.onsuccess = () => resolve(request.result)))
+      const base = await done(indexedDB.open('fuminel'))
+      const names = await done(base.transaction('parts').objectStore('parts').getAllKeys())
+      base.close()
+      return names.some((name) => /^summary\/.*\/name$/.test(name))
+    }))
     await page.reload()
     await ready(page)
-    await page.waitForTimeout(2000)
+    let saved
+    page.once('download', (download) => (saved = download))
+    await until('お知らせから書き出せる', async () => {
+      await page.mouse.click(130, 632)
+      await page.waitForTimeout(1000)
+      return saved
+    })
     await shot('cloud-gone')
-    const saving = page.waitForEvent('download')
-    await page.mouse.click(130, 632)
-    assert.match(await readFile(await (await saving).path(), 'utf8'), /煮て食う/)
+    assert.match(await readFile(await saved.path(), 'utf8'), /煮て食う/)
     await page.mouse.click(385, 493)
     await until('閉じると消える', async () => !(await kept(page, '煮て食う')))
   },
 
   async 'ログアウトするときに、送り終えた作品だけを端末から消せる'({ open, shot }) {
-    for (const sent of [true, false]) {
+    for (const all of [true, false]) {
       const page = await open()
       await logIn(page, `${crypto.randomUUID()}@example.com`, 1)
       await page.mouse.click(722, 494)
@@ -477,16 +584,21 @@ const cloudTests = {
       await page.waitForTimeout(500)
       await page.mouse.click(998, 555)
       // 窓を開くと、すぐに送り始める。送り終えるまでは選べない。
-      await page.waitForTimeout(5000)
+      await until('書いた文を送り終える', () => sent(page, 'work-'))
+      await page.waitForTimeout(1000)
       await page.mouse.click(349, 253)
       await type(page, 550, 360, record)
-      if (!sent) await page.evaluate(unsend)
-      await shot(`cloud-sign-out-${sent}`, page)
+      if (!all) await page.evaluate(unsend)
+      await shot(`cloud-sign-out-${all}`, page)
       await page.mouse.click(716, 483)
       await until('鍵が消える', () => page.evaluate(signedOut))
-      await page.waitForTimeout(3000)
-      await shot(`cloud-signed-out-${sent}`, page)
-      assert.equal(await kept(page, '吾輩は猫である。'), !sent)
+      if (all) await until('送り終えた作品が消える', async () => !(await kept(page, '吾輩は猫である。')))
+      else {
+        // 消えないことは、少し待って確かめる。
+        await page.waitForTimeout(3000)
+        assert(await kept(page, '吾輩は猫である。'))
+      }
+      await shot(`cloud-signed-out-${all}`, page)
     }
   },
 }
