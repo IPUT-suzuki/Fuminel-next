@@ -312,7 +312,7 @@ const chromiumTests = {
     // 新しい資料の、名前の欄。
     await press(19, 97)
     await press(120, 98)
-    await compose('か', '資料の名前', within(55, 75, 157, 180))
+    await compose('か', '資料の名前', within(55, 95, 157, 215))
     await commit('か')
     await page.keyboard.press('Enter')
 

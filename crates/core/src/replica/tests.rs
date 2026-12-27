@@ -694,6 +694,57 @@ fn deleting_keeps_no_version_and_can_be_undone() {
     assert_eq!(b.state().snapshots().count(), 0);
 }
 
+/// フォルダは、中のフォルダと資料ごと消え、丸ごと戻る。
+#[test]
+fn a_folder_goes_and_comes_back_with_everything_inside() {
+    let (mut server, mut a, mut b) = work();
+    for (id, parent) in [
+        (20, Parent::Materials),
+        (21, Parent::Folder(20)),
+        (22, Parent::Folder(21)),
+    ] {
+        a.add(id, parent);
+        if id < 22 {
+            a.set(id, Field::Folder, Some(Value::Flag(true)));
+        }
+    }
+    a.edit(22, &[], "左利き");
+    let version = a.keep();
+    let before = a.state().children();
+    let deleted = a.delete(20).unwrap();
+    settle(&mut server, [&mut a, &mut b]);
+    assert!([20, 21, 22].iter().all(|id| b.state().erased(*id)));
+    a.undelete(deleted);
+    settle(&mut server, [&mut a, &mut b]);
+    assert_eq!(
+        (b.state().children(), b.text(22)),
+        (before.clone(), "左利き".into())
+    );
+
+    // 中のものを消したあとでフォルダも消していたら、入っていたフォルダも戻す。
+    let deleted = a.delete(22).unwrap();
+    b.delete(20);
+    settle(&mut server, [&mut a, &mut b]);
+    a.undelete(deleted);
+    settle(&mut server, [&mut a, &mut b]);
+    assert_eq!(
+        (b.state().children(), b.text(22)),
+        (before, "左利き".into())
+    );
+
+    // 消されたフォルダに入れたら、フォルダが戻る。
+    a.delete(20);
+    settle(&mut server, [&mut a, &mut b]);
+    a.add(23, Parent::Folder(21));
+    settle(&mut server, [&mut a, &mut b]);
+    assert!(b.state().flag(21, Field::Folder));
+    assert_eq!(b.state().place(21).unwrap().0, &Parent::Materials);
+    // バージョンの資料だけを戻しても、フォルダの中に戻る。
+    a.restore_version(version, Some(22));
+    settle(&mut server, [&mut a, &mut b]);
+    assert_eq!(b.state().place(22).unwrap().0, &Parent::Folder(21));
+}
+
 /// 離れて話を消すか、消された話に書いていた。どちらも、オンラインに合わせる。
 #[test]
 fn deleting_and_writing_away_follow_the_cloud() {
@@ -1307,6 +1358,7 @@ fn what_is_deleted_is_not_left_anywhere() {
 #[test]
 fn erasing_in_any_order_ends_in_the_same_state() {
     const CHAPTERS: std::ops::Range<Id> = 1..4;
+    const FOLDERS: std::ops::Range<Id> = 30..33;
     let mut erased = 0;
     for seed in 0..1500_u64 {
         let mut state = seed;
@@ -1323,14 +1375,34 @@ fn erasing_in_any_order_ends_in_the_same_state() {
         for step in 0..100 {
             let replica = &mut replicas[random(3)];
             replica.set_now(step * 100_000);
-            let ids: Vec<Id> = CHAPTERS.chain(10..18).collect();
+            let ids: Vec<Id> = CHAPTERS
+                .chain(10..18)
+                .chain(FOLDERS)
+                .chain(33..36)
+                .collect();
             let id = ids[random(ids.len())];
             let place = |chapter: usize| Parent::Node(chapter as Id + CHAPTERS.start);
-            let is_episode = !CHAPTERS.contains(&id);
+            let is_episode = (10..18).contains(&id);
+            let is_material = id >= FOLDERS.start;
+            // フォルダどうしを、互いの中に入れることもある。
+            let shelf = |at: usize| match at {
+                0 => Parent::Materials,
+                at => Parent::Folder(at as Id - 1 + FOLDERS.start),
+            };
             let lives = replica.state().place(id).is_some();
             match random(13) {
                 0 | 1 if is_episode && !lives => {
                     replica.add(id, place(random(3)));
+                }
+                0 | 1 if is_material && !lives => {
+                    replica.add(id, shelf(random(4)));
+                    if FOLDERS.contains(&id) {
+                        replica.set(id, Field::Folder, Some(Value::Flag(true)));
+                    }
+                }
+                2 if is_material && lives => {
+                    let place = Value::Place(shelf(random(4)), Order::between(None, None));
+                    replica.set(id, Field::Place, Some(place));
                 }
                 2 if is_episode && lives => {
                     let order = Order::between(None, None);
@@ -1391,12 +1463,12 @@ fn erasing_in_any_order_ends_in_the_same_state() {
                 .chain(10..18)
                 .filter(|id| state.erased(*id))
                 .count();
-            // どの話も、章の中に見える。
+            // どの話も章の中に、どの資料もフォルダの中に見える。
             for parent in state.children().into_keys() {
-                let Parent::Node(chapter) = parent else {
+                let Some(holder) = parent.holder() else {
                     continue;
                 };
-                assert!(state.place(chapter).is_some(), "種 {seed} 章 {chapter}");
+                assert!(state.place(holder).is_some(), "種 {seed} {parent:?}");
             }
         }
     }

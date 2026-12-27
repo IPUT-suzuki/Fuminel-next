@@ -380,7 +380,7 @@ impl Library {
             let contents = Contents::new(&replica);
             Some(Inside {
                 episodes: contents.episodes().count(),
-                materials: contents.materials.len(),
+                materials: contents.materials.iter().filter(|m| !m.folder).count(),
                 versions: replica.state().snapshots().count(),
             })
         })

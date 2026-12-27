@@ -39,8 +39,8 @@ pub enum Field {
     Wrote(u32),
     /// 消した。ほかの端末から遅れて届いた変更で戻らないように、これだけを残す。
     Erased,
-    /// 資料をまとめるカテゴリの名前。無ければ、どこにも入っていない。
-    Category,
+    /// 資料を入れるフォルダ。
+    Folder,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,8 +60,20 @@ pub enum Parent {
     Node(Id),
     /// プラグインのもの。中身はプラグインの id。
     Plugin(Arc<str>),
-    /// 作品の資料。
+    /// 作品の資料とフォルダ。
     Materials,
+    /// フォルダの中の資料とフォルダ。
+    Folder(Id),
+}
+
+impl Parent {
+    /// 入っている章かフォルダ。
+    pub fn holder(&self) -> Option<Id> {
+        match self {
+            Parent::Node(id) | Parent::Folder(id) => Some(*id),
+            _ => None,
+        }
+    }
 }
 
 /// 段落。
@@ -172,6 +184,24 @@ impl State {
             .collect()
     }
 
+    /// `id` の中にあるものすべて。フォルダなら、その中のフォルダの中も。`id` は入れない。
+    pub(crate) fn inside(&self, id: Id) -> Vec<Id> {
+        let children = self.children();
+        // 2台が互いの中に移すと、輪になる。
+        let mut found = vec![id];
+        let mut at = 0;
+        while let Some(id) = found.get(at).copied() {
+            for parent in [Parent::Node(id), Parent::Folder(id)] {
+                let ids = children.get(&parent).into_iter().flatten();
+                let new: Vec<Id> = ids.filter(|id| !found.contains(id)).copied().collect();
+                found.extend(new);
+            }
+            at += 1;
+        }
+        found.remove(0);
+        found
+    }
+
     /// 端末ごとの、1時間に書いた字数。
     pub fn wrote(&self) -> impl Iterator<Item = (u32, u64)> {
         self.fields
@@ -217,8 +247,8 @@ impl State {
         match op {
             Op::Set { id, .. } if self.erased(*id) => {}
             Op::Set { id, field, value } => {
-                if let Some(Value::Place(Parent::Node(chapter), _)) = value {
-                    self.revive(*chapter);
+                if let Some(Value::Place(parent, _)) = value {
+                    self.revive(parent);
                 }
                 match value {
                     Some(value) => self.fields.insert((*id, *field), value.clone()),
@@ -265,9 +295,7 @@ impl State {
 
     /// 中にあるものごと消す。
     fn delete(&mut self, id: Id) {
-        let inside = |child: &Id| matches!(self.place(*child), Some((Parent::Node(chapter), _)) if *chapter == id);
-        let ids: Vec<Id> = self.ids().filter(inside).collect();
-        for id in ids.into_iter().chain([id]) {
+        for id in self.inside(id).into_iter().chain([id]) {
             self.erase(id);
         }
     }
@@ -285,12 +313,20 @@ impl State {
         }
     }
 
-    /// 無い章に、話を入れる。話が見えなくならないように、章を戻す。
-    pub(crate) fn revive(&mut self, chapter: Id) {
-        if self.place(chapter).is_none() {
-            self.fields.remove(&(chapter, Field::Erased));
-            let place = Value::Place(Parent::Root, Order::default());
-            self.fields.insert((chapter, Field::Place), place);
+    /// 無い章に話を、無いフォルダに資料を入れる。入れたものが見えなくならないように、章かフォルダを戻す。
+    pub(crate) fn revive(&mut self, parent: &Parent) {
+        let (id, place) = match parent {
+            Parent::Node(chapter) => (*chapter, Parent::Root),
+            Parent::Folder(folder) => (*folder, Parent::Materials),
+            _ => return,
+        };
+        if self.place(id).is_none() {
+            self.fields.remove(&(id, Field::Erased));
+            if place == Parent::Materials {
+                self.fields.insert((id, Field::Folder), Value::Flag(true));
+            }
+            let place = Value::Place(place, Order::default());
+            self.fields.insert((id, Field::Place), place);
         }
     }
 

@@ -79,16 +79,19 @@ impl State {
         Some(snapshot.open(|key| self.blobs.get(&key)))
     }
 
-    /// `id` と、その中にあるものと、入っている章だけを写す。
+    /// `id` と、その中にあるものと、入っている章かフォルダだけを写す。
     pub(crate) fn part_with(&self, id: Id) -> State {
-        let chapter = match self.place(id) {
-            Some((Parent::Node(chapter), _)) => Some(*chapter),
-            _ => None,
-        };
-        let inside = self.children().remove(&Parent::Node(id));
-        let ids: BTreeSet<Id> = inside.into_iter().flatten().chain([id]).collect();
+        let ids: BTreeSet<Id> = self.inside(id).into_iter().chain([id]).collect();
+        let mut holders = Vec::new();
+        let mut at = id;
+        while let Some(holder) = self.place(at).and_then(|(parent, _)| parent.holder())
+            && !holders.contains(&holder)
+        {
+            holders.push(holder);
+            at = holder;
+        }
         let mut part = State::default();
-        for of in ids.iter().copied().chain(chapter) {
+        for of in ids.iter().copied().chain(holders) {
             for field in self.fields_of(of) {
                 let value = self.fields[&(of, field)].clone();
                 part.fields.insert((of, field), value);
@@ -214,7 +217,7 @@ impl State {
 
     // --- 戻す ---
 
-    /// `from` にあるもの `id` を、文も含めて写す。入っている章が無ければ、それも写す。
+    /// `from` にあるもの `id` を、文も含めて写す。入っている章かフォルダが無ければ、それも写す。
     ///
     /// `only` なら、いまもあるものは、題名と文だけを替える。
     fn bring(&mut self, id: Id, from: &State, only: bool, (by, seq): (Id, u64)) {
@@ -238,12 +241,12 @@ impl State {
             };
             self.put(paragraph, new);
         }
-        if let Some((Parent::Node(chapter), _)) = self.place(id) {
-            let chapter = *chapter;
-            if self.place(chapter).is_none() && from.place(chapter).is_some() {
-                self.bring(chapter, from, false, (by, seq));
+        let parent = self.place(id).map(|(parent, _)| parent.clone());
+        if let Some((parent, holder)) = parent.and_then(|p| Some((p.clone(), p.holder()?))) {
+            if self.place(holder).is_none() && from.place(holder).is_some() {
+                self.bring(holder, from, false, (by, seq));
             }
-            self.revive(chapter);
+            self.revive(&parent);
         }
     }
 
@@ -251,9 +254,8 @@ impl State {
         if let Some(id) = only {
             if from.place(id).is_some() && !self.locked(id) {
                 self.bring(id, from, true, at);
-                // 章なら、いまは無い話も戻す。
-                let inside = from.children().remove(&Parent::Node(id));
-                for id in inside.into_iter().flatten() {
+                // 章かフォルダなら、いまは無い中のものも戻す。
+                for id in from.inside(id) {
                     if self.place(id).is_none() {
                         self.bring(id, from, true, at);
                     }

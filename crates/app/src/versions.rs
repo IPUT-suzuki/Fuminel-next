@@ -20,6 +20,7 @@ use crate::{
     display::Display,
     frame::{is_compact, page_frame},
     library::date_label,
+    materials::{DEEPEST, STEP},
     outline::{Outline, Revised, row_name},
     rare,
     recovery::{actions, note},
@@ -236,10 +237,10 @@ impl Versions {
     fn inside(&self, contents: &Contents, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let muted = cx.theme().text_muted;
         let reading = self.reading.as_ref().map(|(id, _)| *id);
-        let entry = |id: Id, icon: Icon, name: SharedString, cx: &mut Context<Self>| {
+        let entry = |id: Id, left: f32, icon: Icon, name: SharedString, cx: &mut Context<Self>| {
             ListRow::new(("inside", id))
                 .selected(reading == Some(id))
-                .pl(px(38.))
+                .pl(px(left))
                 .child(icon.size(px(14.)).color(muted))
                 .child(row_name(name))
                 .on_click(cx.listener(move |versions, _, _, cx| versions.read(id, cx)))
@@ -255,12 +256,21 @@ impl Versions {
             for episode in &chapter.episodes {
                 let id = episode.entry.id;
                 let icon = Icon::new(IconName::FileText);
-                rows.push(entry(id, icon, contents.name(id), cx));
+                rows.push(entry(id, 38., icon, contents.name(id), cx));
             }
         }
         for material in &contents.materials {
-            let icon = Icon::path(NOTEBOOK);
-            rows.push(entry(material.entry.id, icon, material.name(), cx));
+            let (id, name) = (material.entry.id, material.name());
+            let left = 24. + STEP * material.depth.min(DEEPEST) as f32;
+            if material.folder {
+                let row = ListRow::new(("inside", id))
+                    .pl(px(left))
+                    .child(Icon::new(IconName::Folder).size(px(14.)).color(muted))
+                    .child(row_name(name));
+                rows.push(row.into_any_element());
+            } else {
+                rows.push(entry(id, left, Icon::path(NOTEBOOK), name, cx));
+            }
         }
         if rows.is_empty() {
             rows.push(PanelNote::new("章も資料もありません。").into_any_element());

@@ -1,12 +1,15 @@
 //! 作品の章と話と資料。文書の中身から、画面に出す形を作る。
 
-use std::{cell::OnceCell, collections::HashMap};
+use std::{
+    cell::OnceCell,
+    collections::{HashMap, HashSet},
+};
 
 use fuminel_core::{Field, Id, Parent, Replica, State};
 use gpui::SharedString;
 
 /// 章と話と資料に共通のもの。
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Entry {
     pub id: Id,
     pub title: SharedString,
@@ -48,20 +51,23 @@ impl Episode {
     }
 }
 
-/// 題と本文だけの、自由に書けるもの。本文は、開いた欄が文書から読む。
-#[derive(PartialEq)]
+/// 自由に書ける資料か、資料を入れるフォルダ。本文は、開いた欄が文書から読む。
+#[derive(Clone, PartialEq)]
 pub(crate) struct Material {
     pub entry: Entry,
-    /// 入っているカテゴリ。空なら、どこにも入っていない。
-    pub category: SharedString,
+    pub folder: bool,
+    /// 入っているフォルダ。
+    pub within: Option<Id>,
+    /// いくつのフォルダの中にあるか。
+    pub depth: usize,
 }
 
 impl Material {
     pub fn name(&self) -> SharedString {
-        if self.entry.title.is_empty() {
-            "無題の資料".into()
-        } else {
-            self.entry.title.clone()
+        match (self.entry.title.is_empty(), self.folder) {
+            (true, true) => "無題のフォルダ".into(),
+            (true, false) => "無題の資料".into(),
+            _ => self.entry.title.clone(),
         }
     }
 }
@@ -87,7 +93,7 @@ fn name(title: &SharedString, index: usize, unit: &str) -> SharedString {
 #[derive(Default)]
 pub(crate) struct Contents {
     pub chapters: Vec<Chapter>,
-    /// 足した順に並べる。
+    /// 資料とフォルダ。フォルダのすぐ後ろに、その中のものを並べる。同じ所では、フォルダを先に、足した順に並べる。
     pub materials: Vec<Material>,
 }
 
@@ -156,14 +162,48 @@ impl Contents {
                 episodes: of(Parent::Node(id)).map(&mut episode).collect(),
             })
             .collect();
-        let materials = of(Parent::Materials).map(|id| {
-            let category = state.text(id, Field::Category).cloned();
-            Material {
-                entry: Entry::new(id, state),
-                category: category.map(SharedString::from).unwrap_or_default(),
-            }
+        let shelf = |within: Option<Id>, depth: usize| {
+            let parent = within.map_or(Parent::Materials, Parent::Folder);
+            let mut found: Vec<Material> = of(parent)
+                .map(|id| Material {
+                    entry: Entry::new(id, state),
+                    folder: state.flag(id, Field::Folder),
+                    within,
+                    depth,
+                })
+                .collect();
+            found.sort_by_key(|material| !material.folder);
+            found.reverse();
+            found
+        };
+        // 2台が互いの中に移して輪になったフォルダも、いちばん上に出す。
+        let lost = children.keys().filter_map(|parent| match parent {
+            Parent::Folder(id) => Some(*id),
+            _ => None,
         });
-        self.materials = materials.collect();
+        let mut lost: Vec<Id> = lost.collect();
+        let mut left = shelf(None, 0);
+        let mut seen = HashSet::new();
+        loop {
+            while let Some(material) = left.pop() {
+                let id = material.entry.id;
+                if seen.insert(id) {
+                    if material.folder {
+                        left.extend(shelf(Some(id), material.depth + 1));
+                    }
+                    self.materials.push(material);
+                }
+            }
+            let Some(id) = lost.pop() else { break };
+            if !seen.contains(&id) {
+                left.push(Material {
+                    entry: Entry::new(id, state),
+                    folder: true,
+                    within: None,
+                    depth: 0,
+                });
+            }
+        }
     }
 
     /// すべての章と話を、上から順に。
@@ -186,7 +226,8 @@ impl Contents {
     /// 話と資料の文を、名前を付けて1つにつなげる。
     pub fn plain(&self, replica: &Replica) -> String {
         let episodes = self.episodes().map(|(id, name, _)| (id, name));
-        let materials = self.materials.iter().map(|m| (m.entry.id, m.name()));
+        let materials = self.materials.iter().filter(|m| !m.folder);
+        let materials = materials.map(|m| (m.entry.id, m.name()));
         let texts = episodes.chain(materials);
         let texts = texts.map(|(id, name)| format!("■ {name}\n\n{}\n", replica.text(id)));
         texts.collect::<Vec<_>>().join("\n")
@@ -203,9 +244,24 @@ impl Contents {
         self.entries().chain(materials).find(|entry| entry.id == id)
     }
 
-    /// 資料か。
+    /// 資料かフォルダ。
+    pub fn material(&self, id: Id) -> Option<&Material> {
+        self.materials.iter().find(|m| m.entry.id == id)
+    }
+
+    /// 資料か。フォルダは入れない。
     pub fn is_material(&self, id: Id) -> bool {
-        self.materials.iter().any(|m| m.entry.id == id)
+        self.material(id).is_some_and(|material| !material.folder)
+    }
+
+    pub fn is_folder(&self, id: Id) -> bool {
+        self.material(id).is_some_and(|material| material.folder)
+    }
+
+    /// `id` が、`folder` か、その中にあるか。
+    pub fn is_under(&self, id: Id, folder: Id) -> bool {
+        let up = |id: &Id| self.material(*id)?.within;
+        std::iter::successors(Some(id), up).any(|id| id == folder)
     }
 
     /// 一覧に出す名前。
@@ -221,10 +277,7 @@ impl Contents {
                 .find(|(episode, ..)| *episode == id)
                 .map(|(_, name, _)| name)
         };
-        let material = || {
-            let mut materials = self.materials.iter();
-            materials.find(|m| m.entry.id == id).map(Material::name)
-        };
+        let material = || self.material(id).map(Material::name);
         chapter
             .or_else(episode)
             .or_else(material)
@@ -246,6 +299,41 @@ impl Contents {
 
     /// 話か資料が一覧にある。
     pub fn has(&self, id: Id) -> bool {
-        self.has_episode(id) || self.materials.iter().any(|m| m.entry.id == id)
+        self.has_episode(id) || self.is_material(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fuminel_core::{Order, Value};
+
+    use super::*;
+
+    #[test]
+    fn folders_that_hold_each_other_are_still_shown() {
+        let mut replica = Replica::new(1);
+        let mut add = |id: Id, parent: Parent, folder: bool| {
+            replica.add(id, parent);
+            replica.set(id, Field::Folder, folder.then_some(Value::Flag(true)));
+        };
+        add(1, Parent::Materials, false);
+        add(2, Parent::Materials, true);
+        add(3, Parent::Folder(2), false);
+        add(4, Parent::Folder(2), true);
+        add(5, Parent::Folder(4), false);
+        let look = |replica: &Replica| -> Vec<(Id, usize)> {
+            let contents = Contents::new(replica);
+            let each = contents.materials.iter().map(|m| (m.entry.id, m.depth));
+            each.collect()
+        };
+        assert_eq!(look(&replica), [(2, 0), (4, 1), (5, 2), (3, 1), (1, 0)]);
+        let contents = Contents::new(&replica);
+        assert!(contents.is_under(5, 2) && !contents.is_under(2, 4) && !contents.has(2));
+
+        let place = Value::Place(Parent::Folder(4), Order::between(None, None));
+        replica.set(2, Field::Place, Some(place));
+        let mut ids: Vec<Id> = look(&replica).iter().map(|(id, _)| *id).collect();
+        ids.sort();
+        assert_eq!(ids, [1, 2, 3, 4, 5]);
     }
 }

@@ -1015,7 +1015,7 @@ impl Shell {
                 Deleting::Item { outline, id, .. } => {
                     let outline = outline.read(cx);
                     let inside = match outline.has_inside(*id) {
-                        true => "中の話も消えます。",
+                        true => "中にあるものも、すべて消えます。",
                         false => "",
                     };
                     (

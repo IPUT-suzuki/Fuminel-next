@@ -103,10 +103,11 @@
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
 | 検索欄 | `render` | 対応済み | `SearchField` |
-| 「新しい資料」 | `render` | 対応済み | `ListRow` |
-| カテゴリと資料の行、行のボタン | `category_row`・`material_row` | 対応済み | `ListRow`・`IconButton` |
-| 行の「・・・」と右クリックのメニュー | `menu_button`・`menu` | 対応済み | `IconButton`・`PopupMenu` |
-| 名前とカテゴリを入力する欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
+| 「新しい資料」「新しいフォルダ」 | `render` | 対応済み | `ListRow` |
+| フォルダと資料の行、行のボタン | `row` | 対応済み | `ListRow`・`IconButton` |
+| 行の「・・・」と右クリックのメニュー | `row`・`menu` | 対応済み | `IconButton`・`PopupMenu` |
+| つかんだものを、離すと入る所の枠 | `with_field`・`render` | 対応済み | `DropHighlight` |
+| 名前を入力する欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
 | 資料が無いとき・当たりが無いときの文 | `render` | 対応済み | `PanelNote` |
 
 ## バージョン（`crates/app/src/versions.rs`）

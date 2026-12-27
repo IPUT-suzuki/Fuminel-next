@@ -1001,13 +1001,16 @@ impl Replica {
 
     /// 変更の書いてある所のほかも変わる。
     fn is_broad(&self, op: &Op) -> bool {
-        let gone = |chapter: &Id| self.confirmed.place(*chapter).is_none();
+        let gone = |parent: &Parent| {
+            let holder = parent.holder();
+            holder.is_some_and(|id| self.confirmed.place(id).is_none())
+        };
         match op {
             Op::Delete(_) | Op::Restore { .. } | Op::Undelete { .. } => true,
             Op::Set {
-                value: Some(Value::Place(Parent::Node(chapter), _)),
+                value: Some(Value::Place(parent, _)),
                 ..
-            } => gone(chapter),
+            } => gone(parent),
             _ => false,
         }
     }

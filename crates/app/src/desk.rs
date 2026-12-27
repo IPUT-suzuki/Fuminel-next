@@ -21,7 +21,7 @@ use crate::{
     editor::Editor,
     frame::{TOP_HEIGHT, is_compact},
     look::tab_strip,
-    outline::{Grabbed, Outline, Selected, Sent},
+    outline::{Carried, Grabbed, Outline, Selected, Sent},
     vertical::Focused,
 };
 
@@ -38,9 +38,11 @@ enum Page {
 
 /// 話か資料の印。
 fn icon(id: Id, outline: &Outline) -> Icon {
-    match outline.contents().is_material(id) {
-        true => Icon::path(NOTEBOOK),
-        false => Icon::new(IconName::FileText),
+    let contents = outline.contents();
+    match (contents.is_material(id), contents.is_folder(id)) {
+        (true, _) => Icon::path(NOTEBOOK),
+        (_, true) => Icon::new(IconName::Folder),
+        _ => Icon::new(IconName::FileText),
     }
 }
 
@@ -125,6 +127,7 @@ enum Held {
 }
 
 /// つかんでいるもの。
+#[derive(Clone, Copy)]
 struct Drag {
     held: Held,
     start: Point<Pixels>,
@@ -374,7 +377,7 @@ impl Desk {
             })?;
             Some((index, tab))
         });
-        let gone = |held: Held| matches!(held, Held::Listed(id) if !outline.has(id));
+        let gone = |held: Held| matches!(held, Held::Listed(id) if !outline.shows(id));
         if found.is_some() || self.drag.as_ref().is_some_and(|drag| gone(drag.held)) {
             self.let_go(cx);
         }
@@ -384,9 +387,18 @@ impl Desk {
         }
     }
 
+    /// 出しているタブが、縦書きにできるか。資料は、いつも横書き。
+    fn may_turn(&self, pane: usize, cx: &App) -> bool {
+        self.panes[pane].page().is_some_and(|page| {
+            let Page::Text(editor) = page;
+            let id = editor.read(cx).id();
+            !self.outline.read(cx).contents().is_material(id)
+        })
+    }
+
     /// 面の本文を、縦書きか横書きに替える。
     fn turn(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_tab(pane, 0) {
+        if !self.has_tab(pane, 0) || !self.may_turn(pane, cx) {
             return;
         }
         let vertical = !self.panes[pane].vertical;
@@ -456,7 +468,9 @@ impl Desk {
 
     /// つかんでいるものを放し、メニューを閉じる。どちらもタブの番号で覚えているので、キーでタブを動かす前に呼ぶ。
     pub fn let_go(&mut self, cx: &mut Context<Self>) {
-        self.drag = None;
+        if let Some(drag) = self.drag.take() {
+            self.carry(&drag, None, false, cx);
+        }
         self.menu = None;
         cx.notify();
     }
@@ -469,7 +483,13 @@ impl Desk {
         })
     }
 
-    fn drop_at(&self, drag: &Drag, compact: bool) -> Option<Drop> {
+    fn drop_at(&self, drag: &Drag, compact: bool, cx: &App) -> Option<Drop> {
+        if let Held::Listed(id) = drag.held
+            && !self.outline.read(cx).has(id)
+        {
+            // フォルダは、開けない。
+            return None;
+        }
         let at = drag.pointer - self.area.origin;
         let size = self.area.size;
         if at.x < px(0.) || at.x > size.width || at.y < -px(TOP_HEIGHT) || at.y > size.height {
@@ -515,6 +535,23 @@ impl Desk {
             drag.moved |= (position - drag.start).magnitude() > THRESHOLD;
             cx.notify();
         }
+        if let Some(drag) = self.drag.filter(|drag| drag.moved) {
+            self.carry(&drag, Some(position), false, cx);
+        }
+    }
+
+    /// 一覧からつかんだものを、いまどこで持っているかを、一覧に伝える。
+    fn carry(
+        &self,
+        drag: &Drag,
+        at: Option<Point<Pixels>>,
+        released: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Held::Listed(id) = drag.held {
+            self.outline
+                .update(cx, |_, cx| cx.emit(Carried { id, at, released }));
+        }
     }
 
     fn release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -522,8 +559,10 @@ impl Desk {
         cx.notify();
         let drop = drag
             .moved
-            .then(|| self.drop_at(&drag, is_compact(window)))
+            .then(|| self.drop_at(&drag, is_compact(window), cx))
             .flatten();
+        let outside = drag.moved && drop.is_none();
+        self.carry(&drag, outside.then_some(drag.pointer), outside, cx);
         match (drop, drag.held) {
             (Some(Drop::Tab { pane, before }), Held::Tab { pane: from, tab }) => {
                 self.move_tab((from, tab), pane, before, window, cx);
@@ -892,13 +931,17 @@ impl Desk {
                             .trailing(undo("redo", Icon::path(REDO), "やり直す", true, can_redo))
                     }
                 };
-                strip.trailing(
-                    IconButton::new(("turn", index), Icon::path(icon), label)
-                        .tooltip_side(TooltipSide::Left)
-                        .on_click(
-                            cx.listener(move |desk, _, window, cx| desk.turn(index, window, cx)),
-                        ),
-                )
+                strip.when(self.may_turn(index, cx), |strip| {
+                    strip.trailing(
+                        IconButton::new(("turn", index), Icon::path(icon), label)
+                            .tooltip_side(TooltipSide::Left)
+                            .on_click(
+                                cx.listener(move |desk, _, window, cx| {
+                                    desk.turn(index, window, cx)
+                                }),
+                            ),
+                    )
+                })
             })
             .when(last && !self.right_open, |strip| {
                 strip.trailing(
@@ -1050,7 +1093,7 @@ impl Render for Desk {
         let radius = px(if compact { 0. } else { 8. });
         let inner = px(if compact { 0. } else { 7. });
         let drag = self.drag.as_ref().filter(|drag| drag.moved);
-        let drop = drag.and_then(|drag| self.drop_at(drag, compact));
+        let drop = drag.and_then(|drag| self.drop_at(drag, compact, cx));
         // タブの段と中身を、同じ割合で左右に分ける。
         let ratio = self.ratio;
         let border = theme.border;

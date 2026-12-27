@@ -62,6 +62,8 @@ impl Editor {
         let document = outline.read(cx).document().read(cx);
         let mirror = Mirror::new(id, document.replica());
         let text = mirror.text().to_owned();
+        // 資料は、いつも横書き。
+        let material = outline.read(cx).contents().is_material(id);
         // 同じ話を左右に開いているときのもう片方や、ほかの端末で書いた文を写す。
         let changed = cx.subscribe(&outline, |editor, _, _: &Revised, cx| {
             editor.follow_lock(cx);
@@ -71,7 +73,7 @@ impl Editor {
             id,
             outline,
             mirror,
-            body: if vertical {
+            body: if vertical && !material {
                 Self::vertical(&text, text.len(), window, cx)
             } else {
                 Self::horizontal(&text, text.len(), window, cx)
@@ -225,6 +227,7 @@ impl Editor {
 
     /// 縦書きと横書きを替える。カーソルの場所は引き継ぐ。
     pub fn set_vertical(&mut self, vertical: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let vertical = vertical && !self.outline.read(cx).contents().is_material(self.id);
         let cursor = match &self.body {
             Body::Horizontal(body) if vertical => body.input.read(cx).cursor(),
             Body::Vertical(input, _) if !vertical => input.read(cx).cursor(),

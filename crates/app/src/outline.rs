@@ -85,6 +85,13 @@ pub(crate) struct Grabbed {
     pub moved: bool,
 }
 
+/// つかんだ話か資料を動かしているか、離した。`at` が無ければ、動かすのをやめた。
+pub(crate) struct Carried {
+    pub id: Id,
+    pub at: Option<Point<Pixels>>,
+    pub released: bool,
+}
+
 /// 利用者が章か話か資料を消した。[`crate::notices`] が、すぐ元に戻せる札を出す。
 pub(crate) struct Deleted {
     pub id: Id,
@@ -128,6 +135,7 @@ pub(crate) struct Outline {
 
 impl EventEmitter<Selected> for Outline {}
 impl EventEmitter<Grabbed> for Outline {}
+impl EventEmitter<Carried> for Outline {}
 impl EventEmitter<Sent> for Outline {}
 impl EventEmitter<Wrote> for Outline {}
 impl EventEmitter<Revised> for Outline {}
@@ -231,10 +239,12 @@ impl Outline {
         cx.notify();
     }
 
-    /// 話の入っている章。
+    /// 話の入っている章か、何か入っているフォルダ。
     pub fn has_inside(&self, id: Id) -> bool {
         let mut chapters = self.contents.chapters.iter();
+        let mut materials = self.contents.materials.iter();
         chapters.any(|chapter| chapter.entry.id == id && !chapter.episodes.is_empty())
+            || materials.any(|material| material.within == Some(id))
     }
 
     /// 一覧に出す名前。
@@ -322,18 +332,33 @@ impl Outline {
         id
     }
 
-    /// カテゴリに資料を足す。空なら、どこにも入れない。
-    pub fn add_material(&mut self, category: SharedString, cx: &mut Context<Self>) -> Id {
-        let id = self.change(cx, |document, cx| document.add(Parent::Materials, cx));
-        self.set_category(id, category, cx);
-        id
+    /// 資料を足す。`folder` なら、代わりにフォルダを足す。`within` が無ければ、いちばん上に置く。
+    pub fn add_material(&mut self, within: Option<Id>, folder: bool, cx: &mut Context<Self>) -> Id {
+        let parent = within.map_or(Parent::Materials, Parent::Folder);
+        self.change(cx, |document, cx| {
+            let id = document.add(parent, cx);
+            if folder {
+                document.set(id, Field::Folder, Some(Value::Flag(true)), cx);
+            }
+            id
+        })
     }
 
-    pub fn set_category(&mut self, id: Id, category: SharedString, cx: &mut Context<Self>) {
-        let category = (!category.is_empty()).then(|| Value::Text(category.as_ref().into()));
-        self.change(cx, |document, cx| {
-            document.set(id, Field::Category, category, cx)
-        });
+    /// 資料かフォルダを、`to` へ移してよいか。フォルダは、自分の中には入れられない。
+    pub fn may_move(&self, id: Id, to: Option<Id>) -> bool {
+        let found = self.contents.material(id);
+        found.is_some_and(|material| material.within != to)
+            && to.is_none_or(|to| self.contents.is_folder(to) && !self.contents.is_under(to, id))
+    }
+
+    /// 資料かフォルダを、フォルダの中の終わりへ移す。`to` が無ければ、いちばん上へ。
+    pub fn move_material(&mut self, id: Id, to: Option<Id>, cx: &mut Context<Self>) {
+        if self.may_move(id, to) {
+            let parent = to.map_or(Parent::Materials, Parent::Folder);
+            self.change(cx, |document, cx| {
+                document.change(cx, |replica| replica.add(id, parent))
+            });
+        }
     }
 
     /// 空なら、名前を付けていないことにする。
