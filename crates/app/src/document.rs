@@ -13,7 +13,7 @@ use web_time::Instant;
 
 use crate::{
     cloud,
-    host::{self, ERASED, WriteRequest, Written},
+    host::{self, WriteRequest, Written},
     library,
     login::now,
     status::Status,
@@ -149,12 +149,11 @@ impl Kept {
     }
 
     /// 端末に残したものが、ブラウザに消されている。利用者が選んで消したときは `false`。
-    async fn is_lost(&self, cx: &AsyncApp) -> Result<bool, String> {
+    async fn is_lost(&self, name: &str, cx: &AsyncApp) -> Result<bool, String> {
         if self.stamp.is_some() || !self.parts.is_empty() {
             return Ok(false);
         }
-        let erased = cx.update(|cx| host::get(cx).read(ERASED)).await?;
-        Ok(erased.is_empty())
+        Ok(!cx.update(|cx| host::is_erased(name, cx)).await?)
     }
 }
 
@@ -447,8 +446,11 @@ impl Document {
         self.composing.strong_count() > 0
     }
 
-    /// 変換が始まった。返した印を手放すまで、続いていることにする。
+    /// 変換が始まった。返した印を、どの欄も手放すまで、続いていることにする。
     pub fn compose(&mut self) -> Rc<()> {
+        if let Some(composing) = self.composing.upgrade() {
+            return composing;
+        }
         let composing = Rc::new(());
         self.composing = Rc::downgrade(&composing);
         composing
@@ -623,7 +625,7 @@ impl Document {
         let (kept, lost) = loop {
             let kept = Kept::read(&name, cx).await;
             let lost = match &kept {
-                Ok(kept) if before.is_some() => kept.is_lost(cx).await,
+                Ok(kept) if before.is_some() => kept.is_lost(&name, cx).await,
                 _ => Ok(false),
             };
             let (_, now) = document.read_with(cx, look);

@@ -116,6 +116,7 @@ impl Items for WorkItems {
             items: self.clone(),
             id,
             mirror: Mirror::new(id, self.document.read(cx).replica()),
+            composing: None,
         })
     }
 
@@ -148,6 +149,8 @@ struct ItemField {
     items: WorkItems,
     id: Id,
     mirror: Mirror,
+    /// 変換の途中の間だけ持つ、文書の印。
+    composing: Option<Rc<()>>,
 }
 
 impl ItemText for ItemField {
@@ -156,6 +159,15 @@ impl ItemText for ItemField {
             let mirror = &mut self.mirror;
             let document = &self.items.document;
             document.update(cx, |document, cx| document.write(mirror, text, cx));
+        }
+    }
+
+    fn compose(&mut self, composing: bool, cx: &mut App) {
+        if !composing {
+            self.composing = None;
+        } else if self.composing.is_none() {
+            let document = &self.items.document;
+            self.composing = Some(document.update(cx, |document, _| document.compose()));
         }
     }
 

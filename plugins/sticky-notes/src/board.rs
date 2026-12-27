@@ -123,10 +123,12 @@ impl Board {
         let Some(field) = self.fields.get_mut(&id) else {
             return;
         };
-        let input = field.input.read(cx);
-        if input.is_composing() {
+        let composing = field.input.read(cx).is_composing();
+        field.text.compose(composing, cx);
+        if composing {
             return;
         }
+        let input = field.input.read(cx);
         let text = input.value().to_owned();
         field.text.write(&text, cx);
         for (range, new) in field.text.follow(cx) {

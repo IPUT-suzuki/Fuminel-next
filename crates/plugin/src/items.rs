@@ -40,6 +40,8 @@ pub trait Items {
 pub trait ItemText {
     /// 欄で文が `text` になった。変換の途中では呼ばない。
     fn write(&mut self, text: &str, cx: &mut App);
+    /// 欄で、日本語入力の変換が始まったか、終わったか。途中の間は、つなぎ直しても、書いた分を移すのを待つ。
+    fn compose(&mut self, composing: bool, cx: &mut App);
     /// ほかの端末などで変わった所。欄の文に、前から順に当てる。変換の途中では呼ばない。
     fn follow(&mut self, cx: &App) -> Vec<(Range<usize>, String)>;
 }

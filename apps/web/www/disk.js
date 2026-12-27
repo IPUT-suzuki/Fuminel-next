@@ -3,8 +3,8 @@
 const STORE = 'parts'
 /** 1つのタブだけで使っていた頃の印を残した所。消すと、その頃から開いたままのタブは、もう書けない。 */
 const HOLDER = '#tab'
-/** 選んで消したことがある印（`host.rs` の `ERASED`）。ブラウザが中身を消すと、これも消える。 */
-const ERASED = '#erased'
+/** 選んで消したことがある印の、名前の頭（`host.rs` の `ERASED`）。ブラウザが中身を消すと、これも消える。 */
+const ERASED = '#erased/'
 
 /** IndexedDB の頼みを、promise にする。 */
 export function done(request) {
@@ -133,8 +133,10 @@ export class Disk {
   /** 名前が `prefixes` のどれかで始まるものを、まとめて消す。 */
   async erase(prefixes) {
     const [transaction, store] = await this.#change()
-    for (const prefix of prefixes) store.delete(range(prefix))
-    store.put(new Uint8Array([1]), ERASED)
+    for (const prefix of prefixes) {
+      store.delete(range(prefix))
+      store.put(new Uint8Array([1]), ERASED + prefix)
+    }
     await finished(transaction)
   }
 

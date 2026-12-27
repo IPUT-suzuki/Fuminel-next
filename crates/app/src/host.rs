@@ -38,7 +38,7 @@ pub trait Host {
     fn jotted(&self, prefix: &str) -> Vec<(String, Vec<u8>)>;
     /// 作品などの中身のうち、名前が `prefixes` のどれかで始まるものを、まとめて消す。
     ///
-    /// 同時に、[`ERASED`] という名前のものを残す。中身が無いのが、ブラウザに消されたためではないと分かる。
+    /// 同時に、消した名前の頭ごとに、[`ERASED`] で始まる印を残す。中身が無いのが、ブラウザに消されたためではないと分かる。
     fn erase(&self, prefixes: Vec<String>) -> WriteRequest;
     /// 残した作品を勝手に消さないように、ブラウザなどに頼む。約束されたら `true`。
     fn lasts(&self) -> Request<bool>;
@@ -87,8 +87,8 @@ pub struct Line {
     pub heard: Receiver<Vec<u8>>,
 }
 
-/// 選んで消したことがあると、分かるようにしておく名前。
-pub const ERASED: &str = "#erased";
+/// 選んで消したことがあると、分かるようにしておく名前の頭。後ろに、消したものの名前の頭を付ける。
+pub const ERASED: &str = "#erased/";
 
 /// 残した作品を勝手に消さないと、約束された。
 struct Lasting;
@@ -238,6 +238,19 @@ pub(crate) fn own(parts: Vec<Written>, cx: &App) -> Vec<Written> {
     };
     let own = |(name, bytes): Written| Some((name.strip_prefix(shelf)?.to_owned(), bytes));
     parts.into_iter().filter_map(own).collect()
+}
+
+/// いまのアカウントの文書 `name` を、選んで消したことがある。
+pub(crate) fn is_erased(name: &str, cx: &App) -> Request<bool> {
+    let place = format!("{}{name}/", cx.global::<Shelf>().0);
+    let reading = get(cx).read(ERASED);
+    Box::pin(async move {
+        let marks = reading.await?;
+        let mut prefixes = marks
+            .iter()
+            .filter_map(|(mark, _)| mark.strip_prefix(ERASED));
+        Ok(prefixes.any(|prefix| place.starts_with(prefix)))
+    })
 }
 
 /// いまのアカウントの中身のうち、名前が `prefixes` のどれかで始まるものを、控えも含めて消す。
