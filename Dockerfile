@@ -17,13 +17,12 @@ RUN rustup toolchain install
 COPY . .
 # 同じ機械のほかのアプリを重くしないよう、同時に使う CPU を絞る
 ENV CARGO_BUILD_JOBS=4
-# 非公開の fuminel-gpui と fuminel-jlreq は、読み取り専用の鍵（base64）で取ってくる。鍵は残さない。
+# 非公開の fuminel-gpui と fuminel-jlreq は、読み取り専用の鍵（base64）で取ってくる。鍵は残さず、組み立てる命令にも渡さない。
 RUN --mount=type=secret,id=FUMINEL_GPUI_DEPLOY_KEY,env=GPUI_KEY,required \
     --mount=type=secret,id=FUMINEL_JLREQ_DEPLOY_KEY,env=JLREQ_KEY,required \
     --mount=type=tmpfs,target=/root/.ssh \
     --mount=type=cache,id=fuminel-next-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=fuminel-next-git,target=/usr/local/cargo/git \
-    --mount=type=cache,id=fuminel-next-target,target=/src/target <<'SH'
+    --mount=type=cache,id=fuminel-next-git,target=/usr/local/cargo/git <<'SH'
 set -eu
 umask 077
 echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >~/.ssh/known_hosts
@@ -32,10 +31,16 @@ echo "$JLREQ_KEY" | base64 -d >~/.ssh/fuminel-jlreq
 for name in fuminel-gpui fuminel-jlreq; do
   printf 'Host %s\n  HostName github.com\n  HostKeyAlias github.com\n  User git\n  IdentityFile ~/.ssh/%s\n  IdentitiesOnly yes\n' \
     "$name" "$name" >>~/.ssh/config
-  git config --global "url.ssh://$name/IPUT-suzuki/$name.insteadOf" "https://github.com/IPUT-suzuki/$name"
+  git config --file ~/.ssh/gitconfig "url.ssh://$name/IPUT-suzuki/$name.insteadOf" "https://github.com/IPUT-suzuki/$name"
 done
 umask 022
-cargo fetch --locked
+GIT_CONFIG_GLOBAL=~/.ssh/gitconfig cargo fetch --locked
+SH
+RUN --mount=type=cache,id=fuminel-next-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=fuminel-next-git,target=/usr/local/cargo/git \
+    --mount=type=cache,id=fuminel-next-target,target=/src/target <<'SH'
+set -eu
+export CARGO_NET_OFFLINE=true
 PROFILE=release ./apps/web/build.sh
 cargo build --locked --release -p fuminel-server
 mkdir /out
