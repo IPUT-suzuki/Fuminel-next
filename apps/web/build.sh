@@ -87,7 +87,7 @@ PROFILE="$profile" SITE="$site" node -e '
   // 明朝は選んだ人だけが読む。
   const files = ["./", ...list(app), ...list(fonts).filter((file) => /NotoSans.*otf$/.test(file))]
   const version = createHash("sha256").update(read("index.html")).digest("hex").slice(0, 16)
-  fill("sw.js", { version, files: JSON.stringify(files) })
+  fill("sw.js", { version, fonts, files: JSON.stringify(files) })
 
   const { BROTLI_PARAM_QUALITY } = zlib.constants
   const quality = PROFILE === "release" ? 11 : 5
