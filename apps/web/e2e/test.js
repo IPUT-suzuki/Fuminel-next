@@ -219,6 +219,29 @@ const tests = {
 
 /** Chromium でだけ動かせるもの。 */
 const chromiumTests = {
+  async '縦書きの変換中に別の行を押しても、字が二重にならない'({ page }) {
+    const input = await page.context().newCDPSession(page)
+    const compose = async (text) => {
+      await input.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+      await page.waitForTimeout(300)
+    }
+    await begin(page)
+    await shortcut(page, 'e')
+    await page.waitForTimeout(700)
+    await page.keyboard.insertText('山川')
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('海')
+    await compose('にほ')
+    // 1行目。書いている行の右にある。
+    const { x, y } = await writingAt(page)
+    await page.mouse.click(x + 40, y)
+    await page.waitForTimeout(300)
+    await compose('にほん')
+    await input.send('Input.insertText', { text: '日本' })
+    await page.waitForTimeout(300)
+    assert.equal(await shown(page), '山川\n海日本')
+  },
+
   async '変換の窓が、どの欄でも書いている所に出る'({ page }) {
     const input = await page.context().newCDPSession(page)
     /** 変換している字を `text` にして、窓が `right` な所に出るまで待つ。遅れて出たら、かかった時間を書く。 */

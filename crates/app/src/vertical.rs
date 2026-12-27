@@ -729,7 +729,6 @@ impl VerticalText {
     /// メニューを開く。選んでいる字の上でなければ、カーソルも移す。
     fn open_menu(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.marked = None;
         self.record();
         let (at, end) = self.offset_at(event.position, cx);
         let selected = &self.selection;
@@ -791,7 +790,7 @@ impl VerticalText {
         if !self.read_only {
             window.request_virtual_keyboard();
         }
-        self.marked = None;
+        // ブラウザの変換は、押しても続くことがある。変換の途中の範囲は、終わるまで持ち続ける。
         self.record();
         let (at, end) = self.offset_at(event.position, cx);
         match event.click_count {
