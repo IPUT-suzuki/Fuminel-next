@@ -279,6 +279,17 @@ pub(super) fn page(fields: &Fields, compact: bool, cx: &Context<Settings>) -> An
                                     display::change(cx, |display| display.widens = *on);
                                 }),
                         ),
+                )
+                .row(
+                    SettingRow::new("消す前に確かめる")
+                        .description("章・話・資料を消す前に、消してよいかを聞きます。")
+                        .control(
+                            StretchSwitch::new("confirms")
+                                .checked(display.confirms)
+                                .on_change(|on: &bool, _, cx| {
+                                    display::change(cx, |display| display.confirms = *on);
+                                }),
+                        ),
                 ),
         )
         .child(

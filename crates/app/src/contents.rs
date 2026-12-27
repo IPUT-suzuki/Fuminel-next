@@ -12,8 +12,6 @@ pub(crate) struct Entry {
     pub title: SharedString,
     /// 本文を書き換えられない。章に掛けると、中の話すべてに効く。
     pub locked: bool,
-    /// 通読のときに出さない。通読は、まだ無い。
-    pub hidden: bool,
     pub pinned: bool,
 }
 
@@ -24,7 +22,6 @@ impl Entry {
             id,
             title: title.map(SharedString::from).unwrap_or_default(),
             locked: state.flag(id, Field::Locked),
-            hidden: state.flag(id, Field::Hidden),
             pinned: state.flag(id, Field::Pinned),
         }
     }

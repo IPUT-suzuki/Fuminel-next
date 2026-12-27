@@ -30,7 +30,6 @@ use crate::{
 enum Mark {
     Pinned,
     Locked,
-    Hidden,
 }
 
 impl Mark {
@@ -38,7 +37,6 @@ impl Mark {
         match self {
             Mark::Pinned => entry.pinned,
             Mark::Locked => entry.locked,
-            Mark::Hidden => entry.hidden,
         }
     }
 
@@ -46,7 +44,6 @@ impl Mark {
         match self {
             Mark::Pinned => Field::Pinned,
             Mark::Locked => Field::Locked,
-            Mark::Hidden => Field::Hidden,
         }
     }
 }
@@ -534,13 +531,6 @@ impl Outline {
                 IconName::Lock,
                 "ロックを外す",
             ),
-            (
-                entry.hidden,
-                Mark::Hidden,
-                "hidden",
-                IconName::EyeOff,
-                "非表示を解除",
-            ),
         ]
         .into_iter()
         .filter(|(marked, ..)| *marked)
@@ -556,7 +546,7 @@ impl Outline {
     fn menu(&mut self, compact: bool, cx: &mut Context<Self>) -> Option<PopupMenu> {
         let Menu { id, place, at } = self.menu?;
         let entry = self.contents.entry(id)?;
-        let (locked, hidden, pinned) = (entry.locked, entry.hidden, entry.pinned);
+        let (locked, pinned) = (entry.locked, entry.pinned);
         let outline = cx.entity();
         let toggle = |marked: bool, mark: Mark, set: (&str, IconName), unset: (&str, IconName)| {
             let outline = outline.clone();
@@ -572,12 +562,6 @@ impl Outline {
             Mark::Locked,
             ("ロック", IconName::Lock),
             ("ロックを外す", IconName::LockOpen),
-        );
-        let hide = toggle(
-            hidden,
-            Mark::Hidden,
-            ("非表示", IconName::EyeOff),
-            ("非表示を解除", IconName::Eye),
         );
         let pin = toggle(
             pinned,
@@ -628,7 +612,6 @@ impl Outline {
                     }),
             )
             .item(lock)
-            .item(hide)
             .item(pin)
             .separator()
             .item(

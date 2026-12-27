@@ -107,6 +107,8 @@ pub(crate) struct Gate {
     can_skip: bool,
     /// 番号で承認された、包まれた主鍵。
     approved: Option<Rc<(Newcomer, Signer, Vec<u8>)>>,
+    /// 復元コードで加わっている途中。
+    recovering: bool,
     /// いまの頼み。替えると、前のものは取りやめる。
     asking: Option<Task<()>>,
     waiting: Option<Task<()>>,
@@ -239,6 +241,7 @@ impl Gate {
             focus_code: false,
             can_skip,
             approved: None,
+            recovering: false,
             asking: None,
             waiting: None,
             scroll: ScrollHandle::new(),
@@ -670,6 +673,7 @@ impl Gate {
     fn recover(&mut self, words: Entity<OldWords>, typed: &Typed, cx: &mut Context<Self>) {
         let recovery = typed.0.clone();
         self.error = None;
+        self.recovering = true;
         self.asking = Some(cx.spawn(async move |gate, cx| {
             let work = async |cx: &mut AsyncApp| {
                 let (session, wire, nonce, _) = Self::dial(&gate, cx).await?;
@@ -688,7 +692,12 @@ impl Gate {
                 };
                 Self::finish(&gate, session, identity, cx).await
             };
-            let error: SharedString = match work(cx).await {
+            let done = work(cx).await;
+            let _ = gate.update(cx, |gate, cx| {
+                gate.recovering = false;
+                cx.notify();
+            });
+            let error: SharedString = match done {
                 Ok(()) => return,
                 Err(Stuck::Ended) => {
                     let _ = gate.update(cx, |gate, cx| {
@@ -702,6 +711,7 @@ impl Gate {
             };
             words.update(cx, |words, cx| words.fail(error, cx));
         }));
+        cx.notify();
     }
 
     /// ログイン済みの端末に、承認を頼む。
@@ -1057,7 +1067,7 @@ impl Gate {
                     cx,
                 ))
                 .child(words.clone())
-                .child(actions().child(other))
+                .children(self.can_leave().then(|| actions().child(other)))
                 .into_any_element(),
         }
     }
@@ -1101,8 +1111,6 @@ impl Gate {
     /// 題と中身を載せる札。
     fn card(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
-        // 進めている途中と、加わり終えたあとは、やめさせない。やめたつもりでも、鍵が残る。
-        let can_leave = !matches!(self.step, Step::Busy(_) | Step::Switch(..));
         let account = self.session.as_ref().map(|session| {
             div()
                 .flex()
@@ -1110,7 +1118,7 @@ impl Gate {
                 .justify_between()
                 .gap(px(8.))
                 .child(note(session.email.clone(), cx).min_w_0().truncate())
-                .children(can_leave.then(|| {
+                .children(self.can_leave().then(|| {
                     div().flex_none().child(
                         Button::new("other-account")
                             .label("別のアカウント")
@@ -1142,8 +1150,13 @@ impl Gate {
             .children(self.later(cx))
     }
 
+    /// やめてよいか。進めている途中と、加わり終えたあとは、やめさせない。やめたつもりでも、鍵が残る。
+    fn can_leave(&self) -> bool {
+        !self.recovering && !matches!(self.step, Step::Busy(_) | Step::Switch(..))
+    }
+
     fn later(&self, cx: &mut Context<Self>) -> Option<Button> {
-        self.can_skip.then(|| {
+        (self.can_skip && self.can_leave()).then(|| {
             Button::new("later")
                 .label("あとでログインする")
                 .size(ButtonSize::Sm)

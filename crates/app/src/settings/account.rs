@@ -543,7 +543,11 @@ impl Settings {
         dialog("account-dialog", body.is_some(), width, cx)
             .on_open_change(cx.listener(|settings, open: &bool, _, cx| {
                 if !open {
-                    settings.ask = None;
+                    match &settings.ask {
+                        // 控えてもらった24語を、捨てない。
+                        Some(Ask::Prove(prove, _)) => prove.update(cx, |_, cx| cx.emit(Stopped)),
+                        _ => settings.ask = None,
+                    }
                     cx.notify();
                 }
             }))

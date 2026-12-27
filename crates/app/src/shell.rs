@@ -212,7 +212,11 @@ impl Shell {
         let notices = cx.new(|cx| Notices::new(plugins.clone(), cx));
         let noticed = [
             cx.subscribe(&notices, |_, _, _: &notices::Changed, cx| cx.notify()),
-            cx.subscribe(&notices, |shell, _, _: &SeeVersions, cx| {
+            cx.subscribe_in(&notices, window, |shell, _, _: &SeeVersions, window, cx| {
+                // 本棚や設定からでも、その作品に戻って見せる。
+                if let (false, Some(id)) = (shell.writing_shown(), shell.last) {
+                    shell.open_work(id, false, window, cx);
+                }
                 shell.panel = Some(Panel::Versions);
                 cx.notify();
             }),
@@ -1242,8 +1246,9 @@ impl Render for Shell {
             cx.set_global(frame);
         }
         let writing = self.writing_shown();
-        let work = self.writing().filter(|_| writing);
-        let work = work.map(|writing| {
+        // 本棚や設定を出している間も、お知らせを続ける。
+        let last = self.writings.iter().find(|w| Some(w.work) == self.last);
+        let work = last.map(|writing| {
             let name = self.library.read(cx).name(writing.work);
             (writing.work, name, writing.outline.clone())
         });
@@ -1253,8 +1258,9 @@ impl Render for Shell {
             Some(Panel::Versions) => Beside::Versions,
             _ => Beside::Other,
         };
+        let unread = self.library.read(cx).trouble();
         self.notices
-            .update(cx, |notices, cx| notices.show(work, beside, cx));
+            .update(cx, |notices, cx| notices.show(work, unread, beside, cx));
         let left = div()
             .h_full()
             .flex()

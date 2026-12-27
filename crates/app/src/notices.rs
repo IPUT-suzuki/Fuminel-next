@@ -135,7 +135,7 @@ pub(crate) enum Beside {
 
 pub(crate) struct Notices {
     plugins: Entity<Plugins>,
-    /// 執筆画面に出ている作品と、その名前と目次。
+    /// 開いている作品と、その名前と目次。本棚や設定を出している間は、最後に開いていたもの。
     work: Option<(WorkId, SharedString, Entity<Outline>)>,
     _outline: Option<[Subscription; 3]>,
     /// 話や付箋などを消した直後の札と、しばらくして引っ込めるまでの待ち。覚えてはおかない。
@@ -144,6 +144,8 @@ pub(crate) struct Notices {
     code: Option<(Stage, Entity<OTPInput>)>,
     /// ほかの端末で消された作品。
     gone: Vec<Gone>,
+    /// 読めなかった本棚か作品の、題と理由。
+    unread: Option<(SharedString, SharedString)>,
     beside: Beside,
     /// いま出すわけのあるお知らせ。閉じたものも入る。
     current: Vec<Notice>,
@@ -168,6 +170,7 @@ impl Notices {
             thrown: None,
             code: None,
             gone: Vec::new(),
+            unread: None,
             beside: Beside::Other,
             current: Vec::new(),
             dismissed: Vec::new(),
@@ -178,14 +181,16 @@ impl Notices {
         notices
     }
 
-    /// 執筆画面に出ている作品と、帯の隣の面を合わせる。
+    /// 開いている作品と、読めなかったもの、帯の隣の面を合わせる。
     pub fn show(
         &mut self,
         work: Option<(WorkId, SharedString, Entity<Outline>)>,
+        unread: Option<(SharedString, SharedString)>,
         beside: Beside,
         cx: &mut Context<Self>,
     ) {
         self.beside = beside;
+        self.unread = unread;
         let outline =
             |work: &Option<(_, _, Entity<Outline>)>| work.as_ref().map(|work| work.2.clone());
         if outline(&self.work) != outline(&work) {
@@ -270,6 +275,15 @@ impl Notices {
                 "failed",
                 AlertTone::Danger,
                 "この端末に保存できません",
+                detail,
+                None,
+            ));
+        }
+        if let Some((title, detail)) = self.unread.clone() {
+            notices.push(Notice::new(
+                "unread",
+                AlertTone::Danger,
+                title,
                 detail,
                 None,
             ));

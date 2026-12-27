@@ -99,8 +99,8 @@ pub(crate) struct AskDelete(pub WorkId);
 pub(crate) struct Library {
     /// 本棚の文書。読み終わるまでは `None`。
     document: Option<Entity<Document>>,
-    /// 本棚か作品を読めなかった理由。
-    trouble: Option<SharedString>,
+    /// 読めなかった本棚か作品の、お知らせの題と理由。
+    trouble: Option<(SharedString, SharedString)>,
     works: Vec<Work>,
     /// この画面で消した作品。
     deleting: Vec<WorkId>,
@@ -136,6 +136,11 @@ impl EventEmitter<Gone> for Library {}
 impl EventEmitter<AskDelete> for Library {}
 
 impl Library {
+    /// 読めなかった本棚か作品の、お知らせの題と理由。
+    pub fn trouble(&self) -> Option<(SharedString, SharedString)> {
+        self.trouble.clone()
+    }
+
     pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
         // 作品が無いときは、検索欄を出していない。
         if !self.works.is_empty() {
@@ -255,7 +260,7 @@ impl Library {
                 self.put_away(ids, lost, cx);
             }
             Err(error) => {
-                self.trouble = Some(format!("本棚を開けませんでした。{error}").into());
+                self.trouble = Some(("本棚を開けませんでした".into(), error.into()));
             }
         }
         cx.notify();
@@ -631,6 +636,10 @@ impl Library {
     /// 作品を開く。まだ読み込んでいなければ、読んでから開く。続けて押したら、最後に押したものだけを開く。
     fn open(&mut self, id: WorkId, write: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.opening = None;
+        // 前のわけを下げ、また開けなかったときに、もう一度知らせる。
+        if self.trouble.take().is_some() {
+            cx.notify();
+        }
         if self.outline(id).is_some() {
             return cx.emit(OpenWork { id, write });
         }
@@ -639,13 +648,13 @@ impl Library {
             let document = loading.await;
             let _ = library.update_in(cx, |library, window, cx| match document {
                 Ok(document) => {
-                    library.trouble = None;
                     library.connect(id, document, window, cx);
                     cx.emit(OpenWork { id, write });
                 }
                 Err(error) => {
                     let name = library.name(id);
-                    library.trouble = Some(format!("「{name}」を開けませんでした。{error}").into());
+                    let title = format!("「{name}」を開けませんでした");
+                    library.trouble = Some((title.into(), error.into()));
                     cx.notify();
                 }
             });
@@ -1120,7 +1129,6 @@ impl Render for Library {
         // 読み終わるまでは、空の本棚と見分けられない。
         let ready = self.document.is_some();
         let none = ready && self.works.is_empty();
-        let trouble = self.trouble.clone().map(PanelNote::new);
         let works = if self.list {
             let rows: Vec<_> = shown
                 .into_iter()
@@ -1196,8 +1204,7 @@ impl Render for Library {
                     .when(ready && !none, |shelf| shelf.child(self.tools(compact, cx)))
                     .child(works.flex_none())
                     .children(nothing)
-                    .when(none, |shelf| shelf.child(self.empty(cx)))
-                    .children(trouble),
+                    .when(none, |shelf| shelf.child(self.empty(cx))),
             )
             .when(long, |shelf| {
                 shelf.child(Scrollbar::new("shelf-bar".into(), &self.scroll, true).min_thumb(32.))

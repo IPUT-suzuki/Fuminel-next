@@ -234,7 +234,7 @@ const scenes = {
     await press(page, [150, 62])
     await press(page, RAIL.desk)
     await press(page, [150, 205], { button: 'right' })
-    await press(page, [215, 393])
+    await press(page, [215, 363])
     await shoot(page, 'desk-delete')
     await press(page, [703, 400])
     await shoot(page, 'desk-deleted')

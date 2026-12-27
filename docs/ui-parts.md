@@ -59,7 +59,7 @@
 | アカウントの項目とボタン | `account.rs` `account_page` | 対応済み | `SettingGroup`・`SettingRow`・`Button` |
 | 端末を外す・復元コード・ログアウト・削除の窓 | `account.rs` `account_dialog` | 対応済み | `Dialog`・`Button`・`form::Checkbox` |
 | メールの番号で本人と確かめる窓の中身 | `prove.rs` `Prove` | 対応済み | `OTPInput`・`Button`・`Alert` |
-| 明るさ・左の帯・書体・はじめの向きの項目 | `display.rs` `page`・`choice` | 対応済み | `SettingGroup`・`SettingRow`・`chart::SegmentedControl`。左の帯は `StretchSwitch`、書体は `form::Select` |
+| 明るさ・左の帯・消す前の確認・書体・はじめの向きの項目 | `display.rs` `page`・`choice` | 対応済み | `SettingGroup`・`SettingRow`・`chart::SegmentedControl`。左の帯と消す前の確認は `StretchSwitch`、書体は `form::Select` |
 | 文字の大きさ・行間・最大字数の項目と、「詳細」で開くスライダーと数字の欄 | `display.rs` `Fields` | 対応済み | `SettingRow`・`chart::SegmentedControl`・`Button`・`WaveSlider`・`NumberField` |
 | 本文の見え方の見本 | `display.rs` `page` | 対象外 | 本文と同じ字の大きさ・書体・行間で文を出すだけの枠 |
 | ショートカットの一覧とキーを変えるボタン | `shortcuts.rs` `shortcuts_page`・`shortcut_row` | 対応済み | `SettingGroup`・`SettingRow`・`Button` |
@@ -80,7 +80,7 @@
 | 先頭の「新しい作品」 | `add_tile` | 対応済み | `AddTile` |
 | 作品が無いときの、名作の書き出しのフォルダ | `openings.rs` | 対応済み | `PaperFolder` |
 | 作品が無いときのボタン | `empty` | 対応済み | `Button` |
-| 当たりが無いとき・開けないときの文 | `render` | 対応済み | `PanelNote` |
+| 当たりが無いときの文 | `render` | 対応済み | `PanelNote` |
 | 本棚の面のスクロールバー | `render` | 対応済み | `Scrollbar` |
 | 隣の面の「新しい作品」・絞り込み・最近の作品 | `side` | 対応済み | `ListRow`・`PanelHeading`・`PaperFolderSwatch` |
 | 本棚の見出しと、フォルダの並べ方 | `heading`・`render` | 対象外 | このアプリだけの配置 |
@@ -92,7 +92,7 @@
 | 検索欄 | `render` | 対応済み | `SearchField` |
 | 章と話の行、行のボタン | `chapter_row`・`episode_row` | 対応済み | `ListRow`・`IconButton` |
 | 行の「・・・」と右クリックのメニュー | `menu_button`・`menu` | 対応済み | `IconButton`・`PopupMenu`。話の行では、選んでいる話と狭い窓のほかは `ListRow` の `trailing_on_hover` で出す。右クリックは `ListRow` の `on_menu`、「分割して移動」の左右は `PopupMenuItem` の `submenu` |
-| ピン留め・ロック・非表示の印 | `marks` | 対応済み | `IconButton`（`IconButtonSize::Sm`） |
+| ピン留め・ロックの印 | `marks` | 対応済み | `IconButton`（`IconButtonSize::Sm`） |
 | 「ピン留め済み」の見出しと行 | `render`・`pinned_rows` | 対応済み | `PanelHeading`・`ListRow` |
 | 名前を変える欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
 | 「目次」の見出しと、章・話を足すボタン | `render` | 対応済み | `PanelHeading`・`IconButton` |

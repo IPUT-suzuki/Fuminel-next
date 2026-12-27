@@ -89,7 +89,7 @@ flowchart TD
   start -->|あとでログインする| back([前の画面])
 ```
 
-「戻る」は、「ほかの方法にする」を押した、承認されなかった、時間がたちすぎた、のどれか。メールアドレスが下に出ている画面では、「別のアカウント」で初めの画面に戻る。待っている間と、残すか消すかを選ぶ画面（加わり終えている）では、このボタンは出ない。
+「戻る」は、「ほかの方法にする」を押した、承認されなかった、時間がたちすぎた、のどれか。メールアドレスが下に出ている画面では、「別のアカウント」で初めの画面に戻る。待っている間と、残すか消すかを選ぶ画面（加わり終えている）では、このボタンも「あとでログインする」も出ない。復元コードで入る画面で「この端末を加える」を押したあとも、終わるまでは、この2つと「ほかの方法にする」を出さない。
 
 | 写真 | 画面と、そこからの行き先 |
 |---|---|
@@ -98,7 +98,7 @@ flowchart TD
 | <img src="screens/login-code.png" width="420" alt="番号を入力"> | **番号を入力**（`login-code`）<br>コード：`gate.rs` `Step::Code`<br><br>6桁を入力して「次へ」か Enter を押すと、確かめる。「もう一度送る」は60秒たつと押せる。「メールアドレスを変える」で初めの画面へ。 |
 | <img src="screens/login-code-wrong.png" width="420" alt="番号が違う"> | **番号が違う**（`login-code-wrong`）<br>コード：`gate.rs` `enter_code`<br><br>同じ札が赤くなり、もう一度入力できる。 |
 | <img src="screens/login-retry.png" width="420" alt="つながらなかった"> | **つながらなかった**（`login-retry`）<br>コード：`gate.rs` `Step::Retry`<br><br>ログインは済んだが、同期のサーバーにつながらない。加わったあとでログインを端末に残せなかったときと、前のアカウントのものを調べられなかったときも、ここに戻ってわけを出す。「もう一度試す」。 |
-| <img src="screens/login-words.png" width="420" alt="24語を控える"> | **24語を控える**（`login-words`）<br>コード：`gate.rs` `Step::Create`、`recovery.rs` `NewWords`<br><br>印刷、ダウンロード、コピーのどれかをすると「次へ進む」を押せる。印刷は、24語と使い方を1枚の紙にして、ブラウザの印刷の画面を開く（`apps/web/www/net.js` `print`）。<br>「Fuminelの暗号化技術」は、まだ押せない。**サービスページができたら、暗号化の説明へのリンクにする。** |
+| <img src="screens/login-words.png" width="420" alt="24語を控える"> | **24語を控える**（`login-words`）<br>コード：`gate.rs` `Step::Create`、`recovery.rs` `NewWords`<br><br>印刷、ダウンロード、コピーのどれかをすると「次へ進む」を押せる。印刷は、24語と使い方を1枚の紙にして、ブラウザの印刷の画面を開く（`apps/web/www/net.js` `print`）。<br>「Fuminelの暗号化技術」は、まだ押せないので、下線を付けない。**サービスページができたら、暗号化の説明へのリンクにする。** |
 | <img src="screens/login-words-check.png" width="420" alt="3語を確かめる"> | **3語を確かめる**（`login-words-check`）<br>コード：`recovery.rs` `NewWords`<br><br>「確かめる」を押したときだけ確かめる。Enter では進まない。合っていればアカウントを作り、本棚へ。違えば同じ画面でわけを出す。 |
 | <img src="screens/login-join.png" width="420" alt="この端末を加える"> | **この端末を加える**（`login-join`）<br>コード：`gate.rs` `Step::Join`<br><br>QR、番号、復元コードのどれかへ。 |
 | <img src="screens/login-qr.png" width="420" alt="QR を読んで承認"> | **QR を読んで承認**（`login-qr`）<br>コード：`gate.rs` `Step::Scan`<br><br>ログイン済みのスマホで読むと、スマホに承認の窓（`notice-approve-qr`）が出る。承認されると、押さなくても本棚へ進む。 |
@@ -193,12 +193,12 @@ flowchart LR
 |---|---|
 | <img src="screens/desk-text.png" width="420" alt="横書き"> | **横書き**（`desk-text`）<br>コード：`desk.rs`、`outline.rs`、`editor.rs`<br><br>左が目次、右が本文。 |
 | <img src="screens/desk-vertical.png" width="420" alt="縦書き"> | **縦書き**（`desk-vertical`）<br>コード：`vertical.rs`<br><br>右上のボタンか Ctrl + E で切り替える。 |
-| <img src="screens/desk-chapter-menu.png" width="420" alt="章のメニュー"> | **章のメニュー**（`desk-chapter-menu`）<br>コード：`outline.rs`<br><br>話を追加、名前を変更、ロック、非表示、ピン留め、削除。 |
-| <img src="screens/desk-episode-menu.png" width="420" alt="話のメニュー"> | **話のメニュー**（`desk-episode-menu`）<br>コード：`outline.rs`<br><br>分割して移動、名前を変更、ロック、非表示、ピン留め、削除。 |
+| <img src="screens/desk-chapter-menu.png" width="420" alt="章のメニュー"> | **章のメニュー**（`desk-chapter-menu`）<br>コード：`outline.rs`<br><br>話を追加、名前を変更、ロック、ピン留め、削除。 |
+| <img src="screens/desk-episode-menu.png" width="420" alt="話のメニュー"> | **話のメニュー**（`desk-episode-menu`）<br>コード：`outline.rs`<br><br>分割して移動、名前を変更、ロック、ピン留め、削除。 |
 | <img src="screens/desk-tab-menu.png" width="420" alt="タブのメニュー"> | **タブのメニュー**（`desk-tab-menu`）<br>コード：`desk.rs`<br><br>右に分割して移動・コピー、閉じる。 |
 | <img src="screens/desk-split.png" width="420" alt="分割"> | **分割**（`desk-split`）<br>コード：`desk.rs`<br><br>左右に別の話を並べる。 |
 | <img src="screens/desk-right.png" width="420" alt="右のサイドバー"> | **右のサイドバー**（`desk-right`）<br>コード：`shell.rs` `right`<br><br>いまは中身が無い。 |
-| <img src="screens/desk-delete.png" width="420" alt="話を消す窓"> | **話を消す窓**（`desk-delete`）<br>コード：`shell.rs` `delete_dialog`<br><br>章・話・資料のメニューの「削除」で出る。「二度と表示しない」を選んで消すと、その端末では次から出さずに消す。 |
+| <img src="screens/desk-delete.png" width="420" alt="話を消す窓"> | **話を消す窓**（`desk-delete`）<br>コード：`shell.rs` `delete_dialog`<br><br>章・話・資料のメニューの「削除」で出る。「二度と表示しない」を選んで消すと、その端末では次から出さずに消す。設定の「表示」の「消す前に確かめる」で、また出すようにできる。 |
 | <img src="screens/desk-deleted.png" width="420" alt="話を消したお知らせ"> | **話を消したお知らせ**（`desk-deleted`）<br>コード：`notices.rs` `offer_back`<br><br>章・話・資料を消すと、8秒だけ出る。「元に戻す」で戻る。バージョンには残らない。 |
 | <img src="screens/desk-versions.png" width="420" alt="バージョン"> | **バージョン**（`desk-versions`）<br>コード：`versions.rs`<br><br>帯のバージョンのボタンで開け閉めする。「今のバージョンを残す」で、いまの作品を丸ごと残す。オフラインで書いている間にオンラインのほうが進んでいたら、書いた分が自動で入る。行を押すと、中の章と話と資料が並び、話か資料を選ぶと `desk-version-read` へ。 |
 | <img src="screens/desk-version-read.png" width="420" alt="バージョンの中の話を読む"> | **バージョンの中の話を読む**（`desk-version-read`）<br>コード：`versions.rs` `reader`<br><br>執筆面の代わりに出る。「この話だけ戻す」で `desk-version-restore` へ。ロックした話は戻せない。 |
@@ -218,7 +218,7 @@ flowchart LR
 | 写真 | 画面と、そこからの行き先 |
 |---|---|
 | <img src="screens/settings-plugins.png" width="420" alt="プラグイン"> | **プラグイン**（`settings-plugins`）<br>コード：`settings/plugins.rs`<br><br>オンにすると、帯や執筆面に差し込まれる。 |
-| <img src="screens/settings-display.png" width="420" alt="表示"> | **表示**（`settings-display`）<br>コード：`settings/display.rs`<br><br>明るさ、左の帯を広げるか、書体、文字の大きさ、行間、1行の字数、はじめの向き。 |
+| <img src="screens/settings-display.png" width="420" alt="表示"> | **表示**（`settings-display`）<br>コード：`settings/display.rs`<br><br>明るさ、左の帯を広げるか、消す前に確かめるか、書体、文字の大きさ、行間、1行の字数、はじめの向き。 |
 | <img src="screens/settings-shortcuts.png" width="420" alt="ショートカット"> | **ショートカット**（`settings-shortcuts`）<br>コード：`settings/shortcuts.rs`<br><br>キーを押して割り当てを変える。 |
 | <img src="screens/account-top.png" width="420" alt="アカウント（上）"> | **アカウント（上）**（`account-top`）<br>コード：`settings/account.rs`<br><br>同期の様子、容量、ログイン中の端末、復元コード。クラウドを使わない設定では、説明の文だけになる（`narrow-settings`）。 |
 | <img src="screens/account-bottom.png" width="420" alt="アカウント（下）"> | **アカウント（下）**（`account-bottom`）<br>コード：`settings/account.rs`<br><br>ログアウトと削除。つながっていない間は、ボタンを押せない。 |
@@ -232,7 +232,8 @@ flowchart LR
   account[アカウント] -->|外す| remove[端末を外しますか] -->|外す| prove[メールの番号で確かめます] -->|番号が合う| account
   account -->|確かめる| check[控えを確かめる] -->|正しい| checked[控えは正しいです] --> account
   account -->|作り直す| proveRenew[メールの番号で確かめます] -->|番号が合う| renew[作り直す] -->|3語を確かめる| renewing[替えています] -->|サーバーの返事| renewed[替えました] --> account
-  account -->|ログアウト| signout[ログアウトしますか]
+  account -->|ログアウト（ほかの端末がある）| signout[ログアウトしますか]
+  account -->|ログアウト（この端末だけ）| signwords
   signout -->|復元コードで確かめる| signwords[24語を入力]
   signout -->|ほかの端末で読めた| login([ログイン])
   signwords --> login
@@ -243,7 +244,7 @@ flowchart LR
   deleting & undone -->|作品に戻る| account
 ```
 
-どの窓も、「やめる」か Esc で閉じる。番号で確かめてから10分の間は、番号の窓を出さずに次へ進む。
+どの窓も、「やめる」か Esc か、窓の外を押すと閉じる。新しい24語を控えたあとの、番号で確かめる窓は、どれで閉じても24語の窓に戻る。番号で確かめてから10分の間は、番号の窓を出さずに次へ進む。
 
 | 写真 | 画面と、そこからの行き先 |
 |---|---|
@@ -258,7 +259,7 @@ flowchart LR
 
 ## お知らせと、そこから開く窓
 
-本棚・執筆面・設定のどこでも、左下の、帯のベルの隣に浮かぶ（`crates/app/src/notices.rs`）。面の配置は動かさない。急ぐものから3つまで並べる。
+本棚・執筆面・設定のどこでも、左下の、帯のベルの隣に浮かぶ（`crates/app/src/notices.rs`）。面の配置は動かさない。急ぐものから3つまで並べる。本棚や設定を出している間は、最後に開いていた作品のお知らせも出る。「バージョンを見る」は、その作品に戻ってから開く。
 
 出たお知らせは、閉じたものも済んだものも、帯のベルから開く一覧（`notice-list`）で見られる。まだわけが続いている間は、ベルに丸が付く（保存や同期ができないときは赤、ほかは青）。一覧は、端末とアカウントごとに新しい50件まで残る。
 
@@ -332,6 +333,7 @@ sequenceDiagram
 | 読んだ QR はもう使えない | QR を読むのが遅かった | お知らせ | `notices.rs` `late` |
 | 復元コードが作り直された | ほかの端末で作り直した | お知らせの「自分でした」で済む | `notices.rs` `replaced` |
 | ロックされた | ほかの端末で、開いている話をロックした | お知らせ | `notices.rs` `locked` |
+| 本棚か作品を開けなかった | 端末に残したものを読めない | お知らせに、わけ。作品は、もう一度押すと読み直す | `library.rs` `trouble`、`notices.rs` `gather` |
 | この端末に保存できない | 端末の空きが無い、書きかけを控えられない、新しい Fuminel が残したものを読めないなど | お知らせと、右下の「保存できません」。閉じる前に確かめる | `notices.rs` `failed` |
 | 前の登録が残っている | 承認する端末に、同じ端末の登録がある | 承認の窓が「承認できませんでした」になる | `notices.rs` `Stage::Taken` |
 | 復元コードを替えています・替えました | 作り直しの返事を待っている・届いた | 作り直す窓の続き。「もう一度試す」 | `settings/account.rs` |

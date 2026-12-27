@@ -293,7 +293,7 @@ impl Render for NewWords {
                             cx.listener(|words, _, window, cx| words.start_check(window, cx)),
                         ),
                 )
-                // 行き先のページがまだ無いので、押しても何も起きない。サービスページができたらリンクにする。
+                // 行き先のページがまだ無い。サービスページができたら、下線を付けてリンクにする。
                 .child(
                     div()
                         .flex()
@@ -307,7 +307,7 @@ impl Render for NewWords {
                                 .size(px(14.))
                                 .color(theme.text_muted),
                         )
-                        .child(div().underline().child("Fuminelの暗号化技術")),
+                        .child("Fuminelの暗号化技術"),
                 );
         }
         let checks = self.checks.iter().map(|(place, input)| {

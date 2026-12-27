@@ -49,9 +49,10 @@ const ACCOUNT_ITEMS: [&str; 8] = [
 ];
 
 /// 「表示」の項目のうち、検索で当てる言葉。
-const DISPLAY_ITEMS: [&str; 7] = [
+const DISPLAY_ITEMS: [&str; 8] = [
     "明るさ ダークモード 暗い 明るい",
     "左の帯を広げる ボタンの名前",
+    "消す前に確かめる 削除 二度と表示しない",
     "文字の大きさ 文字サイズ",
     "書体 フォント ゴシック 明朝",
     "行間",
@@ -157,8 +158,13 @@ impl Settings {
             })
         });
         let searches = [&search, &plugin_search].map(|search| {
-            cx.subscribe(search, |_, search, event, cx| match event {
+            cx.subscribe(search, |settings, search, event, cx| match event {
                 TextInputEvent::Change => cx.notify(),
+                // 欄に打つ字を、待っている操作に割り当てない。
+                TextInputEvent::Focus => {
+                    settings.recording = None;
+                    cx.notify();
+                }
                 TextInputEvent::Escape => {
                     search.update(cx, |search, cx| search.clear(cx));
                     cx.notify();
