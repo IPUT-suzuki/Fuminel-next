@@ -92,14 +92,6 @@ impl Items for WorkItems {
         }
     }
 
-    fn erase(&self, id: Id, cx: &mut App) {
-        if self.may_write(id, cx) {
-            self.document.update(cx, |document, cx| {
-                document.change(cx, |replica| drop(replica.delete(id)))
-            });
-        }
-    }
-
     fn raise(&self, id: Id, cx: &mut App) {
         let last = self.ids(cx).last().copied();
         if last.is_some_and(|last| last != id) {

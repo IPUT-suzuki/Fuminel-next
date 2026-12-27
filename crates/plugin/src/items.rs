@@ -26,8 +26,6 @@ pub trait Items {
     fn set_data(&self, id: u64, data: &str, cx: &mut App);
     /// 消すか、元に戻す。消すと、画面の枠が、すぐ元に戻せるお知らせを出す。
     fn set_trashed(&self, id: u64, trashed: bool, cx: &mut App);
-    /// 消してあるものを、完全に消す。元に戻せない。消していなければ、何もしない。
-    fn erase(&self, id: u64, cx: &mut App);
     /// 並びの終わりに移す。
     fn raise(&self, id: u64, cx: &mut App);
     /// 文を書く欄につなぐ。
