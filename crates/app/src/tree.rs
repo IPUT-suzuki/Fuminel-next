@@ -8,9 +8,9 @@ pub(crate) const STEP: f32 = 18.;
 pub(crate) const DEEPEST: usize = 6;
 
 /// `more` は外側の階層から順に、同じ親の下にまだ行が続くかどうか。
-/// 資料の印は、フォルダを開く矢印の分だけ空けてフォルダの印とそろえる。
-pub(crate) fn row(mut row: ListRow, more: &[bool], leave_arrow_space: bool) -> ListRow {
-    let left = 6. + STEP * (more.len() + usize::from(leave_arrow_space)) as f32;
+/// 同じ深さの行では、フォルダの矢印と話や資料の印をそろえる。
+pub(crate) fn row(mut row: ListRow, more: &[bool]) -> ListRow {
+    let left = 6. + STEP * more.len() as f32;
     for (level, &continues) in more.iter().enumerate() {
         // 親の矢印の真下から、この行の印の少し手前まで。
         let x = 13. + STEP * level as f32;

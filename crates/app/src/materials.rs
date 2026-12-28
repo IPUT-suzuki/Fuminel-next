@@ -409,7 +409,7 @@ impl Materials {
         });
         let icon = icon(id, self.outline.read(cx));
         let row = ListRow::new(("material", id));
-        let row = tree::row(row, more, !material.folder)
+        let row = tree::row(row, more)
             .selected(selected)
             .when(material.folder, |row| {
                 row.gap(px(4.))

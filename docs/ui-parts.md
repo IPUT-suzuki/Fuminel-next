@@ -90,7 +90,7 @@
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
 | 検索欄 | `render` | 対応済み | `SearchField` |
-| 章と話の行、角を丸くした親子の線、行のボタン | `chapter_row`・`episode_row`・`tree.rs` | 対応済み | `ListRow`・`ListRow::tree_line`・`IconButton` |
+| 章と話の行、資料と共通の字下げと丸い線、行のボタン | `chapter_row`・`episode_row`・`tree.rs` | 対応済み | `ListRow`・`ListRow::tree_line`・`IconButton` |
 | 行の「・・・」と右クリックのメニュー | `menu_button`・`menu` | 対応済み | `IconButton`・`PopupMenu`。話の行では、選んでいる話と狭い窓のほかは `ListRow` の `trailing_on_hover` で出す。右クリックは `ListRow` の `on_menu`、「分割して移動」の左右は `PopupMenuItem` の `submenu` |
 | ピン留め・ロックの印 | `marks` | 対応済み | `IconButton`（`IconButtonSize::Sm`） |
 | 「ピン留め済み」の見出しと行 | `render`・`pinned_rows` | 対応済み | `PanelHeading`・`ListRow` |
@@ -104,7 +104,7 @@
 |---|---|---|---|
 | 検索欄 | `render` | 対応済み | `SearchField` |
 | 「資料」の見出しと、フォルダ・資料を足すボタン | `render` | 対応済み | `PanelHeading`・`IconButton` |
-| フォルダと資料の行、角を丸くした親子の線、行のボタン | `row`・`tree.rs` | 対応済み | `ListRow`・`ListRow::tree_line`・`IconButton` |
+| フォルダと資料の行、目次と共通の字下げと丸い線、行のボタン | `row`・`tree.rs` | 対応済み | `ListRow`・`ListRow::tree_line`・`IconButton` |
 | 行の「・・・」と右クリックのメニュー | `row`・`menu` | 対応済み | `IconButton`・`PopupMenu` |
 | つかんだものを、離すと入る所の枠 | `with_field`・`render` | 対応済み | `DropHighlight` |
 | 名前を入力する欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |

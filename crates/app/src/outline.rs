@@ -785,7 +785,7 @@ impl Outline {
         let id = episode.entry.id;
         let selected = self.selected == Some(id);
         let row = ListRow::new(("episode", id));
-        let mut row = tree::row(row, more.as_slice(), false)
+        let mut row = tree::row(row, more.as_slice())
             .selected(selected && self.chapter.is_none())
             .on_click(cx.listener(move |outline, event: &ClickEvent, window, cx| {
                 if event.click_count() == 2 {
