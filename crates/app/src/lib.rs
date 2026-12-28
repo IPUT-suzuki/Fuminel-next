@@ -168,6 +168,8 @@ pub fn open(host: impl Host + 'static, cx: &mut App) -> Task<gpui::Result<()>> {
         part_value: "ここに入力".into(),
         table: "表".into(),
         image: "画像".into(),
+        insert_image: "ここに画像を挿入".into(),
+        image_caption: "画像の説明".into(),
         turn_into: "種類を変える".into(),
         duplicate: "複製".into(),
         delete: "削除".into(),

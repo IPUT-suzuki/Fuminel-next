@@ -94,20 +94,16 @@ impl Paper {
                     let paper = cx.weak_entity();
                     PopupMenuItem::new(label)
                         .icon(Icon::new(icon))
-                        .on_select(move |window, cx| {
+                        .on_select(move |_, cx| {
                             paper
                                 .update(cx, |paper, cx| {
-                                    if matches!(kind, BlockKind::Image { .. }) {
-                                        paper.pick_image(true, window, cx);
-                                    } else {
-                                        let part = Block {
-                                            span,
-                                            ..Block::new(kind.clone(), "")
-                                        };
-                                        paper
-                                            .editor
-                                            .update(cx, |editor, cx| editor.insert_part(part, cx));
-                                    }
+                                    let part = Block {
+                                        span,
+                                        ..Block::new(kind.clone(), "")
+                                    };
+                                    paper
+                                        .editor
+                                        .update(cx, |editor, cx| editor.insert_part(part, cx));
                                 })
                                 .ok();
                         })

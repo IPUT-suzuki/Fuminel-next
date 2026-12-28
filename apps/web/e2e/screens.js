@@ -284,6 +284,19 @@ const scenes = {
     await escape(page)
     await press(page, [692, 100])
     await shoot(page, 'parts-menu', null)
+    if (wants('parts-image')) {
+      await escape(page)
+      await press(page, [230, 184])
+      await page.keyboard.insertText('人物')
+      await page.keyboard.press('Enter')
+      await pause(700)
+      await press(page, add)
+      await press(page, [442, 134])
+      await page.keyboard.insertText('立ち絵')
+      await press(page, add)
+      await press(page, [442, 134])
+      await shoot(page, 'parts-image')
+    }
   },
 
   async material(url) {

@@ -399,6 +399,16 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_image_in_a_template_keeps_its_width_and_caption() {
+        let images = ["", "立ち絵"].map(|caption| Block {
+            span: 2,
+            ..Block::new(BlockKind::Image { key: String::new() }, caption)
+        });
+        again(&images);
+        again(&[Block::text("!() 説明")]);
+    }
+
+    #[test]
     fn parts_keep_their_width_labels_and_marks() {
         let text = "@1|年齢:: 17歳\n@3|仕事:: **灯台守**\n@2|!(a1) 港\n@4|## 経歴\n普通の文";
         let blocks = read(text);

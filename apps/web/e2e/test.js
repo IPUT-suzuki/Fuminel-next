@@ -130,6 +130,48 @@ const tests = {
     await shot('parts')
   },
 
+  async 'テンプレートの空の画像枠を資料に写し、枠を押したときだけ画像を選べる'({ page, shot }) {
+    const press = async (x, y) => {
+      await page.mouse.click(x, y)
+      await page.waitForTimeout(500)
+    }
+    const pick = async () => {
+      const chooser = page.waitForEvent('filechooser', { timeout: 5000 })
+      await press(480, 140)
+      return chooser
+    }
+    let opened = 0
+    page.on('filechooser', () => opened++)
+    await begin(page)
+    await press(19, 97)
+    await type(page, 238, 98, '港町')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(600)
+    await type(page, 230, 184, '人物')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(600)
+    await press(382, 55)
+    await press(442, 134)
+    assert.equal(opened, 0)
+    await page.keyboard.insertText('立ち絵')
+    await until('空の枠と説明が残る', () => kept(page, '@2|!() 立ち絵'))
+    await press(238, 98)
+    await press(280, 150)
+    await page.keyboard.insertText('ハル')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(700)
+    assert.equal(opened, 0)
+    await (await pick()).setFiles([])
+    await page.waitForTimeout(500)
+    await (await pick()).setFiles(`${root}target/site/icon-192.png`)
+    await until('説明を残して画像を入れる', () => kept(page, '-192x192) 立ち絵'))
+    assert.equal(opened, 2)
+    await shot('parts-filled')
+    await shortcut(page, 'z')
+    await page.waitForTimeout(600)
+    await (await pick()).setFiles([])
+  },
+
   async '書いたものが残り、元に戻せる'({ page, shot }) {
     await begin(page)
     await page.keyboard.insertText('吾輩は猫である。')
@@ -430,6 +472,10 @@ const chromiumTests = {
     await page.keyboard.press('Enter')
     await compose('か', '右のパーツの中身', within(699, 720, 110, 143))
     await commit('十七歳')
+    await press(382, 55)
+    await press(442, 134)
+    await compose('か', '空の画像枠の説明', within(335, 362, 260, 310))
+    await commit('立ち絵')
 
     // フォルダを足して、一覧表を絞り込む欄。
     await press(210, 98)

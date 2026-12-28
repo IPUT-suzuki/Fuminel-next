@@ -5,8 +5,8 @@
 mod parts;
 
 use egpui::{
-    ActiveTheme, Block, BlockKind, Icon, ListRow, PageEditor, PageEditorEvent, PanelNote,
-    TextInput, TextInputEvent, form::Input,
+    ActiveTheme, Icon, ListRow, PageEditor, PageEditorEvent, PanelNote, TextInput, TextInputEvent,
+    form::Input,
 };
 use fuminel_core::Id;
 use fuminel_plugin::fold;
@@ -94,7 +94,8 @@ impl Paper {
             PageEditorEvent::Focus => cx.emit(Focused),
             PageEditorEvent::OpenLink(target) => paper.follow(target, cx),
             PageEditorEvent::PickLink => paper.pick_link(window, cx),
-            PageEditorEvent::PickImage => paper.pick_image(false, window, cx),
+            PageEditorEvent::PickImage => paper.pick_image(None, window, cx),
+            PageEditorEvent::FillImage(request) => paper.pick_image(Some(*request), window, cx),
             _ => {}
         });
         let mut paper = Self {
@@ -170,24 +171,17 @@ impl Paper {
         }
     }
 
-    /// 画像を選んでもらい、書いている所に入れる。
-    fn pick_image(&mut self, part: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// 画像を選んでもらい、押した枠に入れる。「/」からなら、書いている所に行を足す。
+    fn pick_image(&mut self, request: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         self.outline
             .update(cx, |outline, cx| outline.refuse_image(None, cx));
         let picking = images::pick(self.document, window, cx);
         cx.spawn(async move |paper, cx| {
             let picked = picking.await;
             let _ = paper.update(cx, |paper, cx| match picked {
-                Ok(Some(key)) => paper.editor.update(cx, |editor, cx| {
-                    if part {
-                        let image = Block {
-                            span: 2,
-                            ..Block::new(BlockKind::Image { key }, "")
-                        };
-                        editor.insert_part(image, cx);
-                    } else {
-                        editor.insert_image(key, cx);
-                    }
+                Ok(Some(key)) => paper.editor.update(cx, |editor, cx| match request {
+                    Some(id) => editor.fill_image(id, key, cx),
+                    None => editor.insert_image(key, cx),
                 }),
                 Ok(None) => {}
                 Err(why) => paper
