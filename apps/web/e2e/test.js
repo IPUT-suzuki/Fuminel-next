@@ -187,6 +187,44 @@ const tests = {
     await (await pick()).setFiles([])
   },
 
+  async '資料で＋と／を行き来しても、書いた文と空の画像枠が残る'({ page }) {
+    const press = async (x, y) => {
+      await page.mouse.click(x, y)
+      await page.waitForTimeout(500)
+    }
+    const choose = async (name) => {
+      await page.keyboard.insertText('／')
+      await page.keyboard.insertText(name)
+      await page.keyboard.press('Enter')
+      await page.waitForTimeout(400)
+    }
+    let opened = 0
+    page.on('filechooser', () => opened++)
+    await begin(page)
+    await press(19, 97)
+    await type(page, 238, 98, '断片')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(600)
+    await press(283, 90)
+    await press(340, 244)
+    await page.keyboard.insertText('霧の朝')
+    await until('＋で見出し1を選べる', () => kept(page, '# 霧の朝'))
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('船の音だけが近い。')
+    await choose('立ち絵')
+    await page.keyboard.insertText('船頭')
+    await until('文を残して空の画像枠ができる', async () =>
+      (await kept(page, '船の音だけが近い。')) && (await kept(page, '!() 船頭')))
+    assert.equal(opened, 0)
+    await choose('にれつ')
+    await choose('せりふ')
+    await page.keyboard.insertText('今日は渡れないよ')
+    await until('画像の右に引用が残る', () => kept(page, '@c1,1,50|> 今日は渡れないよ'))
+    await choose('した')
+    await page.keyboard.insertText('霧が晴れるまで待つ。')
+    await until('2列の下に書き続けられる', () => kept(page, '霧が晴れるまで待つ。'))
+  },
+
   async '書いたものが残り、元に戻せる'({ page, shot }) {
     await begin(page)
     await page.keyboard.insertText('吾輩は猫である。')
@@ -483,7 +521,7 @@ const chromiumTests = {
     await compose('か', '空の画像枠の説明', within(310, 340, 185, 224))
     await commit('立ち絵')
     await press(283, 95)
-    await press(340, 409)
+    await press(340, 219)
     await press(673, 90)
     await press(740, 154)
     await compose('か', '右の列の項目名', within(699, 725, 70, 108))

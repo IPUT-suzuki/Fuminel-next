@@ -287,8 +287,8 @@ const scenes = {
       await page.keyboard.press('Enter')
       await page.keyboard.insertText(value)
     }
-    await add(673, 176, 314)
-    await add(283, 238, 124)
+    await add(673, 176, 124)
+    await add(283, 238, 184)
     await page.keyboard.insertText('灯台での暮らし')
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('毎晩、日が沈む少し前に灯りをともす。')
@@ -309,7 +309,7 @@ const scenes = {
       await pause(700)
       await add(283, 90, 94)
       await page.keyboard.insertText('立ち絵')
-      await add(283, 95, 314)
+      await add(283, 95, 124)
       await add(673, 90, 94)
       await shoot(page, 'parts-image')
     }

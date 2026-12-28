@@ -152,7 +152,7 @@ pub fn open(host: impl Host + 'static, cx: &mut App) -> Task<gpui::Result<()>> {
         font: Some(rare::full_font(display::Face::Gothic, cx)),
     });
     cx.set_global(egpui::PageWords {
-        text: "文".into(),
+        text: "文章".into(),
         heading_1: "見出し1".into(),
         heading_2: "見出し2".into(),
         heading_3: "見出し3".into(),

@@ -90,8 +90,7 @@ impl Paper {
             PageEditorEvent::Focus => cx.emit(Focused),
             PageEditorEvent::OpenLink(target) => paper.follow(target, cx),
             PageEditorEvent::PickLink => paper.pick_link(window, cx),
-            PageEditorEvent::PickImage => paper.pick_image(None, window, cx),
-            PageEditorEvent::FillImage(request) => paper.pick_image(Some(*request), window, cx),
+            PageEditorEvent::FillImage(request) => paper.pick_image(*request, window, cx),
             _ => {}
         });
         let mut paper = Self {
@@ -166,18 +165,17 @@ impl Paper {
         }
     }
 
-    /// 画像を選んでもらい、押した枠に入れる。「/」からなら、書いている所に行を足す。
-    fn pick_image(&mut self, request: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+    /// 画像を選んでもらい、押した枠に入れる。
+    fn pick_image(&mut self, request: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.outline
             .update(cx, |outline, cx| outline.refuse_image(None, cx));
         let picking = images::pick(self.document, window, cx);
         cx.spawn(async move |paper, cx| {
             let picked = picking.await;
             let _ = paper.update(cx, |paper, cx| match picked {
-                Ok(Some(key)) => paper.editor.update(cx, |editor, cx| match request {
-                    Some(id) => editor.fill_image(id, key, cx),
-                    None => editor.insert_image(key, cx),
-                }),
+                Ok(Some(key)) => paper
+                    .editor
+                    .update(cx, |editor, cx| editor.fill_image(request, key, cx)),
                 Ok(None) => {}
                 Err(why) => paper
                     .outline
