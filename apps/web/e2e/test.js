@@ -61,6 +61,41 @@ function writingAt(page) {
 }
 
 const tests = {
+  async '資料の本文を押したままでも、開き直したあとでも書ける'({ page }) {
+    await begin(page)
+    await page.mouse.click(19, 97)
+    await page.waitForTimeout(500)
+    await type(page, 120, 98, '登場人物')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(700)
+
+    // 押したまま、描き直しと、その次のコマまで待つ。
+    const hold = async (drag) => {
+      await page.mouse.move(drag ? 350 : 470, 95)
+      await page.mouse.down()
+      if (drag) await page.mouse.move(320, 20)
+      await page.evaluate(async () => {
+        for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame)
+      })
+      await page.mouse.up()
+      assert.equal(await page.locator('#status').count(), 0)
+    }
+    await hold(false)
+    await page.keyboard.insertText('灯台守')
+    await until('資料の文が残る', () => kept(page, '灯台守'))
+    await page.reload()
+    await ready(page)
+    await resume(page)
+    await page.mouse.click(19, 97)
+    await page.waitForTimeout(500)
+    await page.mouse.click(130, 170)
+    await page.waitForTimeout(700)
+    await hold(true)
+    await hold(false)
+    await page.keyboard.insertText('の娘')
+    await until('資料に続けて書ける', () => kept(page, '灯台守の娘'))
+  },
+
   async '書いたものが残り、元に戻せる'({ page, shot }) {
     await begin(page)
     await page.keyboard.insertText('吾輩は猫である。')
