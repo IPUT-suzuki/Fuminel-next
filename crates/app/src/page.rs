@@ -6,13 +6,14 @@
 //! ```text
 //! # 見出し          - 箇条書き      1. 番号      [x] チェック   > 引用   ---
 //! 年齢:: 17歳       |#名前|年齢|    |ハル|17|    !(番号) 画像の説明
+//! @c7,1,40|年齢:: 17歳 （段組み7の右列。左列が40%）
 //! @2|年齢:: 17歳    （幅が4分の2のパーツ）
 //! **太字** ~~取り消し線~~ ==red|色== [[番号|リンク]] %%薄い案内
 //! ```
 
 use std::mem::discriminant;
 
-use egpui::{Block, BlockKind, Line, LineColor, LineStyle};
+use egpui::{Block, BlockKind, Line, LineColor, LineStyle, PageColumn};
 use gpui::SharedString;
 
 const COLORS: [(LineColor, &str); 6] = [
@@ -38,9 +39,13 @@ const DOUBLED: &str = "*~=[]%:";
 pub(crate) fn write(blocks: &[Block]) -> String {
     let mut lines = Vec::new();
     for block in blocks {
+        let prefix = block
+            .column
+            .map(|c| format!("@c{},{},{}|", c.group, u8::from(c.right), c.split));
         if let BlockKind::Table { rows } = &block.kind {
             for (at, row) in rows.iter().enumerate() {
-                let mut line = String::from(if at == 0 { "|#" } else { "|" });
+                let mut line = prefix.clone().unwrap_or_default();
+                line.push_str(if at == 0 { "|#" } else { "|" });
                 for cell in row {
                     write_line(&mut line, cell);
                     line.push('|');
@@ -50,7 +55,9 @@ pub(crate) fn write(blocks: &[Block]) -> String {
         } else {
             let line = write_block(block);
             // 普通の文の | は必ずエスケープされる。幅だけを行頭に添え、各行を独立した段落に保つ。
-            if (1..=4).contains(&block.span) && block.kind != BlockKind::Divider {
+            if let Some(prefix) = prefix {
+                lines.push(prefix + &line);
+            } else if (1..=4).contains(&block.span) && block.kind != BlockKind::Divider {
                 lines.push(format!("@{}|{line}", block.span));
             } else {
                 lines.push(line);
@@ -181,10 +188,35 @@ fn write_line(out: &mut String, line: &Line) {
     }
 }
 
+/// 片方の列だけ同期されても残りの行を読めるよう、段組みの情報は各行に添える。
+fn column(line: &str) -> Option<(PageColumn, &str)> {
+    let (prefix, text) = line.strip_prefix("@c")?.split_once('|')?;
+    let mut fields = prefix.split(',');
+    let group = fields.next()?.parse().ok()?;
+    let right = match fields.next()? {
+        "0" => false,
+        "1" => true,
+        _ => return None,
+    };
+    let split = fields.next()?.parse().ok()?;
+    if fields.next().is_some() || !(1..100).contains(&split) {
+        return None;
+    }
+    Some((
+        PageColumn {
+            group,
+            right,
+            split,
+        },
+        text,
+    ))
+}
+
 /// 残した文を、ページにする。どんな文も読める。
 pub(crate) fn read(text: &str) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
     for line in text.split('\n') {
+        let (column, line) = column(line).map_or((None, line), |(c, rest)| (Some(c), rest));
         if let Some(cells) = line.strip_prefix('|') {
             let (heading, cells) = match cells.strip_prefix('#') {
                 Some(cells) => (true, cells),
@@ -192,15 +224,22 @@ pub(crate) fn read(text: &str) -> Vec<Block> {
             };
             let row = read_cells(cells);
             // 頭の並びがほかの端末で消えていたら、残った初めの並びを頭にする。
-            match blocks.last_mut().map(|block| &mut block.kind) {
+            match blocks
+                .last_mut()
+                .filter(|b| b.column == column)
+                .map(|block| &mut block.kind)
+            {
                 Some(BlockKind::Table { rows }) if !heading => rows.push(row),
                 _ => blocks.push(Block {
                     kind: BlockKind::Table { rows: vec![row] },
+                    column,
                     ..Block::default()
                 }),
             }
         } else {
-            blocks.push(read_block(line));
+            let mut block = read_block(line);
+            block.column = column;
+            blocks.push(block);
         }
     }
     for block in &mut blocks {
@@ -396,6 +435,24 @@ mod tests {
     fn again(blocks: &[Block]) {
         let text = write(blocks);
         assert_eq!(read(&text), blocks, "{text}");
+    }
+
+    #[test]
+    fn columns_keep_images_fields_and_tables_in_reading_order() {
+        let text = "@c7,0,42|!() 立ち絵\n@c7,1,42|年齢:: 17歳\n@c7,1,42|仕事:: 灯台守\n@c7,1,42||#A|B|\n@c7,1,42||1|2|\n本文";
+        let blocks = read(text);
+        assert_eq!(blocks.len(), 5);
+        assert_eq!(write(&blocks), text);
+        assert_eq!(
+            blocks[2].column,
+            Some(PageColumn {
+                group: 7,
+                right: true,
+                split: 42
+            })
+        );
+        assert_eq!(items(text).len(), 2);
+        again(&[Block::text("@c7,0,42|説明"), Block::text("@c0,1,99|")]);
     }
 
     #[test]

@@ -2,8 +2,6 @@
 //!
 //! 見た目は、設定の「表示」に関わらず、いつも同じにする。
 
-mod parts;
-
 use egpui::{
     ActiveTheme, Icon, ListRow, PageEditor, PageEditorEvent, PanelNote, TextInput, TextInputEvent,
     form::Input,
@@ -11,8 +9,8 @@ use egpui::{
 use fuminel_core::Id;
 use fuminel_plugin::fold;
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Pixels, Point,
-    SharedString, Subscription, Window, div, prelude::*, px, relative,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, SharedString,
+    Subscription, Window, div, prelude::*, px, relative,
 };
 
 use crate::{
@@ -61,7 +59,6 @@ pub(crate) struct Paper {
     /// 欄に出ているページを、文にしたもの。
     shown: String,
     linking: Option<Linking>,
-    parts: Option<(parts::Menu, Point<Pixels>)>,
     _events: Subscription,
 }
 
@@ -85,9 +82,8 @@ impl Paper {
         let document = outline.read(cx).document_of(id).read(cx).doc();
         let editor = cx.new(|cx| {
             editor(document, window, cx)
-                .padding(px(0.), px(120.))
                 .hint_editing(template)
-                .placeholder("ここに書くか、上の「パーツを追加」から選べます")
+                .placeholder("ここに書くか、左の「＋」や「/」でブロックを追加")
         });
         let events = cx.subscribe_in(&editor, window, |paper, _, event, window, cx| match event {
             PageEditorEvent::Change | PageEditorEvent::Blur => cx.notify(),
@@ -105,7 +101,6 @@ impl Paper {
             editor,
             shown: String::new(),
             linking: None,
-            parts: None,
             _events: events,
         };
         paper.set_text(text, cx);
@@ -303,11 +298,7 @@ impl Render for Paper {
             .size_full()
             .font(rare::full_font(Face::Gothic, cx))
             .text_color(cx.theme().text_primary)
-            .flex()
-            .flex_col()
-            .child(self.toolbar(cx))
-            .child(div().flex_1().min_h_0().child(self.editor.clone()))
-            .children(self.parts_menu(cx))
+            .child(self.editor.clone())
             .child(self.link_dialog(cx))
     }
 }

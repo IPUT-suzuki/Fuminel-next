@@ -163,17 +163,22 @@ flowchart LR
     text -->|資料の名前を右クリック| page
     materials -->|フォルダの「一覧表で見る」| table[フォルダの一覧表]
     table -->|行を選ぶ| page
-    page -->|パーツを追加| addpart[パーツの種類]
-    addpart -->|項目や文章を選ぶ| parts[横に並ぶパーツ]
+    page -->|行の左の＋| addpart[ブロックを追加]
+    addpart -->|項目・見出しなど| page
     addpart -->|画像| imagepart[空の画像枠]
     imagepart -->|ここに画像を挿入| chooseimage[画像ファイルを選ぶ]
     chooseimage -->|キャンセル| imagepart
-    chooseimage -->|画像を選ぶ| parts
-    parts -->|幅| partwidth[パーツの幅]
-    partwidth -->|幅を選ぶ| parts
-    partwidth -->|通常の行に戻す| page
-    parts -->|左のつまみを押す| partmenu[パーツのメニュー]
-    partmenu -->|前へ移動・後ろへ移動| parts
+    chooseimage -->|画像を選ぶ| page
+    page -->|行のつまみをドラッグ| dragging[移動先を示す線]
+    dragging -->|横線で離す| page
+    dragging -->|縦線で離す| parts[左右に並べた列]
+    addpart -->|右に列を追加| parts
+    parts -->|列の境界をドラッグ| partwidth[列幅の調整]
+    partwidth -->|離す| parts
+    parts -->|＋で段組みの下に追加| page
+    page -->|行のつまみを押す| partmenu[ブロックのメニュー]
+    parts -->|行のつまみを押す| partmenu
+    partmenu -->|縦に並べる| page
     page -->|/| put[入れるものの一覧]
     page -->|選んだ字の帯のリンク| link[リンク先を選ぶ窓]
     page -->|リンク| page
@@ -231,12 +236,13 @@ flowchart LR
 | <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダを開くと、中のフォルダや資料が丸みのある線でつながる。字下げは目次と同じく1階層につき18px。行をつかんで、ほかのフォルダに入れられる。<br><br>資料を足すときは、名前を付けてから中身を書く。テンプレートがあれば、どれから始めるかを先に選ぶ（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料と同じ画面で直せる。直しても、作った資料は変わらない。 |
 | <img src="screens/desk-material-menu.png" width="420" alt="資料のメニュー"> | **資料のメニュー**（`desk-material-menu`）<br>コード：`materials.rs` `menu`<br><br>分割して移動、名前を変更、フォルダへ移動、テンプレートにする、削除。フォルダのメニューでは、分割して移動の代わりに、「一覧表で見る」（`material-table`）と、中に資料かフォルダを足すことができる。フォルダの行を執筆面へ引いても、一覧表が開く。フォルダを消すと、中にあるものもすべて消える。テンプレートのメニューは、「これで資料を作る」、名前を変更、削除。 |
 | <img src="screens/material-new.png" width="420" alt="新しい資料の始め方"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` `menu`<br><br>テンプレートがあるときに「資料を追加」を押すと出る。「空の資料」か、写したいテンプレートを選ぶ。 |
-| <img src="screens/material-page.png" width="420" alt="資料のページ"> | **資料のページ**（`material-page`）<br>コード：`paper.rs`<br><br>そのまま文章を書いても、上の「パーツを追加」から始めてもよい。テンプレートも同じように編集できる。いつも横書きで、設定の「表示」には関わらない。「/」か、行の頭の `# ` などで行の種類を変えられる。行の左の印で並べ替え、押すとメニューが出る。字を選ぶと、太字・取り消し線・色・リンクの帯が出る。 |
-| <img src="screens/parts-add.png" width="420" alt="パーツの種類"> | **パーツを追加**（`parts-add`）<br>コード：`paper/parts.rs`<br><br>項目・文章・画像・チェックは、最初は半分の幅で入る。「画像」で空の枠を置く。見出し・引用・区切り線は、ページいっぱいの行で入る。 |
-| <img src="screens/parts-image.png" width="420" alt="テンプレートに並べた空の画像枠"> | **空の画像枠**（`parts-image`）<br>コード：`paper/parts.rs`、`paper.rs` `pick_image`、egpui の `PageEditor`<br><br>画像を選ぶ前に幅を決めたり、説明を書いたりできる。テンプレートに置くと、枠と説明を新しい資料に写せる。「ここに画像を挿入」を押すか、説明の欄で Ctrl＋Enter（Mac は ⌘＋Enter）を押して画像を選ぶ。キャンセルすると空のまま残る。挿入を取り消すと、幅と説明を保って空の枠に戻る。 |
-| <img src="screens/parts-page.png" width="420" alt="年齢と仕事を横に並べた資料"> | **横に並ぶパーツ**（`parts-page`）<br>コード：egpui の `PageEditor`<br><br>「項目」を選び、項目名を書いて Enter を押すと、下に中身を書ける。もう一つ足すと自動で横に並ぶ。画面が狭くなると折り返し、広げると元の幅に戻る。 |
-| <img src="screens/parts-width.png" width="420" alt="選んだパーツの幅"> | **パーツの幅**（`parts-width`）<br>コード：`paper/parts.rs`<br><br>変えたいパーツを押して、上の「幅」から4分の1・半分・4分の3・全幅を選ぶ。「通常の行に戻す」で、中身を残して枠を外せる。普通の行も「幅」でパーツにできる。 |
-| <img src="screens/parts-menu.png" width="420" alt="パーツのメニュー"> | **パーツのメニュー**（`parts-menu`）<br>コード：egpui の `PageEditor`<br><br>左のつまみをつかんで並べ替える。つまみを押して「前へ移動」「後ろへ移動」を選ぶと、一つずつ動かせる。 |
+| <img src="screens/material-page.png" width="420" alt="資料のページ"> | **資料のページ**（`material-page`）<br>コード：`paper.rs`<br><br>そのまま書き始め、Enter で次の行へ進める。書いている行やポインターを置いた行の左に「＋」とつまみが出る。「/」や行頭の `# ` でも種類を選べる。字を選ぶと太字・取り消し線・色・リンクの帯が出る。テンプレートも同じ操作。いつも横書きで、設定の「表示」には関わらない。 |
+| <img src="screens/parts-add.png" width="420" alt="行の左の＋で開いたメニュー"> | **ブロックを追加**（`parts-add`）<br>コード：egpui の `PageEditor`<br><br>「＋」で文章・項目・画像・見出し・チェック・箇条書き・引用・区切り線・表を選べる。空行ならその場に、それ以外はすぐ下に入る。「右に列を追加」で隣に空の列を用意できる。 |
+| <img src="screens/parts-image.png" width="420" alt="テンプレートに並べた空の画像枠"> | **空の画像枠**（`parts-image`）<br>コード：`paper.rs` `pick_image`、egpui の `PageEditor`<br><br>テンプレートに枠と説明を置くと、それを写して資料を作れる。「ここに画像を挿入」を押すか、説明の欄で Ctrl＋Enter（Mac は ⌘＋Enter）を押して画像を選ぶ。キャンセルや挿入の取り消しで説明と枠が残る。 |
+| <img src="screens/parts-drag.png" width="420" alt="画像の右端に出る青い縦線"> | **移動先を示す線**（`parts-drag`）<br>コード：egpui の `PageEditor`<br><br>行の左のつまみをドラッグする。上下の横線で離すと行を移動し、別の行の左右の端に縦線が出たところで離すと2列になる。 |
+| <img src="screens/parts-page.png" width="420" alt="左に立ち絵、右に人物の情報、その下に見出しと本文"> | **左右に並べた列**（`parts-page`）<br>コード：egpui の `PageEditor`、`page.rs`<br><br>列の中でも「＋」や Enter で行を追加できる。「＋」の「段組みの下に追加」で左右の列の下に続けて書く。狭い画面では左列、右列の順に縦に表示する。 |
+| <img src="screens/parts-width.png" width="420" alt="列の境界を左へ動かしたところ"> | **列幅の調整**（`parts-width`）<br>コード：egpui の `PageEditor`<br><br>左右の列の境界をドラッグして幅を調整する。離したときに保存し、一度の取り消しで元の幅に戻る。 |
+| <img src="screens/parts-menu.png" width="420" alt="列の中のブロックのメニュー"> | **ブロックのメニュー**（`parts-menu`）<br>コード：egpui の `PageEditor`<br><br>つまみを押すと、種類の変更、移動、複製、削除などを選べる。「縦に並べる」で左右の列を解除して、すべての行を残す。 |
 | <img src="screens/material-slash.png" width="420" alt="入れるものの一覧"> | **入れるものの一覧**（`material-slash`）<br>コード：egpui の `PageEditor`<br><br>「/」で出る。続けて打つと絞り込む。ここで「画像」を選ぶと、すぐにファイルを選ぶ窓が開く。 |
 | <img src="screens/material-link.png" width="420" alt="リンク先を選ぶ窓"> | **リンク先を選ぶ窓**（`material-link`）<br>コード：`paper.rs` `link_dialog`<br><br>資料を選ぶか、`https://` で始まるアドレスを入れる。資料へのリンクは同じ面に、アドレスはブラウザの新しいタブに開く。 |
 | <img src="screens/material-mention.png" width="420" alt="本文から資料を開く"> | **本文から資料を開く**（`material-mention`）<br>コード：`editor.rs` `mentioned`<br><br>本文の中の、資料と同じ名前を右クリックすると、その資料を開ける。本文は変わらない。 |

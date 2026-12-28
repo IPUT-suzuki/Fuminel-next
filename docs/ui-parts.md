@@ -140,9 +140,9 @@
 | タブが無いときの文 | `desk.rs` `render` | 対応済み | `PanelEmpty` |
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
 | 本文の右クリックのメニューの「資料「…」を開く」 | `editor.rs` `mentioned` | 対応済み | `TextInput` の `menu_items`・`text_menu` |
-| 資料のページ（行の種類、パーツの配置と並べ替え、「/」の一覧、行のメニュー、飾りの帯） | `paper.rs` | 対応済み | `PageEditor` |
-| 資料とテンプレートの「パーツを追加」「幅」のボタンとメニュー | `paper/parts.rs` | 対応済み | `Button`・`Icon`・`PopupMenu`・`PopupMenuItem` |
-| 資料とテンプレートの空の画像枠、画像の説明欄 | `paper/parts.rs`・`paper.rs` `pick_image` | 対応済み | `PageEditor` の画像行（空のキーで挿入を待つ） |
+| 資料のページ（行の種類、ブロックの並べ替えと移動先の線、「/」の一覧、行のメニュー、飾りの帯） | `paper.rs` | 対応済み | `PageEditor` |
+| 資料とテンプレートの行の「＋」、つまみ、左右の列と幅の調整 | `paper.rs`・`page.rs` | 対応済み | `PageEditor`・`PageColumn` |
+| 資料とテンプレートの空の画像枠、画像の説明欄 | `paper.rs` `pick_image` | 対応済み | `PageEditor` の画像行（空のキーで挿入を待つ） |
 | 資料のリンク先を選ぶ窓 | `paper.rs` `link_dialog` | 対応済み | `Dialog`・`form::Input`・`ListRow`・`PanelNote` |
 | フォルダの一覧表 | `table.rs` | 対応済み | `DataTable`・`PanelNote` |
 | 縦書きの書体を読み込んでいる間と、読み込めなかったときの文 | `vertical.rs` `render` | 対応済み | `PanelNote` |
