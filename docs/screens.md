@@ -11,6 +11,7 @@
 cd apps/web/e2e && npm ci && npx playwright install chromium
 ./services.sh down && ./services.sh    # login・account・notice のときだけ。空のサーバーから始める
 npm run screens -- desk shelf-delete  # 名前がこれで始まるものだけ。何も付けなければ全部
+npm run screens -- desk-sticky.png    # 拡張子を付けると、その1枚だけ
 ./services.sh down
 ```
 
@@ -138,6 +139,7 @@ flowchart LR
   end
   subgraph desk[執筆面]
     text[本文と目次] <-->|縦書きと横書き| vertical[縦書き]
+    text -->|目次の「章を追加」「話を追加」| text
     text <-->|左右に分割| split[分割]
     text -->|右クリック・…| menus[章・話・タブのメニュー]
     menus -->|削除| delete[確かめる窓]
@@ -154,7 +156,10 @@ flowchart LR
     text -->|付箋の×| removed[付箋を消したお知らせ]
     removed -->|元に戻す| text
     text <-->|帯の資料| materials[資料の一覧]
-    materials -->|資料かテンプレートを選ぶ・足す| page[資料のページ]
+    materials -->|「フォルダを追加」・フォルダを開け閉め| materials
+    materials -->|資料かテンプレートを開く・空の資料を足す| page[資料のページ]
+    materials -->|「資料を追加」でテンプレートがあるとき| start[新しい資料の始め方]
+    start -->|空の資料・テンプレートを選ぶ| page
     text -->|資料の名前を右クリック| page
     materials -->|フォルダの「一覧表で見る」| table[フォルダの一覧表]
     table -->|行を選ぶ| page
@@ -197,7 +202,7 @@ flowchart LR
 
 | 写真 | 画面と、そこからの行き先 |
 |---|---|
-| <img src="screens/desk-text.png" width="420" alt="横書き"> | **横書き**（`desk-text`）<br>コード：`desk.rs`、`outline.rs`、`editor.rs`<br><br>左が目次、右が本文。 |
+| <img src="screens/desk-text.png" width="420" alt="横書き"> | **横書き**（`desk-text`）<br>コード：`desk.rs`、`outline.rs`、`tree.rs`、`editor.rs`<br><br>左が目次、右が本文。「目次」の右に「章を追加」「話を追加」が並ぶ。章を開くと、その章の話が線でつながる。 |
 | <img src="screens/desk-vertical.png" width="420" alt="縦書き"> | **縦書き**（`desk-vertical`）<br>コード：`vertical.rs`<br><br>右上のボタンか Ctrl + E で切り替える。 |
 | <img src="screens/desk-chapter-menu.png" width="420" alt="章のメニュー"> | **章のメニュー**（`desk-chapter-menu`）<br>コード：`outline.rs`<br><br>話を追加、名前を変更、ロック、ピン留め、削除。 |
 | <img src="screens/desk-episode-menu.png" width="420" alt="話のメニュー"> | **話のメニュー**（`desk-episode-menu`）<br>コード：`outline.rs`<br><br>分割して移動、名前を変更、ロック、ピン留め、削除。 |
@@ -212,9 +217,9 @@ flowchart LR
 | <img src="screens/desk-version-restore.png" width="420" alt="バージョンに戻す窓"> | **バージョンに戻す窓**（`desk-version-restore`）<br>コード：`shell.rs` `delete_dialog`<br><br>「戻す」で、いまの中身を消して戻し、執筆面に出す。 |
 | <img src="screens/desk-version-delete.png" width="420" alt="バージョンを消す窓"> | **バージョンを消す窓**（`desk-version-delete`）<br>コード：`shell.rs` `delete_dialog`<br><br>「削除する」で、そのバージョンだけが消える。 |
 | <img src="screens/desk-rail.png" width="420" alt="広げた左の帯"> | **広げた左の帯**（`desk-rail`）<br>コード：`shell.rs` `rail`<br><br>帯にカーソルを乗せている間だけ出る。本棚と設定でも同じ。 |
-| <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`<br><br>帯の資料のボタンで開け閉めする。押した資料は、話と同じようにタブに開き、左右にも並べられる。「新しい資料」で足すと、名前を付けてから中身を書ける。テンプレートがあれば、どれから始めるかを先に選ぶ（`material-new`）。フォルダは中にもフォルダを作れ、押すと開け閉めする。行をつかんで、ほかのフォルダに入れられる。テンプレートは、どの作品でも同じものが下に並ぶ。資料と同じ画面で直し、直しても、作った資料は変わらない。 |
+| <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダを開くと、中のフォルダや資料が線でつながる。行をつかんで、ほかのフォルダに入れられる。<br><br>資料を足すときは、名前を付けてから中身を書く。テンプレートがあれば、どれから始めるかを先に選ぶ（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料と同じ画面で直せる。直しても、作った資料は変わらない。 |
 | <img src="screens/desk-material-menu.png" width="420" alt="資料のメニュー"> | **資料のメニュー**（`desk-material-menu`）<br>コード：`materials.rs` `menu`<br><br>分割して移動、名前を変更、フォルダへ移動、テンプレートにする、削除。フォルダのメニューでは、分割して移動の代わりに、「一覧表で見る」（`material-table`）と、中に資料かフォルダを足すことができる。フォルダの行を執筆面へ引いても、一覧表が開く。フォルダを消すと、中にあるものもすべて消える。テンプレートのメニューは、「これで資料を作る」、名前を変更、削除。 |
-| <img src="screens/material-new.png" width="420" alt="新しい資料の始め方"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` `menu`<br><br>テンプレートがあるときに、「新しい資料」を押すと出る。選んだテンプレートを写した資料ができる。 |
+| <img src="screens/material-new.png" width="420" alt="新しい資料の始め方"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` `menu`<br><br>テンプレートがあるときに「資料を追加」を押すと出る。「空の資料」か、写したいテンプレートを選ぶ。 |
 | <img src="screens/material-page.png" width="420" alt="資料のページ"> | **資料のページ**（`material-page`）<br>コード：`paper.rs`<br><br>いつも横書き。見た目は、設定の「表示」に関わらない。行ごとに種類があり、「/」か、行の頭の `# ` などで変える。行の左の印で並べ替え、押すとメニューが出る。字を選ぶと、太字・取り消し線・色・リンクの帯が出る。画像は、「/」から選ぶと、ファイルを選ぶ窓が開く。 |
 | <img src="screens/material-slash.png" width="420" alt="入れるものの一覧"> | **入れるものの一覧**（`material-slash`）<br>コード：egpui の `PageEditor`<br><br>「/」で出る。続けて打つと絞り込む。 |
 | <img src="screens/material-link.png" width="420" alt="リンク先を選ぶ窓"> | **リンク先を選ぶ窓**（`material-link`）<br>コード：`paper.rs` `link_dialog`<br><br>資料を選ぶか、`https://` で始まるアドレスを入れる。資料へのリンクは同じ面に、アドレスはブラウザの新しいタブに開く。 |

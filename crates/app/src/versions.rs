@@ -20,11 +20,11 @@ use crate::{
     display::{Display, Face},
     frame::{is_compact, page_frame},
     library::date_label,
-    materials::{DEEPEST, STEP},
     outline::{Outline, Revised, row_name},
     page, paper, rare,
     recovery::{actions, note},
     scroll::stop_at_ends,
+    tree::{DEEPEST, STEP},
 };
 
 /// 話か資料を読む面を開いた。

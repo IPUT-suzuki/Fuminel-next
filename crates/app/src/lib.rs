@@ -38,6 +38,7 @@ mod shell;
 mod shortcuts;
 mod status;
 mod table;
+mod tree;
 mod typeset;
 mod versions;
 mod vertical;

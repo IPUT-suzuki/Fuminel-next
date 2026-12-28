@@ -21,18 +21,15 @@ use crate::{
     outline::{Carried, Grabbed, Outline, Sent, grab_by_touch, row_name},
     rename::Rename,
     scroll::stop_at_ends,
+    tree,
 };
-
-/// 1つ中に入るごとの字下げと、字下げを増やすのをやめる深さ。
-pub(crate) const STEP: f32 = 18.;
-pub(crate) const DEEPEST: usize = 6;
 
 /// 開いているメニュー。
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
     /// 資料かフォルダかテンプレート。
     Item(Id),
-    /// 「新しい資料」。何から始めるかを選ぶ。
+    /// 「資料を追加」。何から始めるかを選ぶ。
     New,
 }
 
@@ -389,6 +386,7 @@ impl Materials {
         &self,
         material: &Material,
         folded: Option<bool>,
+        more: &[bool],
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -401,9 +399,6 @@ impl Materials {
             },
         );
         let selected = self.outline.read(cx).selected() == Some(id);
-        // 資料の印は、フォルダの矢印の分だけ右に置き、フォルダの印とそろえる。
-        let arrow_width = if material.folder { 0. } else { STEP };
-        let left = 6. + arrow_width + STEP * material.depth.min(DEEPEST) as f32;
         let spots = self.spots.clone();
         let arrow = folded.map(|folded| {
             let arrow = match folded {
@@ -413,9 +408,9 @@ impl Materials {
             Icon::new(arrow).size(px(14.)).color(theme.text_muted)
         });
         let icon = icon(id, self.outline.read(cx));
-        let row = ListRow::new(("material", id))
+        let row = ListRow::new(("material", id));
+        let row = tree::row(row, more, !material.folder)
             .selected(selected)
-            .pl(px(left))
             .when(material.folder, |row| {
                 row.gap(px(4.))
                     .font_weight(FontWeight::MEDIUM)
@@ -525,11 +520,21 @@ impl Materials {
             ids.position(|at| all[*at].entry.id == id)
         });
         let shown: Vec<Material> = ids.iter().map(|at| all[*at].clone()).collect();
-        let rows = shown.iter().map(|material| {
+        let mut lines = tree::Branches::default();
+        let mut rows = Vec::with_capacity(shown.len());
+        for material in shown.iter().rev() {
             let folded = self.folded.contains(&material.entry.id) && query.is_empty();
-            self.row(material, material.folder.then_some(folded), compact, cx)
-        });
-        (rows.collect(), new)
+            let more = lines.above(material.depth);
+            rows.push(self.row(
+                material,
+                material.folder.then_some(folded),
+                more,
+                compact,
+                cx,
+            ));
+        }
+        rows.reverse();
+        (rows, new)
     }
 
     /// 検索に当たるテンプレートの行。
@@ -540,7 +545,7 @@ impl Materials {
             .cloned()
             .collect();
         let rows = shown.iter();
-        rows.map(|template| self.row(template, None, compact, cx))
+        rows.map(|template| self.row(template, None, &[], compact, cx))
             .collect()
     }
 }
@@ -562,15 +567,16 @@ impl Render for Materials {
         if let Some(new) = new {
             self.scroll.scroll_to_item(new);
         }
-        let theme = cx.theme().clone();
-        let add = |id: &'static str, icon: IconName, label: &'static str| {
-            ListRow::new(id)
-                .text_color(theme.text_primary)
-                .child(Icon::new(icon).size(px(14.)).color(theme.text_muted))
-                .child(label)
-        };
-        let material = add("new-material", IconName::Plus, "新しい資料").on_click(cx.listener(
-            |materials, event: &ClickEvent, window, cx| {
+        let folder = IconButton::new(
+            "new-folder",
+            Icon::new(IconName::FolderPlus),
+            "フォルダを追加",
+        )
+        .on_click(cx.listener(|materials, _, window, cx| {
+            materials.add(New::Folder { within: None }, window, cx)
+        }));
+        let material = IconButton::new("new-material", Icon::new(IconName::FilePlus), "資料を追加")
+            .on_click(cx.listener(|materials, event: &ClickEvent, window, cx| {
                 let outline = materials.outline.read(cx);
                 match outline.contents().templates.is_empty() {
                     true => {
@@ -582,13 +588,7 @@ impl Render for Materials {
                     }
                     false => materials.open_menu(Menu::New, event.position(), cx),
                 }
-            },
-        ));
-        let folder =
-            add("new-folder", IconName::FolderPlus, "新しいフォルダ").on_click(cx.listener(
-                |materials, _, window, cx| materials.add(New::Folder { within: None }, window, cx),
-            ));
-        let add = div().flex().flex_col().child(material).child(folder);
+            }));
         // 検索している間は、当たったときだけ出す。
         let shelf = (query.is_empty() || !templates.is_empty()).then(|| {
             let new = Icon::new(IconName::Plus);
@@ -617,7 +617,11 @@ impl Render for Materials {
             .gap(px(8.))
             .text_size(px(13.))
             .child(SearchField::new(&self.search).clear_label("検索をやめる"))
-            .child(add)
+            .child(
+                PanelHeading::new("資料")
+                    .trailing(folder)
+                    .trailing(material),
+            )
             .child(
                 div().relative().flex_1().min_h_0().children(top).child(
                     div()

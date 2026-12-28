@@ -23,6 +23,7 @@ use crate::{
     frame::is_compact,
     rename::Rename,
     scroll::stop_at_ends,
+    tree,
 };
 
 /// 章と話に付ける印。
@@ -770,22 +771,22 @@ impl Outline {
         self.with_field(id, place, row)
     }
 
-    /// `indent` は、章の中に並べるときの字下げ。
+    /// `more` は章の中に並べるとき、その下にまだ話があるか。話だけをピン留めしたときは `None`。
     fn episode_row(
         &self,
         episode: &Episode,
         place: Place,
         name: SharedString,
-        indent: bool,
+        more: Option<bool>,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().text_muted;
         let id = episode.entry.id;
         let selected = self.selected == Some(id);
-        let mut row = ListRow::new(("episode", id))
+        let row = ListRow::new(("episode", id));
+        let mut row = tree::row(row, more.as_slice(), false)
             .selected(selected && self.chapter.is_none())
-            .pl(px(if indent { 24. } else { 6. }))
             .on_click(cx.listener(move |outline, event: &ClickEvent, window, cx| {
                 if event.click_count() == 2 {
                     outline.start_rename(id, place, window, cx);
@@ -854,11 +855,13 @@ impl Outline {
             }
             rows.push(self.chapter_row(chapter, Place::Contents, name, folded, cx));
             if !folded {
-                for (episode, name) in episodes {
+                let mut episodes = episodes.into_iter();
+                while let Some((episode, name)) = episodes.next() {
                     if self.reveal == Some(episode.entry.id) {
                         new = Some(rows.len());
                     }
-                    rows.push(self.episode_row(episode, Place::Contents, name, true, compact, cx));
+                    let more = Some(episodes.len() > 0);
+                    rows.push(self.episode_row(episode, Place::Contents, name, more, compact, cx));
                 }
             }
         }
@@ -876,11 +879,12 @@ impl Outline {
                 let name = chapter_name(index, chapter);
                 rows.push(self.chapter_row(chapter, place, name, !open, cx));
             }
-            for episode in &chapter.episodes {
+            for (index, episode) in chapter.episodes.iter().enumerate() {
                 // 開いた章の中に出した話は、二重に出さない。
                 if open || episode.entry.pinned {
                     let name = episode_name(number, episode);
-                    rows.push(self.episode_row(episode, place, name, open, compact, cx));
+                    let more = open.then_some(index + 1 < chapter.episodes.len());
+                    rows.push(self.episode_row(episode, place, name, more, compact, cx));
                 }
                 number += 1;
             }

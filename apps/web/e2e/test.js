@@ -65,7 +65,7 @@ const tests = {
     await begin(page)
     await page.mouse.click(19, 97)
     await page.waitForTimeout(500)
-    await type(page, 120, 98, '登場人物')
+    await type(page, 238, 98, '登場人物')
     await page.keyboard.press('Enter')
     await page.waitForTimeout(700)
 
@@ -88,7 +88,7 @@ const tests = {
     await resume(page)
     await page.mouse.click(19, 97)
     await page.waitForTimeout(500)
-    await page.mouse.click(130, 170)
+    await page.mouse.click(130, 138)
     await page.waitForTimeout(700)
     await hold(true)
     await hold(false)
@@ -346,8 +346,8 @@ const chromiumTests = {
 
     // 新しい資料の、名前の欄。
     await press(19, 97)
-    await press(120, 98)
-    await compose('か', '資料の名前', within(55, 95, 157, 215))
+    await press(238, 98)
+    await compose('か', '資料の名前', within(55, 95, 125, 183))
     await commit('か')
     await page.keyboard.press('Enter')
 
@@ -384,10 +384,10 @@ const chromiumTests = {
     await page.waitForTimeout(500)
 
     // フォルダを足して、一覧表を絞り込む欄。
-    await press(120, 130)
+    await press(210, 98)
     await page.keyboard.press('Enter')
-    await press(150, 170, { button: 'right' })
-    await press(215, 189)
+    await press(150, 138, { button: 'right' })
+    await press(215, 157)
     await press(500, 82)
     await compose('か', '一覧表の絞り込み', within(310, 335, 65, 100))
     await commit('')
