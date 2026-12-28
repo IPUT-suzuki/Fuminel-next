@@ -6,6 +6,7 @@
 //! ```text
 //! # 見出し          - 箇条書き      1. 番号      [x] チェック   > 引用   ---
 //! 年齢:: 17歳       |#名前|年齢|    |ハル|17|    !(番号) 画像の説明
+//! @2|年齢:: 17歳    （幅が4分の2のパーツ）
 //! **太字** ~~取り消し線~~ ==red|色== [[番号|リンク]] %%薄い案内
 //! ```
 
@@ -47,7 +48,13 @@ pub(crate) fn write(blocks: &[Block]) -> String {
                 lines.push(line);
             }
         } else {
-            lines.push(write_block(block));
+            let line = write_block(block);
+            // 普通の文の | は必ずエスケープされる。幅だけを行頭に添え、各行を独立した段落に保つ。
+            if (1..=4).contains(&block.span) && block.kind != BlockKind::Divider {
+                lines.push(format!("@{}|{line}", block.span));
+            } else {
+                lines.push(line);
+            }
         }
     }
     lines.join("\n")
@@ -253,9 +260,14 @@ fn head(line: &str) -> (BlockKind, usize) {
 }
 
 fn read_block(line: &str) -> Block {
+    let (span, line) = match line.as_bytes() {
+        [b'@', n @ b'1'..=b'4', b'|', ..] => (n - b'0', &line[3..]),
+        _ => (0, line),
+    };
     let (kind, start) = head(line);
     let depth = line.len() - line.trim_start_matches('\t').len();
     let mut block = Block {
+        span: if kind == BlockKind::Divider { 0 } else { span },
         depth: if kind.is_list() {
             depth.min(u8::MAX.into()) as u8
         } else {
@@ -384,6 +396,29 @@ mod tests {
     fn again(blocks: &[Block]) {
         let text = write(blocks);
         assert_eq!(read(&text), blocks, "{text}");
+    }
+
+    #[test]
+    fn parts_keep_their_width_labels_and_marks() {
+        let text = "@1|年齢:: 17歳\n@3|仕事:: **灯台守**\n@2|!(a1) 港\n@4|## 経歴\n普通の文";
+        let blocks = read(text);
+        assert_eq!(
+            blocks.iter().map(|b| b.span).collect::<Vec<_>>(),
+            [1, 3, 2, 4, 0]
+        );
+        assert_eq!(write(&blocks), text);
+        assert_eq!(
+            items(text),
+            [
+                ("年齢".into(), "17歳".into()),
+                ("仕事".into(), "灯台守".into())
+            ]
+        );
+        again(&[Block::text("@2|見たまま"), Block::text("@3|")]);
+        again(&[Block {
+            span: 2,
+            ..Block::text("@4|文字")
+        }]);
     }
 
     #[test]

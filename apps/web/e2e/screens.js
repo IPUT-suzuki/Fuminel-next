@@ -254,6 +254,38 @@ const scenes = {
     await shoot(page, 'desk-version-delete')
   },
 
+  async parts(url) {
+    const page = await open(url)
+    await write(page)
+    await press(page, RAIL.materials)
+    await press(page, ADD.material)
+    await page.keyboard.insertText('ハル')
+    await page.keyboard.press('Enter')
+    await pause(700)
+    const add = [382, 55]
+    const width = [480, 55]
+    await press(page, add)
+    await shoot(page, 'parts-add', null)
+    for (const [label, value] of [['年齢', '十七歳'], ['仕事', '灯台守']]) {
+      await press(page, [442, 74])
+      await page.keyboard.insertText(label)
+      await page.keyboard.press('Enter')
+      await page.keyboard.insertText(value)
+      await press(page, add)
+    }
+    await press(page, [442, 194])
+    await page.keyboard.insertText('灯台での暮らし')
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('毎晩、日が沈む少し前に灯りをともす。')
+    await press(page, [800, 127])
+    await shoot(page, 'parts-page')
+    await press(page, width)
+    await shoot(page, 'parts-width', null)
+    await escape(page)
+    await press(page, [692, 100])
+    await shoot(page, 'parts-menu', null)
+  },
+
   async material(url) {
     const page = await open(url)
     const type = async (text) => {

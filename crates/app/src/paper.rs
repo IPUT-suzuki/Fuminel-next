@@ -2,15 +2,17 @@
 //!
 //! 見た目は、設定の「表示」に関わらず、いつも同じにする。
 
+mod parts;
+
 use egpui::{
-    ActiveTheme, Icon, ListRow, PageEditor, PageEditorEvent, PanelNote, TextInput, TextInputEvent,
-    form::Input,
+    ActiveTheme, Block, BlockKind, Icon, ListRow, PageEditor, PageEditorEvent, PanelNote,
+    TextInput, TextInputEvent, form::Input,
 };
 use fuminel_core::Id;
 use fuminel_plugin::fold;
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, SharedString,
-    Subscription, Window, div, prelude::*, px, relative,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Pixels, Point,
+    SharedString, Subscription, Window, div, prelude::*, px, relative,
 };
 
 use crate::{
@@ -59,6 +61,7 @@ pub(crate) struct Paper {
     /// 欄に出ているページを、文にしたもの。
     shown: String,
     linking: Option<Linking>,
+    parts: Option<(parts::Menu, Point<Pixels>)>,
     _events: Subscription,
 }
 
@@ -80,13 +83,18 @@ impl Paper {
     ) -> Self {
         let template = outline.read(cx).contents().is_template(id);
         let document = outline.read(cx).document_of(id).read(cx).doc();
-        let editor = cx.new(|cx| editor(document, window, cx).hint_editing(template));
+        let editor = cx.new(|cx| {
+            editor(document, window, cx)
+                .padding(px(0.), px(120.))
+                .hint_editing(template)
+                .placeholder("ここに書くか、上の「パーツを追加」から選べます")
+        });
         let events = cx.subscribe_in(&editor, window, |paper, _, event, window, cx| match event {
             PageEditorEvent::Change | PageEditorEvent::Blur => cx.notify(),
             PageEditorEvent::Focus => cx.emit(Focused),
             PageEditorEvent::OpenLink(target) => paper.follow(target, cx),
             PageEditorEvent::PickLink => paper.pick_link(window, cx),
-            PageEditorEvent::PickImage => paper.pick_image(window, cx),
+            PageEditorEvent::PickImage => paper.pick_image(false, window, cx),
             _ => {}
         });
         let mut paper = Self {
@@ -96,6 +104,7 @@ impl Paper {
             editor,
             shown: String::new(),
             linking: None,
+            parts: None,
             _events: events,
         };
         paper.set_text(text, cx);
@@ -162,16 +171,24 @@ impl Paper {
     }
 
     /// 画像を選んでもらい、書いている所に入れる。
-    fn pick_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_image(&mut self, part: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.outline
             .update(cx, |outline, cx| outline.refuse_image(None, cx));
         let picking = images::pick(self.document, window, cx);
         cx.spawn(async move |paper, cx| {
             let picked = picking.await;
             let _ = paper.update(cx, |paper, cx| match picked {
-                Ok(Some(key)) => paper
-                    .editor
-                    .update(cx, |editor, cx| editor.insert_image(key, cx)),
+                Ok(Some(key)) => paper.editor.update(cx, |editor, cx| {
+                    if part {
+                        let image = Block {
+                            span: 2,
+                            ..Block::new(BlockKind::Image { key }, "")
+                        };
+                        editor.insert_part(image, cx);
+                    } else {
+                        editor.insert_image(key, cx);
+                    }
+                }),
                 Ok(None) => {}
                 Err(why) => paper
                     .outline
@@ -292,7 +309,11 @@ impl Render for Paper {
             .size_full()
             .font(rare::full_font(Face::Gothic, cx))
             .text_color(cx.theme().text_primary)
-            .child(self.editor.clone())
+            .flex()
+            .flex_col()
+            .child(self.toolbar(cx))
+            .child(div().flex_1().min_h_0().child(self.editor.clone()))
+            .children(self.parts_menu(cx))
             .child(self.link_dialog(cx))
     }
 }
