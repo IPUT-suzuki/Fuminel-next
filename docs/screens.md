@@ -162,6 +162,7 @@ flowchart LR
     materials -->|テンプレートの＋| page
     materials -->|資料を追加・自作テンプレートあり| start[新しい資料の始め方]
     start -->|空の資料・自作テンプレート| page
+    page -->|行頭の記号で見出しの大きさを変える| page
     page -->|スラッシュ| slash[挿入メニュー]
     slash -->|見出し・リスト・装飾| choices[種類を選ぶ]
     choices -->|選択| page
@@ -231,7 +232,7 @@ flowchart LR
 | <img src="screens/material-page.png" width="420" alt="見出しと本文、チェックリストのある資料"> | **資料のタブ**（`material-page`）<br>コード：`editor.rs`・`paper.rs`・`page.rs`<br><br>白紙にそのまま書き始める。Markdown の記号を打つと、見出しや太字などをその場で表示する。チェックボックスは押すと切り替わる。表示の設定にかかわらず横書き。 |
 | <img src="screens/material-slash.png" width="420" alt="スラッシュで開いた挿入メニュー"> | **挿入メニュー**（`material-slash`）<br>コード：`paper.rs`・egpui の `PageEditor`<br><br>「/」「／」で開く。見出し、リスト、装飾は種類を選べる。引用、画像枠、表、区切り線はその場で入る。Esc で閉じるとスラッシュを文字として残す。 |
 | <img src="screens/material-headings.png" width="420" alt="見出しの大きさを選ぶ"> | **種類を選ぶ**（`material-headings`）<br>コード：egpui の `PageEditor`<br><br>ポインターを置くか押すと、記号を添えた選択肢が開く。上下キーで選び、右キーで次へ、左キーで前へ、Enter で決定。狭い窓では「戻る」で前の一覧へ戻れる。 |
-| <img src="screens/material-heading.png" width="420" alt="編集中の中見出しの左にシャープが2つ"> | **見出しを編集する**（`material-heading`）<br>コード：egpui の `PageEditor`<br><br>行頭で `#`、`##`、`###` に続けて空白を打つと見出しになる。カーソルがある見出しだけ左に記号が出る。先頭で Backspace を押すと本文に戻る。 |
+| <img src="screens/material-heading.png" width="420" alt="中見出しの行頭でシャープを2つ編集している様子"> | **見出しを編集する**（`material-heading`）<br>コード：egpui の `PageEditor`<br><br>行頭で `#`、`##`、`###` に続けて空白を打つと見出しになる。編集中の行では、行頭の `#` を直接増減して大きさを変えられる。記号と空白を消すと本文に戻る。別の行へ移ると記号は隠れる。 |
 | <img src="screens/material-link.png" width="420" alt="資料の名前かアドレスでリンク先を選ぶ"> | **リンク先を選ぶ**（`material-link`）<br>コード：`paper.rs` の `link_dialog`<br><br>挿入メニューの「リンク」から、ほかの資料かウェブのアドレスを選べる。本文に `[[港町]]` と直接書いた場合は、押したときに同名の資料を探して開く。 |
 | <img src="screens/material-image.png" width="420" alt="画像を選ぶ前の枠と説明欄"> | **画像の挿入**（`material-image`）<br>コード：`paper.rs` の `pick_image`・`images.rs`<br><br>「画像」を選ぶと空の枠が入る。「ここに画像を挿入」を押すと画像を選べる。枠の下には説明を書ける。 |
 | <img src="screens/material-cells.png" width="420" alt="資料の本文中で表を編集する"> | **資料に入れた表**（`material-cells`）<br>コード：egpui の `PageEditor`<br><br>「表」で3行3列の表が入る。Tab で隣のマスに移動する。左のつまみを押すと行や列を増減できる。 |
