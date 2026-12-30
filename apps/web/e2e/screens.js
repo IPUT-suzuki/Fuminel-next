@@ -223,10 +223,6 @@ const scenes = {
     await page.keyboard.insertText('ハル')
     await page.keyboard.press('Enter')
     await pause(700)
-    await page.keyboard.insertText('港町の灯台守。十七歳。')
-    await page.keyboard.press('Enter')
-    await page.keyboard.insertText('左利き。')
-    await pause(700)
     await shoot(page, 'desk-materials')
     await press(page, [150, 172], { button: 'right' })
     await page.mouse.move(200, 261)
@@ -266,148 +262,8 @@ const scenes = {
     await page.keyboard.press('Enter')
     await pause(700)
     await shoot(page, 'starter-page')
-    if (wants('starter-width')) {
-      await press(page, [662, 93])
-      await shoot(page, 'starter-width')
-      await escape(page)
-      await press(page, [528, 125])
-    }
-    for (const value of ['ハル', 'ハルちゃん', '主人公', '十七歳', '灯台守', '穏やか', '港町で育った', '幼なじみがいる']) {
-      await page.keyboard.insertText(value)
-      await page.keyboard.press('Tab')
-    }
-    await page.keyboard.insertText('次の章で再会する。')
-    await page.keyboard.press('Enter')
-    await page.keyboard.insertText('/')
-    await page.keyboard.insertText('箇条書き')
-    await page.keyboard.press('Enter')
-    await page.keyboard.insertText('古い手紙')
-    await pause(500)
-    await page.mouse.move(970, 500)
-    await page.mouse.wheel(0, -600)
-    await shoot(page, 'starter-notes')
     await press(page, [230, 184])
     await shoot(page, 'starter-template')
-  },
-
-  async profile(url) {
-    const page = await open(url)
-    await write(page)
-    await press(page, RAIL.materials)
-    await press(page, ADD.material)
-    await press(page, [290, 214])
-    await page.keyboard.insertText('潮見岬')
-    await page.keyboard.press('Enter')
-    await pause(700)
-    for (const value of ['潮見岬', '北の入り江', '明治末期', '灯台守とその家族', '赤い縞の灯台', '日が沈むと、沖の船が一斉に明かりをともす。', 'かつての難所に、島で最初の灯台が建てられた。']) {
-      await page.keyboard.insertText(value)
-      await page.keyboard.press('Tab')
-    }
-    await page.mouse.move(940, 480)
-    await page.mouse.wheel(0, -800)
-    await pause(700)
-    const art = await page.context().newPage()
-    await art.goto(new URL('./harbor.svg', import.meta.url).href)
-    const buffer = await art.locator('svg').screenshot()
-    await art.close()
-    const chooser = page.waitForEvent('filechooser', { timeout: 5000 })
-    await press(page, [395, 140])
-    await (await chooser).setFiles({ name: '潮見岬.png', mimeType: 'image/png', buffer })
-    await until('岬の絵を入れる', () => kept(page, '-420x370)'))
-    await shoot(page, 'profile-edit')
-    await press(page, [984, 56])
-    await shoot(page, 'profile-preview')
-    await press(page, [1050, 56])
-    await shoot(page, 'profile-md')
-    await press(page, [984, 56])
-    await page.setViewportSize({ width: 390, height: 844 })
-    await pause(800)
-    await press(page, [120, 138])
-    await shoot(page, 'profile-small')
-  },
-
-  async heading(url) {
-    const page = await open(url)
-    await write(page)
-    await press(page, RAIL.materials)
-    await press(page, ADD.material)
-    await press(page, [280, 118])
-    await page.keyboard.insertText('ハル')
-    await page.keyboard.press('Enter')
-    await pause(700)
-    await page.keyboard.insertText('性格')
-    await page.keyboard.press('Shift+Home')
-    await shoot(page, 'heading-select')
-    await press(page, [500, 128])
-    await shoot(page, 'heading-size')
-  },
-
-  async parts(url) {
-    const page = await open(url)
-    await write(page)
-    await press(page, RAIL.materials)
-    await press(page, ADD.material)
-    await press(page, [280, 118])
-    await page.keyboard.insertText('ハル')
-    await page.keyboard.press('Enter')
-    await pause(700)
-    const add = async (x, y, offset) => {
-      await press(page, [x, y])
-      if (offset >= 124) await press(page, [x + 60, y + 124]) // もっと見る
-      await press(page, [x + 60, y + offset])
-    }
-    await press(page, [283, 90])
-    await shoot(page, 'parts-add', null)
-    if (wants('parts-more')) {
-      await press(page, [340, 214])
-      await shoot(page, 'parts-more')
-    }
-    await press(page, [340, 154])
-    await page.keyboard.insertText('立ち絵')
-    await add(283, 95, 124)
-    await page.keyboard.insertText('年齢')
-    await page.keyboard.press('Enter')
-    await page.keyboard.insertText('十七歳')
-    await pause(500)
-    await page.mouse.move(479, 241)
-    await page.mouse.down()
-    await page.mouse.move(1018, 147, { steps: 12 })
-    await shoot(page, 'parts-drag', null)
-    await page.mouse.up()
-    await pause(650)
-    for (const [y, name, value] of [[90, '仕事', '灯台守'], [119, '出身', '港町'], [148, '利き手', '左']]) {
-      await add(673, y, 124)
-      await page.keyboard.insertText(name)
-      await page.keyboard.press('Enter')
-      await page.keyboard.insertText(value)
-    }
-    await add(673, 176, 154) // 段組みの下に追加
-    await add(283, 238, 34) // 見出し
-    await page.keyboard.insertText('灯台での暮らし')
-    await page.keyboard.press('Enter')
-    await page.keyboard.insertText('毎晩、日が沈む少し前に灯りをともす。')
-    await shoot(page, 'parts-page')
-    await page.mouse.move(655, 137)
-    await page.mouse.down()
-    await page.mouse.move(589, 137, { steps: 10 })
-    await shoot(page, 'parts-width', null)
-    await page.mouse.up()
-    await pause(650)
-    await press(page, [627, 119])
-    await shoot(page, 'parts-menu', null)
-    if (wants('parts-image')) {
-      await escape(page)
-      await press(page, [230, 184])
-      await press(page, [275, 204])
-      await page.keyboard.insertText('人物')
-      await page.keyboard.press('Enter')
-      await pause(700)
-      await add(283, 90, 64)
-      await page.keyboard.insertText('立ち絵')
-      await add(283, 95, 154) // 右に列を追加
-      await add(673, 90, 64)
-      await shoot(page, 'parts-image')
-    }
   },
 
   async material(url) {
@@ -419,12 +275,6 @@ const scenes = {
     const key = async (name) => {
       await page.keyboard.press(name)
       await pause(300)
-    }
-    /** 「/」の一覧から選んで入れる。 */
-    const choose = async (name) => {
-      await type('/')
-      await type(name)
-      await key('Enter')
     }
     await write(page)
     await key('Enter')
@@ -440,48 +290,13 @@ const scenes = {
     await press(page, [275, 204])
     await type('人物')
     await key('Enter')
-    await choose('こうもく')
-    await type('年齢')
-    await key('Enter')
-    await key('Enter')
-    await choose('こうもく')
-    await type('仕事')
+    await shoot(page, 'material-template')
     await press(page, ADD.material)
     await shoot(page, 'material-new', null)
     await press(page, [280, 150])
     await type('ハル')
     await key('Enter')
-    await press(page, [400, 126])
-    await type('十七歳')
-    await press(page, [570, 126])
-    await type('灯台守')
-    await key('Enter')
-    for (const [name, text] of [
-      ['みだし', '性格'],
-      ['かじょう', '嘘をつくと、耳を触る。'],
-      ['ちぇっく', '父との関係を決める'],
-      ['いんよう', '灯りを消しても、いいんですか。'],
-    ]) {
-      await choose(name)
-      await type(text)
-      await key('Enter')
-      if (name !== 'みだし') await key('Enter')
-    }
-    await type('港町で生まれた。')
     await shoot(page, 'material-page')
-    await key('Enter')
-    await type('/')
-    await shoot(page, 'material-slash')
-    await escape(page)
-    await key('Backspace')
-    await key('Backspace')
-    await key('Home')
-    await key('Shift+ArrowRight')
-    await key('Shift+ArrowRight')
-    await press(page, [425, 312])
-    await shoot(page, 'material-link')
-    await escape(page)
-
     await press(page, [325, 17])
     await press(page, [362, 125], { button: 'right' })
     await shoot(page, 'material-mention', null)
@@ -492,10 +307,6 @@ const scenes = {
     await press(page, [280, 150])
     await type('ミナ')
     await key('Enter')
-    await press(page, [500, 90])
-    await type('二十四歳')
-    await press(page, [500, 120])
-    await type('船乗り')
     await press(page, ADD.folder)
     await type('登場人物')
     await key('Enter')

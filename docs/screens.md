@@ -157,55 +157,14 @@ flowchart LR
     removed -->|元に戻す| text
     text <-->|帯の資料| materials[資料の一覧]
     materials -->|「フォルダを追加」・フォルダを開け閉め| materials
-    materials -->|資料かテンプレートを開く| page[資料のページ]
+    materials -->|資料かテンプレートを開く| page[資料・テンプレートの白紙]
     materials -->|資料を追加| start[新しい資料の始め方]
     materials -->|テンプレートの＋| createTemplate[テンプレートの作り方]
     createTemplate -->|空か基本の配置を選ぶ| page
-    start -->|空の資料| page
-    start -->|基本または自作のテンプレート| formPage[テンプレートから作った資料]
-    formPage -->|区切り線の下に書く| notesArea[自由記入]
-    notesArea -->|＋、/、／| addpart
-    formPage -->|記入・配置を変える| page
-    page -->|画像を挿入| imagepart
-    page -->|プレビュー| profile[画像と項目を並べた資料]
-    profile -->|編集| page
-    page -->|MD| markdown[項目と本文の記法]
-    markdown -->|編集| page
-    profile <-->|MD・プレビュー| markdown
-    page -->|白紙の右上か項目の下の「＋ 項目」| fields[項目名と入力欄]
-    moreparts -->|項目| fields
-    fields -->|つまみを押す| fieldWidth[項目の幅]
-    fieldWidth -->|幅を選ぶ| fields
-    fields -->|右端で幅を変える・つまみで並べ替える| fields
-    fields -->|下の本文に書く| page
+    start -->|空の資料・基本・自作| page
     text -->|資料の名前を右クリック| page
     materials -->|フォルダの「一覧表で見る」| table[フォルダの一覧表]
     table -->|行を選ぶ| page
-    page -->|行の左の＋、/、／| addpart[ブロックを追加]
-    addpart -->|もっと見る| moreparts[すべての追加項目]
-    addpart -->|スラッシュに続けて入力して全項目から絞り込む| addpart
-    moreparts -->|表・引用など| page
-    addpart -->|見出し・箇条書き| page
-    page -->|文章か見出しの字を選ぶ| selectedrow[選択した行の帯]
-    selectedrow -->|帯の右端の見出し| textstyle[見出しの大きさ]
-    textstyle -->|大・中・小・文章を選ぶ| page
-    addpart -->|画像| imagepart[空の画像枠]
-    imagepart -->|ここに画像を挿入| chooseimage[画像ファイルを選ぶ]
-    chooseimage -->|キャンセル| imagepart
-    chooseimage -->|画像を選ぶ| page
-    page -->|行のつまみをドラッグ| dragging[移動先を示す線]
-    dragging -->|横線で離す| page
-    dragging -->|縦線で離す| parts[左右に並べた列]
-    moreparts -->|右に列を追加| parts
-    parts -->|列の境界をドラッグ| partwidth[列幅の調整]
-    partwidth -->|離す| parts
-    parts -->|＋、/、／| addpart
-    moreparts -->|段組みの下に追加| page
-    page -->|行のつまみを押す| partmenu[ブロックのメニュー]
-    parts -->|行のつまみを押す| partmenu
-    partmenu -->|縦に並べる| page
-    page -->|選んだ字の帯のリンク| link[リンク先を選ぶ窓]
-    page -->|リンク| page
     materials -->|削除| deleted
     text <-->|帯の付箋| notes[付箋の一覧]
     text <-->|右上のボタン| right[右のサイドバー]
@@ -257,32 +216,16 @@ flowchart LR
 | <img src="screens/desk-version-restore.png" width="420" alt="バージョンに戻す窓"> | **バージョンに戻す窓**（`desk-version-restore`）<br>コード：`shell.rs` `delete_dialog`<br><br>「戻す」で、いまの中身を消して戻し、執筆面に出す。 |
 | <img src="screens/desk-version-delete.png" width="420" alt="バージョンを消す窓"> | **バージョンを消す窓**（`desk-version-delete`）<br>コード：`shell.rs` `delete_dialog`<br><br>「削除する」で、そのバージョンだけが消える。 |
 | <img src="screens/desk-rail.png" width="420" alt="広げた左の帯"> | **広げた左の帯**（`desk-rail`）<br>コード：`shell.rs` `rail`<br><br>帯にカーソルを乗せている間だけ出る。本棚と設定でも同じ。 |
-| <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダを開くと、中のフォルダや資料が丸みのある線でつながる。字下げは目次と同じく1階層につき18px。行をつかんで、ほかのフォルダに入れられる。<br><br>資料を足すときは、始め方を選んでから名前を付ける（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料と同じ画面で直せる。直しても、作った資料は変わらない。 |
+| <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダを開くと、中のフォルダや資料が丸みのある線でつながる。字下げは目次と同じく1階層につき18px。行をつかんで、ほかのフォルダに入れられる。<br><br>資料を足すときは、始め方を選んでから名前を付ける（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料とテンプレートのタブはどちらも白紙で、名前は一覧で変更できる。 |
 | <img src="screens/desk-material-menu.png" width="420" alt="資料のメニュー"> | **資料のメニュー**（`desk-material-menu`）<br>コード：`materials.rs` `menu`<br><br>分割して移動、名前を変更、フォルダへ移動、テンプレートにする、削除。フォルダのメニューでは、分割して移動の代わりに、「一覧表で見る」（`material-table`）と、中に資料かフォルダを足すことができる。フォルダの行を執筆面へ引いても、一覧表が開く。フォルダを消すと、中にあるものもすべて消える。テンプレートのメニューは、「これで資料を作る」、名前を変更、削除。 |
-| <img src="screens/starter-new.png" width="420" alt="空の資料と基本のテンプレート"> | **初めて資料を作る**（`starter-new`）<br>コード：`materials.rs` の `menu`<br><br>「空の資料」なら白紙から書ける。「登場人物」「場所」には、画像と短い項目、説明用の見出しが用意されている。 |
+| <img src="screens/starter-new.png" width="420" alt="空の資料と基本のテンプレート"> | **初めて資料を作る**（`starter-new`）<br>コード：`materials.rs` の `menu`<br><br>「空の資料」「登場人物」「場所」から選ぶ。どれを選んでも、開いたタブの中は白紙。 |
 | <img src="screens/material-new.png" width="420" alt="自作のテンプレートもある場合の選択肢"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` の `menu`<br><br>「資料を追加」を押すと、空の資料、自分で作ったテンプレート、基本のテンプレートから選べる。フォルダのメニューからも選べる。 |
-| <img src="screens/starter-template.png" width="420" alt="テンプレートを空から作るか、基本の配置を使うか選ぶ"> | **テンプレートの作り方**（`starter-template`）<br>コード：`materials.rs` の `menu`<br><br>「テンプレート」の＋から白紙か基本の配置を選ぶ。目的に合わせて見出し、項目、案内の文、列幅を変える。ここに書いた内容は、このテンプレートで新しく作る資料に写る。 |
-| <img src="screens/starter-page.png" width="420" alt="画像枠、項目、説明と自由記入が並んだ資料"> | **テンプレートから作った資料**（`starter-page`）<br>コード：`materials/starter.rs`・`page.rs`・`paper.rs`<br><br>項目や配置は、写したあとも自由に直せる。項目は名前が上、入力欄が下。項目や案内のある文章では Tab で次の欄、Shift+Tab で前の欄に移れる。広い画面では画像の横にも項目が並び、狭い画面では2列、1列に折り返す。 |
-| <img src="screens/starter-width.png" width="420" alt="項目の幅を選ぶメニュー"> | **項目の追加と幅の変更**（`starter-width`）<br>コード：egpui の `PageEditor`、`page.rs`<br><br>白紙では右上、項目があるときはその下の「＋ 項目」を押す。項目名を入力し、Enter で中身に移る。項目名の右のつまみをドラッグすると並べ替え、押すと幅を4分の1、半分、4分の3、全幅から選べる。4列で表示しているときは入力欄の右端をドラッグしても幅を変えられる。 |
-| <img src="screens/starter-notes.png" width="420" alt="自由記入に文章と箇条書きを追加した例"> | **自由記入**（`starter-notes`）<br>コード：`page.rs`・egpui の `PageEditor`<br><br>中身のあるテンプレートを写すと、最後に区切り線と「自由記入」が付く。ここでも「＋」と「/」を使える。この資料から「テンプレートにする」を選ぶと、自動で付いた自由記入の見出しより下は写さず、上に書いた内容と配置を写す。 |
-| <img src="screens/material-page.png" width="420" alt="資料のページ"> | **資料のページ**（`material-page`）<br>コード：`paper.rs`<br><br>そのまま書き始め、Enter で次の行へ進める。本文で書いている行やポインターを置いた行の左に「＋」とつまみが出る。「/」や行頭の `# ` でも種類を選べる。字を選ぶと太字・取り消し線・色・リンクの帯が出る。文章と見出しの間で行の種類も変えられる。テンプレートも同じ操作。いつも横書きで、設定の「表示」には関わらない。 |
-| <img src="screens/profile-edit.png" width="420" alt="場所の資料に岬の絵を入れた編集画面"> | **画像と項目の編集**（`profile-edit`）<br>コード：`paper.rs`・`materials/starter.rs`<br><br>「登場人物」「場所」は最初から画像枠がある。白紙や項目の中で「画像を挿入」を押すと小さい枠が加わる。本文で押すと挿絵用の枠がその行か行の下に入る。どちらも枠を押して画像を選ぶ。 |
-| <img src="screens/profile-preview.png" width="420" alt="左に岬の絵、右に場所の項目、下に本文"> | **画像と項目を並べた資料**（`profile-preview`）<br>コード：`paper.rs`・`page/preview.rs`<br><br>「プレビュー」は読み取り専用。先頭に連続する項目と画像枠をまとめ、画像の隣に資料名と記入済みの項目を並べる。本文の挿絵はその位置に残る。空の枠と入力の案内は隠れる。「編集」に戻れば元の配置で続きを書ける。 |
-| <img src="screens/profile-small.png" width="220" alt="狭い画面で画像の下に並ぶ項目"> | **狭い画面のプレビュー**（`profile-small`）<br>コード：`page/preview.rs`・egpui の `PageEditor`<br><br>画像の下に資料名と項目が続く。表示を切り替えても、保存されている配置は変わらない。 |
-| <img src="screens/profile-md.png" width="420" alt="先頭の項目を YAML で、本文を Markdown で表示"> | **項目と本文の記法**（`profile-md`）<br>コード：`page/preview.rs`<br><br>「MD」で、先頭の項目を YAML、本文を Markdown 風の文として確認できる。同名の項目には連番を付ける。画像は資料内の番号で示す。表示用の写しなので、元の文書を変更せず、画像ファイルも書き出さない。 |
-| <img src="screens/heading-select.png" width="420" alt="文章の一部を選ぶと帯の右端に見出しが出る"> | **選択した行の帯**（`heading-select`）<br>コード：egpui の `PageEditor`<br><br>文章か見出しの1行の中で文字を選ぶ。帯の右端を押すと、選んだ文字を含む行の種類を変えられる。 |
-| <img src="screens/heading-size.png" width="420" alt="文章と大中小の見出しを選べるメニュー"> | **見出しの大きさ**（`heading-size`）<br>コード：egpui の `PageEditor`<br><br>文章を書いたあとでも、行をそのまま見出しにできる。大・中・小から大きさを選び、「文章」で普通の行に戻す。いまの種類には右端にチェックが付く。 |
-| <img src="screens/parts-add.png" width="420" alt="行の左の＋で開いた追加メニュー"> | **ブロックを追加**（`parts-add`）<br>コード：egpui の `PageEditor`<br><br>空のページには「ここに書く」と出て、そのまま書き始められる。行の左の「＋」でも「/」「／」でも、最初は見出し・画像・箇条書きの3つが並ぶ。見出しは大で始まり、あとから大きさを変えられる。空行ではその場に、書いてある行では下に追加する。 |
-| <img src="screens/parts-more.png" width="420" alt="もっと見るで広げた追加メニュー"> | **すべての追加項目**（`parts-more`）<br>コード：egpui の `PageEditor`<br><br>「もっと見る」で、最初の3つの下に、項目・右に列を追加・番号つき・チェック・引用・区切り線・表が並ぶ。列の中では「右に列を追加」が「段組みの下に追加」に替わる。次に開くときは最初の3つに戻る。 |
-| <img src="screens/parts-image.png" width="420" alt="テンプレートに並べた空の画像枠"> | **空の画像枠**（`parts-image`）<br>コード：`paper.rs` `pick_image`、egpui の `PageEditor`<br><br>テンプレートに枠と説明を置くと、それを写して資料を作れる。「ここに画像を挿入」を押すか、説明の欄で Ctrl＋Enter（Mac は ⌘＋Enter）を押して画像を選ぶ。キャンセルや挿入の取り消しで説明と枠が残る。 |
-| <img src="screens/parts-drag.png" width="420" alt="画像の右半分が薄い青で示される"> | **移動先を示す線**（`parts-drag`）<br>コード：egpui の `PageEditor`<br><br>行の左のつまみをドラッグする。上下の横線で離すと行を移動し、別の行の左右の端に寄せると、置き先の半分が薄く色づく。そこで離すと2列になる。 |
-| <img src="screens/parts-page.png" width="420" alt="左に立ち絵、右に人物の情報、その下に見出しと本文"> | **左右に並べた列**（`parts-page`）<br>コード：egpui の `PageEditor`、`page.rs`<br><br>列の中でも「＋」や Enter で行を追加できる。「＋」の「段組みの下に追加」で左右の列の下に続けて書く。狭い画面では左列、右列の順に縦に表示する。 |
-| <img src="screens/parts-width.png" width="420" alt="列の境界を左へ動かしたところ"> | **列幅の調整**（`parts-width`）<br>コード：egpui の `PageEditor`<br><br>左右の列の境界をドラッグして幅を調整する。離したときに保存し、一度の取り消しで元の幅に戻る。 |
-| <img src="screens/parts-menu.png" width="420" alt="列の中のブロックのメニュー"> | **ブロックのメニュー**（`parts-menu`）<br>コード：egpui の `PageEditor`<br><br>つまみを押すと、種類の変更、移動、複製、削除などを選べる。「縦に並べる」で左右の列を解除して、すべての行を残す。 |
-| <img src="screens/material-slash.png" width="420" alt="スラッシュで開いた追加メニュー"> | **スラッシュで絞り込む**（`material-slash`）<br>コード：egpui の `PageEditor`<br><br>「/」か「／」の後に名前や読みを入力すると、全項目から候補を絞れる。「/表」なら「もっと見る」を開かずに表を選べる。上下キーで移動し、Enter で選ぶ。 |
-| <img src="screens/material-link.png" width="420" alt="リンク先を選ぶ窓"> | **リンク先を選ぶ窓**（`material-link`）<br>コード：`paper.rs` `link_dialog`<br><br>資料を選ぶか、`https://` で始まるアドレスを入れる。資料へのリンクは同じ面に、アドレスはブラウザの新しいタブに開く。 |
+| <img src="screens/starter-template.png" width="420" alt="テンプレートの作り方"> | **テンプレートの作り方**（`starter-template`）<br>コード：`materials.rs` の `menu`<br><br>「テンプレート」の＋から空か基本の配置を選び、一覧で名前を付ける。 |
+| <img src="screens/material-template.png" width="420" alt="テンプレートの白紙"> | **テンプレートのタブ**（`material-template`）<br>コード：`desk.rs`・`paper.rs`<br><br>テンプレート一覧とタブに名前が出る。中身は表示・編集しない。 |
+| <img src="screens/starter-page.png" width="420" alt="基本テンプレートから作った資料の白紙"> | **基本テンプレートから作った資料**（`starter-page`）<br>コード：`materials.rs`・`paper.rs`<br><br>基本テンプレートを選んでも、タブに入力欄や操作ボタンは出ない。 |
+| <img src="screens/material-page.png" width="420" alt="資料の白紙"> | **資料のタブ**（`material-page`）<br>コード：`desk.rs`・`paper.rs`<br><br>既存の資料も新しい資料も白紙で開く。タブを開いても、保存済みの中身は変更しない。 |
 | <img src="screens/material-mention.png" width="420" alt="本文から資料を開く"> | **本文から資料を開く**（`material-mention`）<br>コード：`editor.rs` `mentioned`<br><br>本文の中の、資料と同じ名前を右クリックすると、その資料を開ける。本文は変わらない。 |
-| <img src="screens/material-table.png" width="420" alt="フォルダの一覧表"> | **フォルダの一覧表**（`material-table`）<br>コード：`table.rs`<br><br>フォルダの中の資料を、その中のフォルダの分も1つの表に並べる。列は、資料に入れた「項目」から自動でできる。見出しを押すと並べ替え、行を押すとその資料が開く。見せるだけで、表の中では書き換えられない。資料を直すと、すぐに変わる。 |
+| <img src="screens/material-table.png" width="420" alt="フォルダの一覧表"> | **フォルダの一覧表**（`material-table`）<br>コード：`table.rs`<br><br>フォルダの中の資料を、その中のフォルダの分も1つの表に並べる。列は、資料に入れた「項目」から自動でできる。見出しを押すと並べ替え、行を押すとその資料が開く。見せるだけで、表の中では書き換えられない。保存済みの項目を参照できる。 |
 | <img src="screens/desk-sticky.png" width="420" alt="付箋"> | **付箋**（`desk-sticky`）<br>コード：`plugins/sticky-notes`<br><br>プラグインをオンにすると、右端の束から引き出せる。 |
 | <img src="screens/desk-sticky-list.png" width="420" alt="付箋の一覧"> | **付箋の一覧**（`desk-sticky-list`）<br>コード：`plugins/sticky-notes`<br><br>帯の付箋のボタンで開く。 |
 | <img src="screens/desk-sticky-removed.png" width="420" alt="付箋を消したお知らせ"> | **付箋を消したお知らせ**（`desk-sticky-removed`）<br>コード：`notices.rs` `offer_back`<br><br>付箋の×で消すと、8秒だけ出る。「元に戻す」で、消す前の場所に戻る。 |
@@ -410,6 +353,5 @@ sequenceDiagram
 | ロックされた | ほかの端末で、開いている話をロックした | お知らせ | `notices.rs` `locked` |
 | 本棚か作品を開けなかった | 端末に残したものを読めない | お知らせに、わけ。作品は、もう一度押すと読み直す | `library.rs` `trouble`、`notices.rs` `gather` |
 | この端末に保存できない | 端末の空きが無い、書きかけを控えられない、新しい Fuminel が残したものを読めないなど | お知らせと、右下の「保存できません」。閉じる前に確かめる | `notices.rs` `failed` |
-| 資料に画像を足せない | 画像でないファイル、縮めても 8 MB を超える、クラウドの容量がいっぱい、端末に残せないなど | お知らせに、わけ。もう一度画像を足すと消える | `paper.rs` `pick_image`、`notices.rs` `gather` |
 | 前の登録が残っている | 承認する端末に、同じ端末の登録がある | 承認の窓が「承認できませんでした」になる | `notices.rs` `Stage::Taken` |
 | 復元コードを替えています・替えました | 作り直しの返事を待っている・届いた | 作り直す窓の続き。「もう一度試す」 | `settings/account.rs` |

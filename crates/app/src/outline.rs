@@ -131,8 +131,6 @@ pub(crate) struct Outline {
     menu: Option<Menu>,
     /// 最後に消したものの写し。消した直後の「元に戻す」に使う。
     deleted: Option<(Entity<Document>, fuminel_core::Deleted)>,
-    /// 画像を足せなかったわけ。次に足すまで持つ。
-    refused: Option<SharedString>,
     scroll: ScrollHandle,
     /// 次に描くとき、足した章か話の行が見える所まで送る。
     reveal: Option<Id>,
@@ -198,7 +196,6 @@ impl Outline {
             rename: None,
             menu: None,
             deleted: None,
-            refused: None,
             scroll: ScrollHandle::new(),
             reveal: None,
             _events: [events, changed, changed_shelf],
@@ -236,18 +233,6 @@ impl Outline {
         match self.contents.is_template(id) {
             true => &self.shelf,
             false => &self.document,
-        }
-    }
-
-    /// 画像を足せなかったわけ。
-    pub fn refused_image(&self) -> Option<SharedString> {
-        self.refused.clone()
-    }
-
-    pub fn refuse_image(&mut self, why: Option<SharedString>, cx: &mut Context<Self>) {
-        if self.refused != why {
-            self.refused = why;
-            cx.emit(Revised);
         }
     }
 

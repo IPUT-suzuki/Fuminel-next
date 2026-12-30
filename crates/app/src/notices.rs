@@ -318,15 +318,6 @@ impl Notices {
         }
         if let Some((work, _, outline)) = &self.work {
             notices.extend(self.set_aside(outline, cx));
-            if let Some(why) = outline.read(cx).refused_image() {
-                notices.push(Notice::new(
-                    "image",
-                    AlertTone::Warning,
-                    "画像を足せませんでした",
-                    why,
-                    None,
-                ));
-            }
             if let Some(episode) = outline.read(cx).locked_elsewhere() {
                 notices.push(Notice::new(
                     format!("locked-{work}/{episode}"),

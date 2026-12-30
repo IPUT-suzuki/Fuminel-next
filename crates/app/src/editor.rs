@@ -1,4 +1,4 @@
-//! 話の本文を横書きか縦書きで、資料をページとして書く欄。
+//! 話の本文を横書きか縦書きで書く欄。
 
 use std::{ops::Range, rc::Rc};
 
@@ -19,7 +19,6 @@ use crate::{
     display::Display,
     frame::is_compact,
     outline::{Outline, Revised},
-    paper::Paper,
     rare,
     scroll::stop_at_ends,
     vertical::{Focused, VerticalText},
@@ -43,8 +42,6 @@ pub(crate) struct Editor {
 enum Body {
     Horizontal(Horizontal),
     Vertical(Entity<VerticalText>, #[expect(dead_code)] [Subscription; 2]),
-    /// 資料のページ。
-    Page(Entity<Paper>, #[expect(dead_code)] [Subscription; 2]),
 }
 
 struct Horizontal {
@@ -70,18 +67,12 @@ impl Editor {
         let document = outline.read(cx).document_of(id).read(cx);
         let mirror = Mirror::new(id, document.replica());
         let text = mirror.text().to_owned();
-        let material = outline.read(cx).contents().is_material(id);
         // 同じ話を左右に開いているときのもう片方や、ほかの端末で書いた文を写す。
         let changed = cx.subscribe(&outline, |editor, _, _: &Revised, cx| {
             editor.follow_lock(cx);
             editor.sync(cx);
         });
-        let body = if material {
-            let paper = cx.new(|cx| Paper::new(id, outline.clone(), &text, window, cx));
-            let focused = cx.subscribe(&paper, |_, _, _: &Focused, cx| cx.emit(Focused));
-            let changed = cx.observe(&paper, |editor, _, cx| editor.sync(cx));
-            Body::Page(paper, [focused, changed])
-        } else if vertical {
+        let body = if vertical {
             Self::vertical(&outline, &text, text.len(), window, cx)
         } else {
             Self::horizontal(&outline, &text, text.len(), window, cx)
@@ -110,8 +101,6 @@ impl Editor {
             Body::Vertical(input, _) => {
                 input.update(cx, |input, cx| input.set_read_only(locked, cx));
             }
-            // 資料には、ロックを掛けられない。
-            Body::Page(..) => {}
         }
     }
 
@@ -126,8 +115,6 @@ impl Editor {
             Body::Vertical(input, _) => {
                 input.update(cx, |input, cx| input.set_display(display, cx));
             }
-            // 資料の見た目は、設定に関わらない。
-            Body::Page(..) => {}
         }
         cx.notify();
     }
@@ -197,7 +184,6 @@ impl Editor {
         let composing = match &self.body {
             Body::Horizontal(body) => body.input.read(cx).is_composing(),
             Body::Vertical(input, _) => input.read(cx).is_composing(),
-            Body::Page(paper, _) => paper.read(cx).is_composing(cx),
         };
         if composing {
             if self.composing.is_none() {
@@ -207,15 +193,11 @@ impl Editor {
             return;
         }
         self.composing = None;
-        let written = match &self.body {
-            Body::Page(paper, _) => paper.update(cx, |paper, cx| paper.written(cx)),
-            _ => Some(self.value(cx).to_owned()).filter(|text| text != self.mirror.text()),
-        };
-        if let Some(text) = written {
+        let text = self.value(cx);
+        if text != self.mirror.text() {
+            let text = text.to_owned();
             // 元に戻した文とやり直した文は、書いたときに数えてある。
-            let typed = self
-                .history(cx)
-                .is_some_and(|history| !history.is_restored());
+            let typed = !self.history(cx).is_restored();
             let (id, mirror) = (self.id, &mut self.mirror);
             self.outline.update(cx, |outline, cx| {
                 outline.write(id, mirror, &text, typed, cx)
@@ -223,10 +205,6 @@ impl Editor {
         }
         let document = self.outline.read(cx).document_of(self.id).read(cx);
         let edits = self.mirror.follow(document.replica());
-        if let (Body::Page(paper, _), false) = (&self.body, edits.is_empty()) {
-            let text = self.mirror.text();
-            paper.update(cx, |paper, cx| paper.set_text(text, cx));
-        }
         for edit in edits {
             match &self.body {
                 Body::Horizontal(body) => body.input.update(cx, |input, cx| {
@@ -235,7 +213,6 @@ impl Editor {
                 Body::Vertical(input, _) => input.update(cx, |input, cx| {
                     input.replace_range(edit.range, &edit.new, cx)
                 }),
-                Body::Page(..) => {}
             }
         }
     }
@@ -248,7 +225,6 @@ impl Editor {
                 false => input.undo(cx),
             }),
             Body::Vertical(input, _) => input.update(cx, |input, cx| input.undo(redo, cx)),
-            Body::Page(paper, _) => paper.update(cx, |paper, cx| paper.undo(redo, cx)),
         }
     }
 
@@ -257,20 +233,14 @@ impl Editor {
         if self.outline.read(cx).locked(self.id) {
             return (false, false);
         }
-        match (&self.body, self.history(cx)) {
-            (Body::Page(paper, _), _) => paper.read(cx).can_undo(cx),
-            (_, history) => history.map_or((false, false), |history| {
-                (history.can_undo(), history.can_redo())
-            }),
-        }
+        let history = self.history(cx);
+        (history.can_undo(), history.can_redo())
     }
 
-    /// 本文の欄の、元に戻すための記録。資料のページは、自分で持つ。
-    fn history<'a>(&self, cx: &'a App) -> Option<&'a TextHistory> {
+    fn history<'a>(&self, cx: &'a App) -> &'a TextHistory {
         match &self.body {
-            Body::Horizontal(body) => Some(body.input.read(cx).history()),
-            Body::Vertical(input, _) => Some(input.read(cx).history()),
-            Body::Page(..) => None,
+            Body::Horizontal(body) => body.input.read(cx).history(),
+            Body::Vertical(input, _) => input.read(cx).history(),
         }
     }
 
@@ -278,7 +248,6 @@ impl Editor {
         match &self.body {
             Body::Horizontal(body) => body.input.read(cx).value(),
             Body::Vertical(input, _) => input.read(cx).value(),
-            Body::Page(..) => self.mirror.text(),
         }
     }
 
@@ -290,7 +259,7 @@ impl Editor {
             _ => return,
         };
         let text = self.value(cx).to_owned();
-        let history = self.history(cx).cloned().unwrap_or_default();
+        let history = self.history(cx).clone();
         self.body = if vertical {
             Self::vertical(&self.outline, &text, cursor, window, cx)
         } else {
@@ -306,7 +275,6 @@ impl Editor {
                 input.reveal();
                 input.set_history(history);
             }),
-            Body::Page(..) => {}
         }
         cx.notify();
     }
@@ -316,20 +284,11 @@ impl Editor {
         let focus = match &self.body {
             Body::Horizontal(body) => body.input.focus_handle(cx),
             Body::Vertical(input, _) => input.focus_handle(cx),
-            Body::Page(paper, _) => paper.focus_handle(cx),
         };
         window.focus(&focus, cx);
     }
 
-    /// 開いている資料のページ。話なら `None`。
-    pub fn paper(&self) -> Option<&Entity<Paper>> {
-        match &self.body {
-            Body::Page(paper, _) => Some(paper),
-            _ => None,
-        }
-    }
-
-    /// 開いている話か資料。
+    /// 開いている話。
     pub fn id(&self) -> Id {
         self.id
     }
@@ -511,7 +470,6 @@ impl Render for Editor {
                 input.update(cx, |input, _| input.set_margin(before));
                 input.clone().into_any_element()
             }
-            Body::Page(paper, _) => paper.clone().into_any_element(),
         }
     }
 }

@@ -32,10 +32,11 @@ const MIN_WIDTH: Pixels = px(200.);
 /// これより動いたら、タブを押しただけではなく引いた。
 const THRESHOLD: f64 = 6.;
 
-/// 面に開くもの。話と資料は、同じ欄で開く。
+/// 面に開くもの。
 #[derive(Clone)]
 enum Page {
     Text(Entity<Editor>),
+    Paper(Id, Entity<Paper>),
     /// フォルダの中の資料の、一覧表。
     Table(Entity<Table>),
 }
@@ -58,13 +59,14 @@ impl Page {
     fn id(&self, cx: &App) -> Id {
         match self {
             Page::Text(editor) => editor.read(cx).id(),
+            Page::Paper(id, _) => *id,
             Page::Table(table) => table.read(cx).folder(),
         }
     }
 
     fn icon(&self, outline: &Outline, cx: &App) -> Icon {
         match self {
-            Page::Text(_) => icon(self.id(cx), outline),
+            Page::Text(_) | Page::Paper(..) => icon(self.id(cx), outline),
             Page::Table(_) => Icon::new(IconName::Table),
         }
     }
@@ -83,6 +85,7 @@ impl Page {
     fn view(&self) -> AnyView {
         match self {
             Page::Text(editor) => editor.clone().into(),
+            Page::Paper(_, paper) => paper.clone().into(),
             Page::Table(table) => table.clone().into(),
         }
     }
@@ -326,6 +329,16 @@ impl Desk {
                 _focused: focused,
             };
         }
+        if outline.read(cx).contents().is_material(id) {
+            let paper = cx.new(Paper::new);
+            let focused = cx.subscribe(&paper, |desk, paper, _: &Focused, cx| {
+                desk.touch(paper.entity_id(), cx)
+            });
+            return Tab {
+                page: Page::Paper(id, paper),
+                _focused: focused,
+            };
+        }
         let editor = cx.new(|cx| Editor::new(id, outline, vertical, window, cx));
         let focused = cx.subscribe(&editor, |desk, editor, _: &Focused, cx| {
             desk.touch(editor.entity_id(), cx)
@@ -432,14 +445,6 @@ impl Desk {
         }
         self.write_shown(pane, window, cx);
         self.activate(pane, cx);
-    }
-
-    /// 最後に触った面の、いま出している資料のページ。
-    pub fn paper<'a>(&'a self, cx: &'a App) -> Option<&'a Paper> {
-        match self.panes[self.active].page()? {
-            Page::Text(editor) => Some(editor.read(cx).paper()?.read(cx)),
-            Page::Table(_) => None,
-        }
     }
 
     /// 最後に触った面の、いま出しているタブ。
@@ -738,12 +743,12 @@ impl Desk {
 
     /// 出している話を、すぐ書けるようにする。指では、書き始めるまでキーボードを出さない。
     fn write_shown(&self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !window.last_input_was_touch()
-            && let Some(Page::Text(editor)) = self.panes[pane].page()
-        {
-            editor
-                .clone()
-                .update(cx, |editor, cx| editor.focus(window, cx));
+        match self.panes[pane].page() {
+            Some(Page::Text(editor)) if !window.last_input_was_touch() => {
+                editor.update(cx, |editor, cx| editor.focus(window, cx));
+            }
+            Some(Page::Paper(_, paper)) => paper.update(cx, |paper, cx| paper.focus(window, cx)),
+            _ => {}
         }
     }
 
@@ -940,7 +945,7 @@ impl Desk {
                         }))
                 };
                 let strip = match pane.page() {
-                    None | Some(Page::Table(_)) => strip,
+                    None | Some(Page::Table(_) | Page::Paper(..)) => strip,
                     Some(Page::Text(editor)) => {
                         let (can_undo, can_redo) = editor.read(cx).can_undo(cx);
                         strip

@@ -60,337 +60,79 @@ function writingAt(page) {
   })
 }
 
-async function blankMaterial(page, name) {
-  await page.mouse.click(238, 98)
-  await page.waitForTimeout(500)
-  await type(page, 280, 118, name)
-}
-
 const tests = {
-  async '資料の本文を押したままでも、開き直したあとでも書ける'({ page }) {
-    await begin(page)
-    await page.mouse.click(19, 97)
-    await page.waitForTimeout(500)
-    await blankMaterial(page, '登場人物')
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(700)
-
-    // 押したまま、描き直しと、その次のコマまで待つ。
-    const hold = async (drag) => {
-      await page.mouse.move(drag ? 350 : 470, 95)
-      await page.mouse.down()
-      if (drag) await page.mouse.move(320, 20)
-      await page.evaluate(async () => {
-        for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame)
-      })
-      await page.mouse.up()
+  async '資料とテンプレートは白紙で、開き直しても入力や画像の挿入を受け付けない'({ page }) {
+    const press = async (x, y) => {
+      await page.mouse.click(x, y)
+      await page.waitForTimeout(500)
+    }
+    const check = async () => {
+      await page.mouse.move(20, 390)
+      await page.waitForTimeout(500)
+      const png = await page.screenshot({ clip: { x: 268, y: 41, width: 810, height: 620 } })
+      const blank = await page.evaluate(async (url) => {
+        const image = new Image()
+        image.src = url
+        await image.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = image.width
+        canvas.height = image.height
+        const context = canvas.getContext('2d')
+        context.drawImage(image, 0, 0)
+        const data = context.getImageData(0, 0, image.width, image.height).data
+        return data.every((value, i) => value === data[i % 4])
+      }, 'data:image/png;base64,' + png.toString('base64'))
+      assert(blank, '資料の面に何も表示されない')
       assert.equal(await page.locator('#status').count(), 0)
     }
-    await hold(false)
-    await page.keyboard.insertText('灯台守')
-    await until('資料の文が残る', () => kept(page, '灯台守'))
+    let opened = 0
+    page.on('filechooser', () => opened++)
+    await begin(page)
+    await press(19, 97)
+    await press(238, 98)
+    await type(page, 290, 182, 'ハル')
+    await page.keyboard.press('Enter')
+    await check()
+    await press(395, 142)
+    await page.keyboard.insertText('/画像')
+    await page.keyboard.press('Enter')
+    await check()
+    await press(230, 184)
+    await type(page, 285, 268, '場所用')
+    await page.keyboard.press('Enter')
+    await check()
+    await press(366, 105)
+    await page.keyboard.insertText('書き込めない')
+    await check()
+    await until('一覧の名前は保存される', async () => (await kept(page, 'ハル')) && (await kept(page, '場所用')))
+    assert.equal(opened, 0)
+    assert(!(await kept(page, '/画像')) && !(await kept(page, '書き込めない')))
     await page.reload()
     await ready(page)
     await resume(page)
+    await press(19, 97)
+    await press(130, 138)
+    await check()
+  },
+
+  async '分割した資料に触れた後の入力は隣の原稿に入らない'({ page }) {
+    await begin(page)
+    await page.keyboard.insertText('風の音')
+    await shortcut(page, '\\')
+    await page.waitForTimeout(700)
     await page.mouse.click(19, 97)
     await page.waitForTimeout(500)
-    await page.mouse.click(130, 138)
-    await page.waitForTimeout(700)
-    await hold(true)
-    await hold(false)
-    await page.keyboard.insertText('の娘')
-    await until('資料に続けて書ける', () => kept(page, '灯台守の娘'))
-  },
-
-  async '資料のパーツを並べて幅を変え、開き直して右の項目に書ける'({ page, shot }) {
-    const press = async (x, y) => {
-      await page.mouse.click(x, y)
-      await page.waitForTimeout(500)
-    }
-    await begin(page)
-    await press(19, 97)
-    await blankMaterial(page, '人物')
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(700)
-    const drag = async (from, to) => {
-      await page.mouse.move(...from)
-      await page.mouse.down()
-      await page.mouse.move(...to, { steps: 10 })
-      await page.mouse.up()
-      await page.waitForTimeout(500)
-    }
-    await press(283, 90)
-    await press(340, 154)
-    await page.keyboard.insertText('立ち絵')
-    // 画像の下に項目を加え、右端にドラッグして2列にする。
-    await press(283, 95)
-    await press(340, 219) // もっと見る
-    await press(340, 219) // 項目
-    await page.keyboard.insertText('年齢')
-    await page.keyboard.press('Enter')
-    await page.keyboard.insertText('十七歳')
-    await drag([478, 241], [1018, 147])
-    await until('右に列ができる', () => kept(page, '@c1,1,50|年齢:: 十七歳'))
-    await press(673, 90)
-    await press(740, 214) // もっと見る
-    await press(740, 214) // 項目
-    await page.keyboard.insertText('仕事')
-    await page.keyboard.press('Enter')
-    await page.keyboard.insertText('灯台守')
-    await until('右の列にもう1行残る', () => kept(page, '@c1,1,50|仕事:: 灯台守'))
-    await drag([655, 137], [589, 137])
-    await until('列の幅が変わる', async () => (await kept(page, '@c1,0,40|!() 立ち絵')) && (await kept(page, '@c1,1,40|仕事:: 灯台守')))
-    await shortcut(page, 'z')
-    await until('一度で半分の幅に戻る', () => kept(page, '@c1,1,50|仕事:: 灯台守'))
-    await page.reload()
-    await ready(page)
-    await resume(page)
-    await press(19, 97)
-    await press(130, 138)
-    await press(990, 119)
-    await page.keyboard.insertText('の娘')
-    await until('右の項目に書き足せる', () => kept(page, '@c1,1,50|仕事:: 灯台守の娘'))
-    await shot('parts')
-  },
-
-  async 'テンプレートの空の画像枠を資料に写し、枠を押したときだけ画像を選べる'({ page, shot }) {
-    const press = async (x, y) => {
-      await page.mouse.click(x, y)
-      await page.waitForTimeout(500)
-    }
-    const pick = async () => {
-      const chooser = page.waitForEvent('filechooser', { timeout: 5000 })
-      await press(480, 140)
-      return chooser
-    }
-    let opened = 0
-    page.on('filechooser', () => opened++)
-    await begin(page)
-    await press(19, 97)
-    await blankMaterial(page, '港町')
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(600)
-    await press(230, 184)
-    await type(page, 275, 204, '人物')
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(600)
-    await press(283, 90)
-    await press(340, 154)
-    assert.equal(opened, 0)
-    await page.keyboard.insertText('立ち絵')
-    await until('空の枠と説明が残る', () => kept(page, '!() 立ち絵'))
-    await press(238, 98)
-    await press(280, 150)
-    await page.keyboard.insertText('ハル')
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(700)
-    assert.equal(opened, 0)
-    await (await pick()).setFiles([])
+    await page.mouse.click(238, 98)
     await page.waitForTimeout(500)
-    await (await pick()).setFiles(`${root}target/site/icon-192.png`)
-    await until('説明を残して画像を入れる', () => kept(page, '-192x192) 立ち絵'))
-    assert.equal(opened, 2)
-    await shot('parts-filled')
-    await shortcut(page, 'z')
-    await page.waitForTimeout(600)
-    await (await pick()).setFiles([])
-  },
-
-  async '資料で＋と／を行き来しても、書いた文と空の画像枠が残る'({ page }) {
-    const press = async (x, y) => {
-      await page.mouse.click(x, y)
-      await page.waitForTimeout(500)
-    }
-    const choose = async (name) => {
-      await page.keyboard.insertText('／')
-      await page.keyboard.insertText(name)
-      await page.keyboard.press('Enter')
-      await page.waitForTimeout(400)
-    }
-    let opened = 0
-    page.on('filechooser', () => opened++)
-    await begin(page)
-    await press(19, 97)
-    await blankMaterial(page, '断片')
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(600)
-    await press(283, 90)
-    await press(340, 124)
-    await page.keyboard.insertText('霧の朝')
-    await until('＋で見出しを選べる', () => kept(page, '# 霧の朝'))
-    await page.keyboard.press('Enter')
-    await page.keyboard.insertText('船の音だけが近い。')
-    await choose('画像')
-    await page.keyboard.insertText('船頭')
-    await until('文を残して空の画像枠ができる', async () =>
-      (await kept(page, '船の音だけが近い。')) && (await kept(page, '!() 船頭')))
-    assert.equal(opened, 0)
-    await page.keyboard.insertText('/')
-    await page.keyboard.press('ArrowUp')
-    await page.keyboard.press('Enter') // もっと見る
-    await page.keyboard.press('ArrowDown')
-    await page.keyboard.press('Enter') // 右に列を追加
-    await choose('引用')
-    await page.keyboard.insertText('今日は渡れないよ')
-    await until('画像の右に引用が残る', () => kept(page, '@c1,1,50|> 今日は渡れないよ'))
-    await choose('段組みの下')
-    await page.keyboard.insertText('霧が晴れるまで待つ。')
-    await until('2列の下に書き続けられる', () => kept(page, '霧が晴れるまで待つ。'))
-    await page.keyboard.press('Enter')
-    await choose('メモ')
-    await until('メニューにない言葉はそのまま残る', () => kept(page, '／メモ'))
-  },
-
-  async '資料で書いた行を見出しに変え、大きさを変えて文章に戻せる'({ page }) {
-    const press = async (x, y) => {
-      await page.mouse.click(x, y)
-      await page.waitForTimeout(500)
-    }
-    await begin(page)
-    await press(19, 97)
-    await blankMaterial(page, 'ハル')
+    await type(page, 280, 118, '設定')
     await page.keyboard.press('Enter')
     await page.waitForTimeout(700)
-    await page.keyboard.insertText('性格')
-    await page.keyboard.press('Shift+Home')
+    await type(page, 470, 100, '強い')
+    await until('左の話に書ける', () => kept(page, '強い'))
+    await type(page, 840, 140, '白紙への入力')
     await page.waitForTimeout(500)
-    await press(500, 128)
-    await press(553, 208)
-    await until('見出し（中）に変わる', () => kept(page, '## 性格'))
-    await press(530, 143)
-    await press(590, 252)
-    await until('見出し（小）に変わる', () => kept(page, '### 性格'))
-    await press(530, 137)
-    await press(590, 156)
-    await page.keyboard.press('End')
-    await page.keyboard.insertText('は穏やか。')
-    await until('文章に戻してそのまま書ける', async () =>
-      (await kept(page, '性格は穏やか。')) && !(await kept(page, '# 性格は穏やか。')))
-  },
-
-  async '基本のテンプレートを順番に埋め、自由記入にもブロックを追加できる'({ page }) {
-    const press = async (x, y) => {
-      await page.mouse.click(x, y)
-      await page.waitForTimeout(500)
-    }
-    await begin(page)
-    await press(19, 97)
-    await press(238, 98)
-    await type(page, 290, 182, 'ハル')
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(700)
-    for (const value of ['ハル', 'ハルちゃん', '主人公', '十七歳', '灯台守', '穏やか', '港町で育った', '幼なじみがいる']) {
-      await page.keyboard.insertText(value)
-      await page.keyboard.press('Tab')
-    }
-    await page.keyboard.insertText('次の章で再会する。')
-    await page.keyboard.press('Enter')
-    await page.keyboard.insertText('/')
-    await page.keyboard.insertText('箇条書き')
-    await page.keyboard.press('Enter')
-    await page.keyboard.insertText('古い手紙')
-    await until('名前を変えず値を埋めて下の自由記入へ進む', async () =>
-      (await kept(page, '@2|所属:: 灯台守')) && (await kept(page, '次の章で再会する。')) && (await kept(page, '- 古い手紙')))
-  },
-
-  async '資料の項目を追加して幅と順番を変え、開き直して枠の端から書ける'({ page }) {
-    const press = async (x, y) => {
-      await page.mouse.click(x, y)
-      await page.waitForTimeout(500)
-    }
-    const drag = async (from, to) => {
-      await page.mouse.move(...from)
-      await page.mouse.down()
-      await page.mouse.move(...to, { steps: 12 })
-      await page.mouse.up()
-      await page.waitForTimeout(500)
-    }
-    await begin(page)
-    await press(19, 97)
-    await blankMaterial(page, '場所')
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(700)
-    for (const [x, y, name, value] of [[1004, 91, '地名', '港町'], [350, 165, '地形', '海辺']]) {
-      await press(x, y)
-      await page.keyboard.insertText(name)
-      await page.keyboard.press('Enter')
-      await page.keyboard.insertText(value)
-      await page.waitForTimeout(400)
-    }
-    await until('項目が並ぶ', async () => (await kept(page, '@1|地名:: 港町')) && (await kept(page, '@1|地形:: 海辺')))
-    await press(355, 200)
-    await page.keyboard.insertText('朝市が開く。')
-    await until('項目の下に本文が残る', () => kept(page, '朝市が開く。'))
-    await drag([494, 121], [677, 121])
-    await until('項目の幅が半分になる', () => kept(page, '@2|地名:: 港町'))
-    await shortcut(page, 'z')
-    await until('一度で元の幅に戻る', () => kept(page, '@1|地名:: 港町'))
-    await press(479, 93)
-    await press(515, 142) // 幅 ½
-    await until('メニューで幅を選べる', () => kept(page, '@2|地名:: 港町'))
-    await drag([844, 93], [360, 121])
-    await page.reload()
-    await ready(page)
-    await resume(page)
-    await press(19, 97)
-    await press(130, 138)
-    await press(842, 114)
-    await page.keyboard.insertText('の港')
-    await until('移動した右の欄に書ける', () => kept(page, '@2|地名:: 港町の港'))
-  },
-
-  async '資料の画像と挿絵をプレビューと MD で確認し、元の項目に戻って編集できる'({ page, shot }) {
-    const press = async (x, y) => {
-      await page.mouse.click(x, y)
-      await page.waitForTimeout(500)
-    }
-    const read = async () => {
-      await page.evaluate(() => (globalThis.copied = ''))
-      await shortcut(page, 'a')
-      await shortcut(page, 'c')
-      await page.waitForFunction(() => globalThis.copied, null, { timeout: 5000 })
-      return page.evaluate(() => globalThis.copied)
-    }
-    const fill = async (x, y, size) => {
-      await page.mouse.move(x, y)
-      await page.waitForTimeout(350)
-      const chooser = page.waitForEvent('filechooser', { timeout: 5000 })
-      await press(x, y)
-      await (await chooser).setFiles(`${root}target/site/icon-${size}.png`)
-      await until('画像を入れる', () => kept(page, `-${size}x${size})`))
-      await page.waitForTimeout(500)
-    }
-    await begin(page)
-    await press(19, 97)
-    await press(238, 98)
-    await type(page, 290, 182, 'ハル')
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(650)
-    await page.keyboard.insertText('ハル')
-    await page.keyboard.press('Tab')
-    await page.keyboard.insertText('はるちゃん')
-    await fill(384, 140, 192)
-    await press(346, 388)
-    await page.keyboard.insertText('海が好き')
-    await press(333, 56)
-    await page.waitForTimeout(450)
-    await fill(677, 464, 180)
-    await press(984, 56)
-    await shot('profile')
-    const view = await read()
-    assert(view.includes('はるちゃん') && view.includes('海が好き') && !view.includes('人間関係'))
-    await press(1050, 56)
-    const md = await read()
-    assert(md.startsWith('---') && md.includes('"画像": "') && md.includes('-192x192"'))
-    assert(md.includes('"呼び名": "はるちゃん"') && md.includes('![[') && md.includes('-180x180]]'))
-    await press(921, 56)
-    await press(823, 125)
-    await page.keyboard.insertText('です')
-    await until('元の資料を編集できる', () => kept(page, '呼び名:: はるちゃんです'))
-    await shortcut(page, 'z')
-    await page.waitForTimeout(500)
-    await press(1050, 56)
-    assert.equal(await read(), md)
+    assert(!(await kept(page, '白紙への入力')))
+    assert.equal(await page.locator('#status').count(), 0)
   },
 
   async '書いたものが残り、元に戻せる'({ page, shot }) {
@@ -648,76 +390,6 @@ const chromiumTests = {
     await compose('か', '資料の名前', within(55, 95, 125, 183))
     await commit('か')
     await page.keyboard.press('Enter')
-
-    // 資料のページ。行の文、項目の名前と中身、表のマス、リンク先を選ぶ窓。
-    const row = await compose('か', '資料の行', within(310, 330, 60, 110))
-    await commit('かき')
-    await compose('く', '資料の行の続き', near({ x: row.x + 15 * 2, y: row.y }))
-    await commit('く')
-    const choose = async (name) => {
-      await page.keyboard.press('Enter')
-      await commit('/')
-      await commit(name)
-      await page.keyboard.press('Enter')
-      await page.waitForTimeout(300)
-    }
-    await choose('こうもく')
-    await compose('か', '項目の名前', within(310, 330, 90, 140))
-    await commit('か')
-    await page.keyboard.press('Tab')
-    await compose('か', '項目の中身', within(320, 341, 133, 171))
-    await commit('か')
-    await choose('ひょう')
-    await compose('か', '表のマス', within(318, 340, 208, 251))
-    await commit('か')
-    await page.keyboard.press('Tab')
-    await compose('か', '表の隣のマス', within(558, 580, 208, 251))
-    await commit('か')
-    await page.keyboard.press('Shift+ArrowLeft')
-    await page.waitForTimeout(500)
-    await press(673, 205)
-    await compose('か', 'リンク先', within(360, 400, 250, 420))
-    await commit('')
-    await page.keyboard.press('Escape')
-    await page.waitForTimeout(500)
-
-    // 画像の右にメニューから列を作り、各欄で変換する。
-    await press(238, 98)
-    await press(280, 118)
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(600)
-    await press(283, 90)
-    await press(340, 154)
-    await compose('か', '空の画像枠の説明', within(310, 340, 185, 224))
-    await commit('立ち絵')
-    await press(283, 95)
-    await press(340, 219) // もっと見る
-    await press(340, 249) // 右に列を追加
-    await press(673, 90)
-    await press(740, 214) // もっと見る
-    await press(740, 214) // 項目
-    await compose('か', '右の列の項目名', within(699, 725, 70, 108))
-    await commit('年齢')
-    await page.keyboard.press('Enter')
-    await compose('か', '右の列の中身', within(815, 840, 70, 108))
-    await commit('十七歳')
-
-    // テンプレートで最初の項目に入り、Tab で次の記入欄へ。
-    await press(238, 98)
-    await press(290, 182)
-    await page.keyboard.press('Enter')
-    await page.waitForTimeout(700)
-    await compose('は', '登場人物の名前', within(501, 526, 108, 142))
-    await commit('ハル')
-    await page.keyboard.press('Tab')
-    await compose('は', '登場人物の呼び名', within(683, 709, 108, 142))
-    await commit('はな')
-    await press(861, 202)
-    await compose('あ', '画像の横の2段目の項目', within(684, 710, 181, 216))
-    await commit('灯台守')
-    await press(332, 580)
-    await compose('か', '資料の自由記入', within(310, 335, 519, 550))
-    await commit('か')
 
     // フォルダを足して、一覧表を絞り込む欄。
     await press(210, 98)

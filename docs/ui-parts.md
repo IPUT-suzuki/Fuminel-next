@@ -122,7 +122,7 @@
 | 行の下の、残したわけ | `version_row` | 対象外 | このアプリだけの配置 |
 | 中の章・話・資料の行 | `inside` | 対応済み | `ListRow` |
 | 話や資料を読む面の、「閉じる」「この話だけ戻す」のボタン | `reader` | 対応済み | `Button` |
-| 読む面の、資料の中身 | `read`・`reader` | 対応済み | `PageEditor`（読むだけ） |
+| 読む面の、資料の中身 | `read`・`reader`・`paper.rs` の `reader` | 対応済み | `PageEditor`（読むだけ） |
 | 話や資料を読む面の配置と、話の文 | `reader` | 対象外 | このアプリだけの配置 |
 
 ## 執筆面（`crates/app`）
@@ -140,14 +140,7 @@
 | タブが無いときの文 | `desk.rs` `render` | 対応済み | `PanelEmpty` |
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
 | 本文の右クリックのメニューの「資料「…」を開く」 | `editor.rs` `mentioned` | 対応済み | `TextInput` の `menu_items`・`text_menu` |
-| 資料とテンプレートの「画像を挿入」、編集・プレビュー・MD の切り替え | `paper.rs` の `tools`・`show` | 対応済み | `IconButton`・`chart::SegmentedControl`・`PageEditor::insert_part` |
-| 画像と記入済みの項目の自動配置、挿絵を含む本文、MD の読み取り専用表示 | `paper.rs`・`page/preview.rs` | 対応済み | `PageEditor`・`PageColumn`・`Block` |
-| 資料のページ（空のページの案内、行の種類、ブロックの並べ替えと横に置く位置の表示、行のメニュー、飾りの帯と見出しの大きさ） | `paper.rs` | 対応済み | `PageEditor` |
-| 基本テンプレートの配置、項目と案内のある記入欄の移動、資料ごとの自由記入 | `materials/starter.rs`・`page.rs`・`paper.rs` | 対応済み | `PageEditor`・`Block::span` |
-| 資料とテンプレートの「＋ 項目」、項目名と入力欄、4列の配置、幅の変更と並べ替え | `paper.rs`・`page.rs`・`lib.rs` | 対応済み | `PageEditor`・`PageWords`・`Block::span` |
-| 資料とテンプレートの「＋」「/」「／」共通の追加メニュー（見出し・画像・箇条書き・もっと見る・名前で絞り込み）、つまみ、左右の列と幅の調整 | `paper.rs`・`page.rs` | 対応済み | `PageEditor`・`PageColumn` |
-| 資料とテンプレートの空の画像枠、画像の説明欄 | `paper.rs` `pick_image` | 対応済み | `PageEditor` の画像行（空のキーで挿入を待つ） |
-| 資料のリンク先を選ぶ窓 | `paper.rs` `link_dialog` | 対応済み | `Dialog`・`form::Input`・`ListRow`・`PanelNote` |
+| 資料とテンプレートのタブの白紙 | `desk.rs`・`paper.rs` | 対象外 | 左右の面を切り替える焦点だけを持つ空の領域 |
 | フォルダの一覧表 | `table.rs` | 対応済み | `DataTable`・`PanelNote` |
 | 縦書きの書体を読み込んでいる間と、読み込めなかったときの文 | `vertical.rs` `render` | 対応済み | `PanelNote` |
 | 縦書きの本文 | `vertical.rs` `VerticalText` | 対象外 | 非公開の fuminel-jlreq に依存する。スクロールバーは `Scrollbar`、「元に戻す」は `TextHistory` |
