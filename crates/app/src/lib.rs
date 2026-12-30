@@ -153,6 +153,7 @@ pub fn open(host: impl Host + 'static, cx: &mut App) -> Task<gpui::Result<()>> {
     });
     cx.set_global(egpui::PageWords {
         text: "文章".into(),
+        show_more: "もっと見る".into(),
         heading_1: "見出し1".into(),
         heading_2: "見出し2".into(),
         heading_3: "見出し3".into(),

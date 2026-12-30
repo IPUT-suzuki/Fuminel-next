@@ -40,7 +40,6 @@ pub(crate) fn editor(
         .line_height(relative(LINE_HEIGHT))
         .max_width(px(WIDTH))
         .padding(px(top), px(120.))
-        .placeholder("「/」で、見出しや表などを入れられます")
         .image(move |key, window, cx| images::draw(document, key, window, cx))
 }
 
@@ -83,7 +82,7 @@ impl Paper {
         let editor = cx.new(|cx| {
             editor(document, window, cx)
                 .hint_editing(template)
-                .placeholder("ここに書くか、左の「＋」や「/」でブロックを追加")
+                .placeholder("ここに書く")
         });
         let events = cx.subscribe_in(&editor, window, |paper, _, event, window, cx| match event {
             PageEditorEvent::Change | PageEditorEvent::Blur => cx.notify(),

@@ -268,6 +268,10 @@ const scenes = {
     }
     await press(page, [283, 90])
     await shoot(page, 'parts-add', null)
+    if (wants('parts-more')) {
+      await press(page, [340, 274])
+      await shoot(page, 'parts-more')
+    }
     await press(page, [340, 184])
     await page.keyboard.insertText('立ち絵')
     await add(283, 95, 64)
@@ -287,8 +291,9 @@ const scenes = {
       await page.keyboard.press('Enter')
       await page.keyboard.insertText(value)
     }
-    await add(673, 176, 124)
-    await add(283, 238, 184)
+    await add(673, 176, 184) // もっと見る
+    await press(page, [733, 360]) // 段組みの下に追加
+    await add(283, 238, 124)
     await page.keyboard.insertText('灯台での暮らし')
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('毎晩、日が沈む少し前に灯りをともす。')
@@ -309,7 +314,8 @@ const scenes = {
       await pause(700)
       await add(283, 90, 94)
       await page.keyboard.insertText('立ち絵')
-      await add(283, 95, 124)
+      await add(283, 95, 184) // もっと見る
+      await press(page, [343, 279]) // 右に列を追加
       await add(673, 90, 94)
       await shoot(page, 'parts-image')
     }

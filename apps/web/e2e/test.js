@@ -206,23 +206,29 @@ const tests = {
     await page.keyboard.press('Enter')
     await page.waitForTimeout(600)
     await press(283, 90)
-    await press(340, 244)
+    await press(340, 214)
     await page.keyboard.insertText('霧の朝')
     await until('＋で見出し1を選べる', () => kept(page, '# 霧の朝'))
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('船の音だけが近い。')
-    await choose('立ち絵')
+    await choose('画像')
     await page.keyboard.insertText('船頭')
     await until('文を残して空の画像枠ができる', async () =>
       (await kept(page, '船の音だけが近い。')) && (await kept(page, '!() 船頭')))
     assert.equal(opened, 0)
-    await choose('にれつ')
-    await choose('せりふ')
+    await page.keyboard.insertText('/')
+    await page.keyboard.press('ArrowUp')
+    await page.keyboard.press('Enter') // もっと見る
+    await page.keyboard.press('Enter') // 右に列を追加
+    await choose('引用')
     await page.keyboard.insertText('今日は渡れないよ')
     await until('画像の右に引用が残る', () => kept(page, '@c1,1,50|> 今日は渡れないよ'))
-    await choose('した')
+    await choose('段組みの下')
     await page.keyboard.insertText('霧が晴れるまで待つ。')
     await until('2列の下に書き続けられる', () => kept(page, '霧が晴れるまで待つ。'))
+    await page.keyboard.press('Enter')
+    await choose('メモ')
+    await until('メニューにない言葉はそのまま残る', () => kept(page, '／メモ'))
   },
 
   async '書いたものが残り、元に戻せる'({ page, shot }) {
@@ -521,7 +527,8 @@ const chromiumTests = {
     await compose('か', '空の画像枠の説明', within(310, 340, 185, 224))
     await commit('立ち絵')
     await press(283, 95)
-    await press(340, 219)
+    await press(340, 279) // もっと見る
+    await press(340, 279) // 右に列を追加
     await press(673, 90)
     await press(740, 154)
     await compose('か', '右の列の項目名', within(699, 725, 70, 108))
