@@ -167,7 +167,10 @@ flowchart LR
     addpart -->|もっと見る| moreparts[すべての追加項目]
     addpart -->|スラッシュに続けて入力して全項目から絞り込む| addpart
     moreparts -->|表・引用など| page
-    addpart -->|項目・見出しなど| page
+    addpart -->|見出し・箇条書き| page
+    page -->|文章か見出しの字を選ぶ| selectedrow[選択した行の帯]
+    selectedrow -->|帯の右端の見出し| textstyle[見出しの大きさ]
+    textstyle -->|大・中・小・文章を選ぶ| page
     addpart -->|画像| imagepart[空の画像枠]
     imagepart -->|ここに画像を挿入| chooseimage[画像ファイルを選ぶ]
     chooseimage -->|キャンセル| imagepart
@@ -239,11 +242,13 @@ flowchart LR
 | <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダを開くと、中のフォルダや資料が丸みのある線でつながる。字下げは目次と同じく1階層につき18px。行をつかんで、ほかのフォルダに入れられる。<br><br>資料を足すときは、名前を付けてから中身を書く。テンプレートがあれば、どれから始めるかを先に選ぶ（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料と同じ画面で直せる。直しても、作った資料は変わらない。 |
 | <img src="screens/desk-material-menu.png" width="420" alt="資料のメニュー"> | **資料のメニュー**（`desk-material-menu`）<br>コード：`materials.rs` `menu`<br><br>分割して移動、名前を変更、フォルダへ移動、テンプレートにする、削除。フォルダのメニューでは、分割して移動の代わりに、「一覧表で見る」（`material-table`）と、中に資料かフォルダを足すことができる。フォルダの行を執筆面へ引いても、一覧表が開く。フォルダを消すと、中にあるものもすべて消える。テンプレートのメニューは、「これで資料を作る」、名前を変更、削除。 |
 | <img src="screens/material-new.png" width="420" alt="新しい資料の始め方"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` `menu`<br><br>テンプレートがあるときに「資料を追加」を押すと出る。「空の資料」か、写したいテンプレートを選ぶ。 |
-| <img src="screens/material-page.png" width="420" alt="資料のページ"> | **資料のページ**（`material-page`）<br>コード：`paper.rs`<br><br>そのまま書き始め、Enter で次の行へ進める。書いている行やポインターを置いた行の左に「＋」とつまみが出る。「/」や行頭の `# ` でも種類を選べる。字を選ぶと太字・取り消し線・色・リンクの帯が出る。テンプレートも同じ操作。いつも横書きで、設定の「表示」には関わらない。 |
-| <img src="screens/parts-add.png" width="420" alt="行の左の＋で開いた追加メニュー"> | **ブロックを追加**（`parts-add`）<br>コード：egpui の `PageEditor`<br><br>空のページには「ここに書く」と出て、そのまま書き始められる。行の左の「＋」でも「/」「／」でも、最初は文章・項目・画像・見出し1・箇条書きの5つが並ぶ。空行ではその場に、書いてある行では下に追加する。 |
-| <img src="screens/parts-more.png" width="420" alt="もっと見るで広げた追加メニュー"> | **すべての追加項目**（`parts-more`）<br>コード：egpui の `PageEditor`<br><br>「もっと見る」で、最初の5つの下に、右に列を追加・見出し2と3・番号つき・チェック・引用・区切り線・表が並ぶ。列の中では「右に列を追加」が「段組みの下に追加」に替わる。次に開くときは最初の5つに戻る。 |
+| <img src="screens/material-page.png" width="420" alt="資料のページ"> | **資料のページ**（`material-page`）<br>コード：`paper.rs`<br><br>そのまま書き始め、Enter で次の行へ進める。書いている行やポインターを置いた行の左に「＋」とつまみが出る。「/」や行頭の `# ` でも種類を選べる。字を選ぶと太字・取り消し線・色・リンクの帯が出る。文章と見出しの間で行の種類も変えられる。テンプレートも同じ操作。いつも横書きで、設定の「表示」には関わらない。 |
+| <img src="screens/heading-select.png" width="420" alt="文章の一部を選ぶと帯の右端に見出しが出る"> | **選択した行の帯**（`heading-select`）<br>コード：egpui の `PageEditor`<br><br>文章か見出しの1行の中で文字を選ぶ。帯の右端を押すと、選んだ文字を含む行の種類を変えられる。 |
+| <img src="screens/heading-size.png" width="420" alt="文章と大中小の見出しを選べるメニュー"> | **見出しの大きさ**（`heading-size`）<br>コード：egpui の `PageEditor`<br><br>文章を書いたあとでも、行をそのまま見出しにできる。大・中・小から大きさを選び、「文章」で普通の行に戻す。いまの種類には右端にチェックが付く。 |
+| <img src="screens/parts-add.png" width="420" alt="行の左の＋で開いた追加メニュー"> | **ブロックを追加**（`parts-add`）<br>コード：egpui の `PageEditor`<br><br>空のページには「ここに書く」と出て、そのまま書き始められる。行の左の「＋」でも「/」「／」でも、最初は見出し・画像・箇条書きの3つが並ぶ。見出しは大で始まり、あとから大きさを変えられる。空行ではその場に、書いてある行では下に追加する。 |
+| <img src="screens/parts-more.png" width="420" alt="もっと見るで広げた追加メニュー"> | **すべての追加項目**（`parts-more`）<br>コード：egpui の `PageEditor`<br><br>「もっと見る」で、最初の3つの下に、項目・右に列を追加・番号つき・チェック・引用・区切り線・表が並ぶ。列の中では「右に列を追加」が「段組みの下に追加」に替わる。次に開くときは最初の3つに戻る。 |
 | <img src="screens/parts-image.png" width="420" alt="テンプレートに並べた空の画像枠"> | **空の画像枠**（`parts-image`）<br>コード：`paper.rs` `pick_image`、egpui の `PageEditor`<br><br>テンプレートに枠と説明を置くと、それを写して資料を作れる。「ここに画像を挿入」を押すか、説明の欄で Ctrl＋Enter（Mac は ⌘＋Enter）を押して画像を選ぶ。キャンセルや挿入の取り消しで説明と枠が残る。 |
-| <img src="screens/parts-drag.png" width="420" alt="画像の右端に出る青い縦線"> | **移動先を示す線**（`parts-drag`）<br>コード：egpui の `PageEditor`<br><br>行の左のつまみをドラッグする。上下の横線で離すと行を移動し、別の行の左右の端に縦線が出たところで離すと2列になる。 |
+| <img src="screens/parts-drag.png" width="420" alt="画像の右半分が薄い青で示される"> | **移動先を示す線**（`parts-drag`）<br>コード：egpui の `PageEditor`<br><br>行の左のつまみをドラッグする。上下の横線で離すと行を移動し、別の行の左右の端に寄せると、置き先の半分が薄く色づく。そこで離すと2列になる。 |
 | <img src="screens/parts-page.png" width="420" alt="左に立ち絵、右に人物の情報、その下に見出しと本文"> | **左右に並べた列**（`parts-page`）<br>コード：egpui の `PageEditor`、`page.rs`<br><br>列の中でも「＋」や Enter で行を追加できる。「＋」の「段組みの下に追加」で左右の列の下に続けて書く。狭い画面では左列、右列の順に縦に表示する。 |
 | <img src="screens/parts-width.png" width="420" alt="列の境界を左へ動かしたところ"> | **列幅の調整**（`parts-width`）<br>コード：egpui の `PageEditor`<br><br>左右の列の境界をドラッグして幅を調整する。離したときに保存し、一度の取り消しで元の幅に戻る。 |
 | <img src="screens/parts-menu.png" width="420" alt="列の中のブロックのメニュー"> | **ブロックのメニュー**（`parts-menu`）<br>コード：egpui の `PageEditor`<br><br>つまみを押すと、種類の変更、移動、複製、削除などを選べる。「縦に並べる」で左右の列を解除して、すべての行を残す。 |

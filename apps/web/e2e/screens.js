@@ -254,6 +254,21 @@ const scenes = {
     await shoot(page, 'desk-version-delete')
   },
 
+  async heading(url) {
+    const page = await open(url)
+    await write(page)
+    await press(page, RAIL.materials)
+    await press(page, ADD.material)
+    await page.keyboard.insertText('ハル')
+    await page.keyboard.press('Enter')
+    await pause(700)
+    await page.keyboard.insertText('性格')
+    await page.keyboard.press('Shift+Home')
+    await shoot(page, 'heading-select')
+    await press(page, [500, 128])
+    await shoot(page, 'heading-size')
+  },
+
   async parts(url) {
     const page = await open(url)
     await write(page)
@@ -264,17 +279,18 @@ const scenes = {
     await pause(700)
     const add = async (x, y, offset) => {
       await press(page, [x, y])
+      if (offset >= 124) await press(page, [x + 60, y + 124]) // もっと見る
       await press(page, [x + 60, y + offset])
     }
     await press(page, [283, 90])
     await shoot(page, 'parts-add', null)
     if (wants('parts-more')) {
-      await press(page, [340, 274])
+      await press(page, [340, 214])
       await shoot(page, 'parts-more')
     }
-    await press(page, [340, 184])
+    await press(page, [340, 154])
     await page.keyboard.insertText('立ち絵')
-    await add(283, 95, 64)
+    await add(283, 95, 124)
     await page.keyboard.insertText('年齢')
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('十七歳')
@@ -286,14 +302,13 @@ const scenes = {
     await page.mouse.up()
     await pause(650)
     for (const [y, name, value] of [[90, '仕事', '灯台守'], [119, '出身', '港町'], [148, '利き手', '左']]) {
-      await add(673, y, 64)
+      await add(673, y, 124)
       await page.keyboard.insertText(name)
       await page.keyboard.press('Enter')
       await page.keyboard.insertText(value)
     }
-    await add(673, 176, 184) // もっと見る
-    await press(page, [733, 360]) // 段組みの下に追加
-    await add(283, 238, 124)
+    await add(673, 176, 154) // 段組みの下に追加
+    await add(283, 238, 34) // 見出し
     await page.keyboard.insertText('灯台での暮らし')
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('毎晩、日が沈む少し前に灯りをともす。')
@@ -312,11 +327,10 @@ const scenes = {
       await page.keyboard.insertText('人物')
       await page.keyboard.press('Enter')
       await pause(700)
-      await add(283, 90, 94)
+      await add(283, 90, 64)
       await page.keyboard.insertText('立ち絵')
-      await add(283, 95, 184) // もっと見る
-      await press(page, [343, 279]) // 右に列を追加
-      await add(673, 90, 94)
+      await add(283, 95, 154) // 右に列を追加
+      await add(673, 90, 64)
       await shoot(page, 'parts-image')
     }
   },

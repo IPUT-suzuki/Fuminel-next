@@ -114,18 +114,20 @@ const tests = {
       await page.waitForTimeout(500)
     }
     await press(283, 90)
-    await press(340, 184)
+    await press(340, 154)
     await page.keyboard.insertText('立ち絵')
     // 画像の下に項目を加え、右端にドラッグして2列にする。
     await press(283, 95)
-    await press(340, 159)
+    await press(340, 219) // もっと見る
+    await press(340, 219) // 項目
     await page.keyboard.insertText('年齢')
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('十七歳')
     await drag([303, 237], [1018, 147])
     await until('右に列ができる', () => kept(page, '@c1,1,50|年齢:: 十七歳'))
     await press(673, 90)
-    await press(740, 154)
+    await press(740, 214) // もっと見る
+    await press(740, 214) // 項目
     await page.keyboard.insertText('仕事')
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('灯台守')
@@ -166,7 +168,7 @@ const tests = {
     await page.keyboard.press('Enter')
     await page.waitForTimeout(600)
     await press(283, 90)
-    await press(340, 184)
+    await press(340, 154)
     assert.equal(opened, 0)
     await page.keyboard.insertText('立ち絵')
     await until('空の枠と説明が残る', () => kept(page, '!() 立ち絵'))
@@ -206,9 +208,9 @@ const tests = {
     await page.keyboard.press('Enter')
     await page.waitForTimeout(600)
     await press(283, 90)
-    await press(340, 214)
+    await press(340, 124)
     await page.keyboard.insertText('霧の朝')
-    await until('＋で見出し1を選べる', () => kept(page, '# 霧の朝'))
+    await until('＋で見出しを選べる', () => kept(page, '# 霧の朝'))
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('船の音だけが近い。')
     await choose('画像')
@@ -219,6 +221,7 @@ const tests = {
     await page.keyboard.insertText('/')
     await page.keyboard.press('ArrowUp')
     await page.keyboard.press('Enter') // もっと見る
+    await page.keyboard.press('ArrowDown')
     await page.keyboard.press('Enter') // 右に列を追加
     await choose('引用')
     await page.keyboard.insertText('今日は渡れないよ')
@@ -229,6 +232,33 @@ const tests = {
     await page.keyboard.press('Enter')
     await choose('メモ')
     await until('メニューにない言葉はそのまま残る', () => kept(page, '／メモ'))
+  },
+
+  async '資料で書いた行を見出しに変え、大きさを変えて文章に戻せる'({ page }) {
+    const press = async (x, y) => {
+      await page.mouse.click(x, y)
+      await page.waitForTimeout(500)
+    }
+    await begin(page)
+    await press(19, 97)
+    await type(page, 238, 98, 'ハル')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(700)
+    await page.keyboard.insertText('性格')
+    await page.keyboard.press('Shift+Home')
+    await page.waitForTimeout(500)
+    await press(500, 128)
+    await press(553, 208)
+    await until('見出し（中）に変わる', () => kept(page, '## 性格'))
+    await press(480, 65)
+    await press(530, 175)
+    await until('見出し（小）に変わる', () => kept(page, '### 性格'))
+    await press(480, 64)
+    await press(530, 84)
+    await page.keyboard.press('End')
+    await page.keyboard.insertText('は穏やか。')
+    await until('文章に戻してそのまま書ける', async () =>
+      (await kept(page, '性格は穏やか。')) && !(await kept(page, '# 性格は穏やか。')))
   },
 
   async '書いたものが残り、元に戻せる'({ page, shot }) {
@@ -523,14 +553,15 @@ const chromiumTests = {
     await page.keyboard.press('Enter')
     await page.waitForTimeout(600)
     await press(283, 90)
-    await press(340, 184)
+    await press(340, 154)
     await compose('か', '空の画像枠の説明', within(310, 340, 185, 224))
     await commit('立ち絵')
     await press(283, 95)
-    await press(340, 279) // もっと見る
-    await press(340, 279) // 右に列を追加
+    await press(340, 219) // もっと見る
+    await press(340, 249) // 右に列を追加
     await press(673, 90)
-    await press(740, 154)
+    await press(740, 214) // もっと見る
+    await press(740, 214) // 項目
     await compose('か', '右の列の項目名', within(699, 725, 70, 108))
     await commit('年齢')
     await page.keyboard.press('Enter')
