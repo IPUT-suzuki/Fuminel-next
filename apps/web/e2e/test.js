@@ -23,9 +23,9 @@ async function resume(page) {
 }
 
 /** 執筆面に見えている本文。 */
-async function shown(page) {
+async function shown(page, x = 700) {
   // WebKit は、空の字を入れると、終わりの改行を消す。押すだけにする。
-  await page.mouse.click(700, 500)
+  await page.mouse.click(x, 500)
   await page.waitForTimeout(500)
   await page.evaluate(() => (globalThis.copied = ''))
   await shortcut(page, 'a')
@@ -61,65 +61,76 @@ function writingAt(page) {
 }
 
 const tests = {
-  async '資料とテンプレートは白紙で、開き直しても入力や画像の挿入を受け付けない'({ page }) {
-    const press = async (x, y) => {
-      await page.mouse.click(x, y)
-      await page.waitForTimeout(500)
-    }
-    const check = async () => {
-      await page.mouse.move(20, 390)
-      await page.waitForTimeout(500)
-      const png = await page.screenshot({ clip: { x: 268, y: 41, width: 810, height: 620 } })
-      const blank = await page.evaluate(async (url) => {
-        const image = new Image()
-        image.src = url
-        await image.decode()
-        const canvas = document.createElement('canvas')
-        canvas.width = image.width
-        canvas.height = image.height
-        const context = canvas.getContext('2d')
-        context.drawImage(image, 0, 0)
-        const data = context.getImageData(0, 0, image.width, image.height).data
-        return data.every((value, i) => value === data[i % 4])
-      }, 'data:image/png;base64,' + png.toString('base64'))
-      assert(blank, '資料の面に何も表示されない')
-      assert.equal(await page.locator('#status').count(), 0)
-    }
-    let opened = 0
-    page.on('filechooser', () => opened++)
+  async '資料のスラッシュから斜めに小見出しを選び、直接入力した Markdown と一緒に開き直せる'({ page, shot }) {
     await begin(page)
-    await press(19, 97)
-    await press(238, 98)
-    await page.keyboard.insertText('ハル')
-    await page.keyboard.press('Enter')
-    await check()
-    await press(395, 142)
-    await page.keyboard.insertText('/画像')
-    await page.keyboard.press('Enter')
-    await check()
-    await press(230, 184)
-    await page.keyboard.insertText('道具用')
-    await page.keyboard.press('Enter')
-    await check()
-    await press(366, 105)
-    await page.keyboard.insertText('書き込めない')
-    await check()
-    await until('一覧の名前は保存される', async () => (await kept(page, 'ハル')) && (await kept(page, '道具用')))
-    // 自作テンプレートがあれば、空の資料のすぐ下に並ぶ。
-    await press(238, 98)
-    await type(page, 280, 150, '羅針盤')
-    await page.keyboard.press('Enter')
-    await check()
-    await until('テンプレートから作った資料も残る', () => kept(page, '羅針盤'))
-    assert(!(await kept(page, 'この資料だけの自由記入')))
-    assert.equal(opened, 0)
-    assert(!(await kept(page, '/画像')) && !(await kept(page, '書き込めない')))
+    await page.mouse.click(19, 97)
+    await page.waitForTimeout(500)
+    await type(page, 238, 98, '港町')
+    const key = async (name) => {
+      await page.keyboard.press(name)
+      await page.waitForTimeout(200)
+    }
+    await key('Enter')
+    await page.keyboard.insertText('/')
+    await page.waitForTimeout(400)
+    await page.mouse.move(380, 128)
+    await page.waitForTimeout(300)
+    await page.mouse.move(535, 192, { steps: 10 })
+    await type(page, 535, 192, '旧市街')
+    await until('見出しを選べた', () => kept(page, '### 旧市街'))
+    await key('Enter')
+    await page.keyboard.insertText('朝は**霧**が出る。')
+    await key('Enter')
+    await page.keyboard.insertText('／')
+    for (const name of ['ArrowRight', 'ArrowDown', 'Enter']) await key(name)
+    await page.keyboard.insertText('航路')
+    await key('Enter')
+    await page.keyboard.insertText('- [ ] 灯台')
+    await until('一覧も太字も残る', async () =>
+      (await kept(page, '朝は**霧**が出る。')) && (await kept(page, '## 航路')) && (await kept(page, '[ ] 灯台')))
     await page.reload()
     await ready(page)
     await resume(page)
-    await press(19, 97)
-    await press(130, 138)
-    await check()
+    await page.mouse.click(19, 97)
+    await page.waitForTimeout(500)
+    await page.mouse.click(130, 138)
+    await page.waitForTimeout(600)
+    await shot('live-markdown')
+    assert.equal(await shown(page), '### 旧市街\n朝は**霧**が出る。\n## 航路\n- [ ] 灯台')
+  },
+
+  async '自作テンプレートの見出しと空の画像を写し、入力した資料だけが変わる'({ page }) {
+    let opened = 0
+    page.on('filechooser', () => opened++)
+    await begin(page)
+    await page.mouse.click(19, 97)
+    await page.waitForTimeout(500)
+    await type(page, 238, 98, 'メモ')
+    const key = async (name) => {
+      await page.keyboard.press(name)
+      await page.waitForTimeout(200)
+    }
+    await key('Enter')
+    await type(page, 230, 184, '道具用')
+    await key('Enter')
+    await page.keyboard.insertText('# 特徴')
+    await key('Enter')
+    await page.keyboard.insertText('/')
+    for (let i = 0; i < 4; i++) await key('ArrowDown')
+    await key('Enter')
+    await until('画像枠を保存', () => kept(page, '!() '))
+    assert.equal(opened, 0)
+    await page.mouse.click(238, 98)
+    await page.waitForTimeout(500)
+    await type(page, 280, 150, '羅針盤')
+    await key('Enter')
+    await type(page, 500, 105, '北を指す')
+    await until('テンプレートの内容を写した', () => kept(page, '# 特徴北を指す'))
+    await page.mouse.click(130, 247)
+    await page.waitForTimeout(600)
+    const template = await shown(page)
+    assert(template.includes('# 特徴') && !template.includes('北を指す'), template)
+    assert.equal(await page.locator('#status').count(), 0)
   },
 
   async '分割した資料に触れた後の入力は隣の原稿に入らない'({ page }) {
@@ -136,9 +147,11 @@ const tests = {
     await page.waitForTimeout(700)
     await type(page, 470, 100, '強い')
     await until('左の話に書ける', () => kept(page, '強い'))
-    await type(page, 840, 140, '白紙への入力')
+    await type(page, 840, 140, '資料への入力')
     await page.waitForTimeout(500)
-    assert(!(await kept(page, '白紙への入力')))
+    await until('右の資料にも書ける', () => kept(page, '資料への入力'))
+
+    assert.equal(await shown(page, 460), '風の音強い')
     assert.equal(await page.locator('#status').count(), 0)
   },
 
@@ -396,6 +409,33 @@ const chromiumTests = {
     await compose('か', '資料の名前', within(55, 95, 125, 183))
     await commit('か')
     await page.keyboard.press('Enter')
+
+    const row = await compose('か', '資料の行', within(310, 333, 70, 116))
+    await commit('かき')
+    await compose('く', '資料の行の続き', near({ x: row.x + 30, y: row.y }))
+    await commit('く')
+    await page.keyboard.press('Enter')
+    await commit('## ')
+    await compose('み', '資料の見出し', within(310, 333, 110, 140))
+    await commit('港')
+    await page.keyboard.press('Enter')
+    await commit('/')
+    await page.keyboard.press('ArrowUp')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(600)
+    await compose('か', 'リンク先', within(360, 400, 250, 420))
+    await commit('')
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(500)
+    await commit('/')
+    for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(400)
+    await compose('か', '表のマス', within(317, 342, 149, 191))
+    await commit('か')
+    await page.keyboard.press('Tab')
+    await compose('か', '表の隣のマス', within(550, 585, 149, 191))
+    await commit('か')
 
     // フォルダを足して、一覧表を絞り込む欄。
     await press(210, 98)

@@ -177,10 +177,6 @@ fn unsent(name: &str) -> Option<Image> {
 ///
 /// `document` は、画像を入れる作品の番号。本棚の文書なら `LIBRARY`。押したときにすぐ呼ばないと、選ぶ窓が開かない
 /// ことがある。
-#[expect(
-    dead_code,
-    reason = "資料の編集面を白紙にしている間は画像の取り込み口を使わない"
-)]
 pub(crate) fn pick(
     document: Id,
     _window: &mut Window,

@@ -157,11 +157,18 @@ flowchart LR
     removed -->|元に戻す| text
     text <-->|帯の資料| materials[資料の一覧]
     materials -->|「フォルダを追加」・フォルダを開け閉め| materials
-    materials -->|資料かテンプレートを開く| page[資料・テンプレートの白紙]
+    materials -->|資料かテンプレートを開く| page[資料・テンプレートの編集面]
     materials -->|資料を追加・テンプレートなし| page
     materials -->|テンプレートの＋| page
     materials -->|資料を追加・自作テンプレートあり| start[新しい資料の始め方]
     start -->|空の資料・自作テンプレート| page
+    page -->|スラッシュ| slash[挿入メニュー]
+    slash -->|見出し・リスト・装飾| choices[種類を選ぶ]
+    choices -->|選択| page
+    slash -->|引用・表・区切り線・画像枠| page
+    slash -->|リンク| destination[リンク先を選ぶ]
+    destination -->|選択・閉じる| page
+    page -->|資料へのリンク| page
     text -->|資料の名前を右クリック| page
     materials -->|フォルダの「一覧表で見る」| table[フォルダの一覧表]
     table -->|行を選ぶ| page
@@ -216,12 +223,18 @@ flowchart LR
 | <img src="screens/desk-version-restore.png" width="420" alt="バージョンに戻す窓"> | **バージョンに戻す窓**（`desk-version-restore`）<br>コード：`shell.rs` `delete_dialog`<br><br>「戻す」で、いまの中身を消して戻し、執筆面に出す。 |
 | <img src="screens/desk-version-delete.png" width="420" alt="バージョンを消す窓"> | **バージョンを消す窓**（`desk-version-delete`）<br>コード：`shell.rs` `delete_dialog`<br><br>「削除する」で、そのバージョンだけが消える。 |
 | <img src="screens/desk-rail.png" width="420" alt="広げた左の帯"> | **広げた左の帯**（`desk-rail`）<br>コード：`shell.rs` `rail`<br><br>帯にカーソルを乗せている間だけ出る。本棚と設定でも同じ。 |
-| <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダを開くと、中のフォルダや資料が丸みのある線でつながる。字下げは目次と同じく1階層につき18px。行をつかんで、ほかのフォルダに入れられる。<br><br>資料を足すと、一覧で名前を付けられる（`material-blank`）。自作テンプレートがあるときだけ、先に始め方を選ぶ（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料とテンプレートのタブはどちらも白紙で、名前は一覧で変更できる。 |
+| <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダを開くと、中のフォルダや資料が丸みのある線でつながる。字下げは目次と同じく1階層につき18px。行をつかんで、ほかのフォルダに入れられる。<br><br>資料を足すと、一覧で名前を付けられる（`material-blank`）。自作テンプレートがあるときだけ、先に始め方を選ぶ（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料とテンプレートは同じ操作で編集できる。名前は一覧で変更できる。 |
 | <img src="screens/desk-material-menu.png" width="420" alt="資料のメニュー"> | **資料のメニュー**（`desk-material-menu`）<br>コード：`materials.rs` `menu`<br><br>分割して移動、名前を変更、フォルダへ移動、テンプレートにする、削除。フォルダのメニューでは、分割して移動の代わりに、「一覧表で見る」（`material-table`）と、中に資料かフォルダを足すことができる。フォルダの行を執筆面へ引いても、一覧表が開く。フォルダを消すと、中にあるものもすべて消える。テンプレートのメニューは、「これで資料を作る」、名前を変更、削除。 |
 | <img src="screens/material-blank.png" width="420" alt="新しい資料の名前を入力する欄"> | **初めて資料を作る**（`material-blank`）<br>コード：`materials.rs` の `add`<br><br>テンプレートがないときは「資料を追加」で直接白紙が開く。フォルダの中でも同じ。 |
 | <img src="screens/material-new.png" width="420" alt="空の資料と自作テンプレート"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` の `menu`<br><br>テンプレートがあるときは「空の資料」と自分で作ったテンプレートから選べる。 |
-| <img src="screens/material-template.png" width="420" alt="テンプレートの白紙"> | **テンプレートのタブ**（`material-template`）<br>コード：`materials.rs`・`desk.rs`・`paper.rs`<br><br>「テンプレート」の＋で白紙が開く。一覧で名前を付けるとタブにも名前が出る。 |
-| <img src="screens/material-page.png" width="420" alt="資料の白紙"> | **資料のタブ**（`material-page`）<br>コード：`desk.rs`・`paper.rs`<br><br>既存の資料も新しい資料も白紙で開く。タブを開いても、保存済みの中身は変更しない。 |
+| <img src="screens/material-template.png" width="420" alt="見出しを用意したテンプレート"> | **テンプレートのタブ**（`material-template`）<br>コード：`materials.rs`・`paper.rs`<br><br>「テンプレート」の＋で白紙が開く。名前を付け、見出しや画像枠などを用意する。テンプレートから作った資料は、元のテンプレートと別々に編集できる。 |
+| <img src="screens/material-page.png" width="420" alt="見出しと本文、チェックリストのある資料"> | **資料のタブ**（`material-page`）<br>コード：`editor.rs`・`paper.rs`・`page.rs`<br><br>白紙にそのまま書き始める。Markdown の記号を打つと、見出しや太字などをその場で表示する。チェックボックスは押すと切り替わる。表示の設定にかかわらず横書き。 |
+| <img src="screens/material-slash.png" width="420" alt="スラッシュで開いた挿入メニュー"> | **挿入メニュー**（`material-slash`）<br>コード：`paper.rs`・egpui の `PageEditor`<br><br>「/」「／」で開く。見出し、リスト、装飾は種類を選べる。引用、画像枠、表、区切り線はその場で入る。Esc で閉じるとスラッシュを文字として残す。 |
+| <img src="screens/material-headings.png" width="420" alt="見出しの大きさを選ぶ"> | **種類を選ぶ**（`material-headings`）<br>コード：egpui の `PageEditor`<br><br>ポインターを置くか押すと、記号を添えた選択肢が開く。上下キーで選び、右キーで次へ、左キーで前へ、Enter で決定。狭い窓では「戻る」で前の一覧へ戻れる。 |
+| <img src="screens/material-heading.png" width="420" alt="編集中の中見出しの左にシャープが2つ"> | **見出しを編集する**（`material-heading`）<br>コード：egpui の `PageEditor`<br><br>行頭で `#`、`##`、`###` に続けて空白を打つと見出しになる。カーソルがある見出しだけ左に記号が出る。先頭で Backspace を押すと本文に戻る。 |
+| <img src="screens/material-link.png" width="420" alt="資料の名前かアドレスでリンク先を選ぶ"> | **リンク先を選ぶ**（`material-link`）<br>コード：`paper.rs` の `link_dialog`<br><br>挿入メニューの「リンク」から、ほかの資料かウェブのアドレスを選べる。本文に `[[港町]]` と直接書いた場合は、押したときに同名の資料を探して開く。 |
+| <img src="screens/material-image.png" width="420" alt="画像を選ぶ前の枠と説明欄"> | **画像の挿入**（`material-image`）<br>コード：`paper.rs` の `pick_image`・`images.rs`<br><br>「画像」を選ぶと空の枠が入る。「ここに画像を挿入」を押すと画像を選べる。枠の下には説明を書ける。 |
+| <img src="screens/material-cells.png" width="420" alt="資料の本文中で表を編集する"> | **資料に入れた表**（`material-cells`）<br>コード：egpui の `PageEditor`<br><br>「表」で3行3列の表が入る。Tab で隣のマスに移動する。左のつまみを押すと行や列を増減できる。 |
 | <img src="screens/material-mention.png" width="420" alt="本文から資料を開く"> | **本文から資料を開く**（`material-mention`）<br>コード：`editor.rs` `mentioned`<br><br>本文の中の、資料と同じ名前を右クリックすると、その資料を開ける。本文は変わらない。 |
 | <img src="screens/material-table.png" width="420" alt="フォルダの一覧表"> | **フォルダの一覧表**（`material-table`）<br>コード：`table.rs`<br><br>フォルダの中の資料を、その中のフォルダの分も1つの表に並べる。資料名を表示し、保存済みの項目があれば列に加える。見出しを押すと並べ替え、行を押すとその資料が開く。見せるだけで、表の中では書き換えられない。 |
 | <img src="screens/desk-sticky.png" width="420" alt="付箋"> | **付箋**（`desk-sticky`）<br>コード：`plugins/sticky-notes`<br><br>プラグインをオンにすると、右端の束から引き出せる。 |

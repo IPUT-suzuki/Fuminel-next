@@ -145,8 +145,9 @@ impl Versions {
             }
             let text = lines.collect::<Vec<_>>().join("\n");
             let page = cx.new(|cx| {
-                let mut editor = paper::reader(document, window, cx);
+                let mut editor = paper::editor(document, window, cx);
                 editor.set_blocks(page::read(&text), cx);
+                editor.set_read_only(true, cx);
                 editor
             });
             (id, Inside::Material(page))

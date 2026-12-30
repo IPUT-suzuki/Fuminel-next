@@ -20,7 +20,7 @@
 | 右のサイドバーの空のときの文 | `shell.rs` `right` | 対応済み | `PanelNote` |
 | サイドバーの幅を変える境目 | `shell.rs` `handles` | 対応済み | `ResizeHandle` |
 | 保存状態の札と、鼓動する丸 | `status.rs` `badge` | 対応済み | `Badge`・`StatusDot` |
-| 左下に浮かべるお知らせの札（承認の頼み、オフライン、オンラインのほうが進んでいた、作品が消された、ロック、ログイン切れ、容量、知らない端末、話や付箋を消した直後の「元に戻す」など） | `notices.rs` `floating` | 対応済み | `Alert`・`Button` |
+| 左下に浮かべるお知らせの札（承認の頼み、オフライン、オンラインのほうが進んでいた、作品が消された、ロック、ログイン切れ、容量、画像を追加できない理由、知らない端末、話や付箋を消した直後の「元に戻す」など） | `notices.rs` `floating` | 対応済み | `Alert`・`Button` |
 | 帯のベルに重ねる丸 | `notices.rs` `dot` | 対応済み | `StatusDot` |
 | お知らせの一覧の見出し、ボタン、空のときの文 | `notices.rs` `panel` | 対応済み | `PanelHeading`・`Button`・`PanelNote` |
 | お知らせの一覧の、1件ずつの並べ方 | `notices.rs` `panel` | 対象外 | このアプリだけの配置。`NotificationStack` と `NotificationBell` は、件ごとのボタンを置けない |
@@ -122,7 +122,7 @@
 | 行の下の、残したわけ | `version_row` | 対象外 | このアプリだけの配置 |
 | 中の章・話・資料の行 | `inside` | 対応済み | `ListRow` |
 | 話や資料を読む面の、「閉じる」「この話だけ戻す」のボタン | `reader` | 対応済み | `Button` |
-| 読む面の、資料の中身 | `read`・`reader`・`paper.rs` の `reader` | 対応済み | `PageEditor`（読むだけ） |
+| 読む面の、資料の中身 | `read`・`reader`・`paper.rs` の `editor` | 対応済み | `PageEditor`（読むだけ） |
 | 話や資料を読む面の配置と、話の文 | `reader` | 対象外 | このアプリだけの配置 |
 
 ## 執筆面（`crates/app`）
@@ -140,7 +140,9 @@
 | タブが無いときの文 | `desk.rs` `render` | 対応済み | `PanelEmpty` |
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
 | 本文の右クリックのメニューの「資料「…」を開く」 | `editor.rs` `mentioned` | 対応済み | `TextInput` の `menu_items`・`text_menu` |
-| 資料とテンプレートのタブの白紙 | `desk.rs`・`paper.rs` | 対象外 | 左右の面を切り替える焦点だけを持つ空の領域 |
+| 資料とテンプレートの編集面、編集中の見出しの記号、選択中の装飾、画像枠と説明、表とチェックリスト | `desk.rs`・`editor.rs`・`paper.rs` | 対応済み | `PageEditor::live_markdown`・`PageWords` |
+| 「/」「／」の挿入メニューと、見出し・リスト・装飾の選択肢 | `paper.rs` | 対応済み | `PageEditor`・`MarkdownLabels`・`PopupMenuItem` |
+| 資料のリンク先を選ぶ窓 | `paper.rs` の `link_dialog` | 対応済み | `Dialog`・`form::Input`・`ListRow`・`PanelNote` |
 | フォルダの一覧表 | `table.rs` | 対応済み | `DataTable` |
 | 縦書きの書体を読み込んでいる間と、読み込めなかったときの文 | `vertical.rs` `render` | 対応済み | `PanelNote` |
 | 縦書きの本文 | `vertical.rs` `VerticalText` | 対象外 | 非公開の fuminel-jlreq に依存する。スクロールバーは `Scrollbar`、「元に戻す」は `TextHistory` |
