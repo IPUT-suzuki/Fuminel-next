@@ -103,13 +103,13 @@
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
 | 検索欄 | `render` | 対応済み | `SearchField` |
-| 「資料」の見出し、フォルダ・資料を足すボタン、白紙・自作・基本のテンプレートを選ぶメニュー | `render`・`menu` | 対応済み | `PanelHeading`・`IconButton`・`PopupMenu` |
+| 「資料」の見出し、フォルダ・資料を足すボタン、自作テンプレートがあるときだけ空の資料かテンプレートを選ぶメニュー | `render`・`menu` | 対応済み | `PanelHeading`・`IconButton`・`PopupMenu` |
 | フォルダと資料の行、目次と共通の字下げと丸い線、行のボタン | `row`・`tree.rs` | 対応済み | `ListRow`・`ListRow::tree_line`・`IconButton` |
 | 行の「・・・」と右クリックのメニュー | `row`・`menu` | 対応済み | `IconButton`・`PopupMenu` |
 | つかんだものを、離すと入る所の枠 | `with_field`・`render` | 対応済み | `DropHighlight` |
 | 名前を入力する欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
 | 資料が無いとき・当たりが無いときの文 | `render` | 対応済み | `PanelNote` |
-| 「テンプレート」の見出し、白紙か基本の配置を選ぶメニュー、行 | `render`・`menu`・`templates` | 対応済み | `PanelHeading`・`IconButton`・`PopupMenu`・`ListRow` |
+| 「テンプレート」の見出し、白紙を足すボタン、行 | `render`・`templates` | 対応済み | `PanelHeading`・`IconButton`・`ListRow` |
 | ページの画像と、読めるまでの枠と文 | `images.rs` `draw` | 対象外 | 画像は `canvas` に描く。見えた所だけを読むため |
 
 ## バージョン（`crates/app/src/versions.rs`）
@@ -141,7 +141,7 @@
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
 | 本文の右クリックのメニューの「資料「…」を開く」 | `editor.rs` `mentioned` | 対応済み | `TextInput` の `menu_items`・`text_menu` |
 | 資料とテンプレートのタブの白紙 | `desk.rs`・`paper.rs` | 対象外 | 左右の面を切り替える焦点だけを持つ空の領域 |
-| フォルダの一覧表 | `table.rs` | 対応済み | `DataTable`・`PanelNote` |
+| フォルダの一覧表 | `table.rs` | 対応済み | `DataTable` |
 | 縦書きの書体を読み込んでいる間と、読み込めなかったときの文 | `vertical.rs` `render` | 対応済み | `PanelNote` |
 | 縦書きの本文 | `vertical.rs` `VerticalText` | 対象外 | 非公開の fuminel-jlreq に依存する。スクロールバーは `Scrollbar`、「元に戻す」は `TextHistory` |
 

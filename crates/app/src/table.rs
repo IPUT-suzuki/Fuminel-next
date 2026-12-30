@@ -1,11 +1,11 @@
 //! フォルダの中の資料を、書いてある項目を列にして並べる一覧表。
 //!
-//! 見せるだけで、何も残さない。中身を変えるときは、行を押して資料を開く。
+//! 見せるだけで、何も残さない。行を押すと資料のタブが開く。
 
 use std::collections::HashMap;
 
 use egpui::{
-    DataTable, DataTableColumn, DataTableRow, PanelNote,
+    DataTable, DataTableColumn, DataTableRow,
     data_table::{CellValue, ColumnWidth, Density, RowId, Sort},
 };
 use fuminel_core::Id;
@@ -210,10 +210,6 @@ fn columns(rows: &[Row]) -> Vec<SharedString> {
 
 impl Render for Table {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bare = self.columns.is_empty() && !self.rows.is_empty();
-        let note = bare.then(|| {
-            PanelNote::new("資料に「/」で「項目」を入れると、その項目がここの列になります。")
-        });
         div()
             .id("table")
             .size_full()
@@ -230,9 +226,7 @@ impl Render for Table {
                     .p(px(24.))
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
-                    .child(self.table.clone())
-                    .children(note),
+                    .child(self.table.clone()),
             )
     }
 }

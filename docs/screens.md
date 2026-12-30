@@ -158,10 +158,10 @@ flowchart LR
     text <-->|帯の資料| materials[資料の一覧]
     materials -->|「フォルダを追加」・フォルダを開け閉め| materials
     materials -->|資料かテンプレートを開く| page[資料・テンプレートの白紙]
-    materials -->|資料を追加| start[新しい資料の始め方]
-    materials -->|テンプレートの＋| createTemplate[テンプレートの作り方]
-    createTemplate -->|空か基本の配置を選ぶ| page
-    start -->|空の資料・基本・自作| page
+    materials -->|資料を追加・テンプレートなし| page
+    materials -->|テンプレートの＋| page
+    materials -->|資料を追加・自作テンプレートあり| start[新しい資料の始め方]
+    start -->|空の資料・自作テンプレート| page
     text -->|資料の名前を右クリック| page
     materials -->|フォルダの「一覧表で見る」| table[フォルダの一覧表]
     table -->|行を選ぶ| page
@@ -216,16 +216,14 @@ flowchart LR
 | <img src="screens/desk-version-restore.png" width="420" alt="バージョンに戻す窓"> | **バージョンに戻す窓**（`desk-version-restore`）<br>コード：`shell.rs` `delete_dialog`<br><br>「戻す」で、いまの中身を消して戻し、執筆面に出す。 |
 | <img src="screens/desk-version-delete.png" width="420" alt="バージョンを消す窓"> | **バージョンを消す窓**（`desk-version-delete`）<br>コード：`shell.rs` `delete_dialog`<br><br>「削除する」で、そのバージョンだけが消える。 |
 | <img src="screens/desk-rail.png" width="420" alt="広げた左の帯"> | **広げた左の帯**（`desk-rail`）<br>コード：`shell.rs` `rail`<br><br>帯にカーソルを乗せている間だけ出る。本棚と設定でも同じ。 |
-| <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダを開くと、中のフォルダや資料が丸みのある線でつながる。字下げは目次と同じく1階層につき18px。行をつかんで、ほかのフォルダに入れられる。<br><br>資料を足すときは、始め方を選んでから名前を付ける（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料とテンプレートのタブはどちらも白紙で、名前は一覧で変更できる。 |
+| <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダを開くと、中のフォルダや資料が丸みのある線でつながる。字下げは目次と同じく1階層につき18px。行をつかんで、ほかのフォルダに入れられる。<br><br>資料を足すと、一覧で名前を付けられる（`material-blank`）。自作テンプレートがあるときだけ、先に始め方を選ぶ（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料とテンプレートのタブはどちらも白紙で、名前は一覧で変更できる。 |
 | <img src="screens/desk-material-menu.png" width="420" alt="資料のメニュー"> | **資料のメニュー**（`desk-material-menu`）<br>コード：`materials.rs` `menu`<br><br>分割して移動、名前を変更、フォルダへ移動、テンプレートにする、削除。フォルダのメニューでは、分割して移動の代わりに、「一覧表で見る」（`material-table`）と、中に資料かフォルダを足すことができる。フォルダの行を執筆面へ引いても、一覧表が開く。フォルダを消すと、中にあるものもすべて消える。テンプレートのメニューは、「これで資料を作る」、名前を変更、削除。 |
-| <img src="screens/starter-new.png" width="420" alt="空の資料と基本のテンプレート"> | **初めて資料を作る**（`starter-new`）<br>コード：`materials.rs` の `menu`<br><br>「空の資料」「登場人物」「場所」から選ぶ。どれを選んでも、開いたタブの中は白紙。 |
-| <img src="screens/material-new.png" width="420" alt="自作のテンプレートもある場合の選択肢"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` の `menu`<br><br>「資料を追加」を押すと、空の資料、自分で作ったテンプレート、基本のテンプレートから選べる。フォルダのメニューからも選べる。 |
-| <img src="screens/starter-template.png" width="420" alt="テンプレートの作り方"> | **テンプレートの作り方**（`starter-template`）<br>コード：`materials.rs` の `menu`<br><br>「テンプレート」の＋から空か基本の配置を選び、一覧で名前を付ける。 |
-| <img src="screens/material-template.png" width="420" alt="テンプレートの白紙"> | **テンプレートのタブ**（`material-template`）<br>コード：`desk.rs`・`paper.rs`<br><br>テンプレート一覧とタブに名前が出る。中身は表示・編集しない。 |
-| <img src="screens/starter-page.png" width="420" alt="基本テンプレートから作った資料の白紙"> | **基本テンプレートから作った資料**（`starter-page`）<br>コード：`materials.rs`・`paper.rs`<br><br>基本テンプレートを選んでも、タブに入力欄や操作ボタンは出ない。 |
+| <img src="screens/material-blank.png" width="420" alt="新しい資料の名前を入力する欄"> | **初めて資料を作る**（`material-blank`）<br>コード：`materials.rs` の `add`<br><br>テンプレートがないときは「資料を追加」で直接白紙が開く。フォルダの中でも同じ。 |
+| <img src="screens/material-new.png" width="420" alt="空の資料と自作テンプレート"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` の `menu`<br><br>テンプレートがあるときは「空の資料」と自分で作ったテンプレートから選べる。 |
+| <img src="screens/material-template.png" width="420" alt="テンプレートの白紙"> | **テンプレートのタブ**（`material-template`）<br>コード：`materials.rs`・`desk.rs`・`paper.rs`<br><br>「テンプレート」の＋で白紙が開く。一覧で名前を付けるとタブにも名前が出る。 |
 | <img src="screens/material-page.png" width="420" alt="資料の白紙"> | **資料のタブ**（`material-page`）<br>コード：`desk.rs`・`paper.rs`<br><br>既存の資料も新しい資料も白紙で開く。タブを開いても、保存済みの中身は変更しない。 |
 | <img src="screens/material-mention.png" width="420" alt="本文から資料を開く"> | **本文から資料を開く**（`material-mention`）<br>コード：`editor.rs` `mentioned`<br><br>本文の中の、資料と同じ名前を右クリックすると、その資料を開ける。本文は変わらない。 |
-| <img src="screens/material-table.png" width="420" alt="フォルダの一覧表"> | **フォルダの一覧表**（`material-table`）<br>コード：`table.rs`<br><br>フォルダの中の資料を、その中のフォルダの分も1つの表に並べる。列は、資料に入れた「項目」から自動でできる。見出しを押すと並べ替え、行を押すとその資料が開く。見せるだけで、表の中では書き換えられない。保存済みの項目を参照できる。 |
+| <img src="screens/material-table.png" width="420" alt="フォルダの一覧表"> | **フォルダの一覧表**（`material-table`）<br>コード：`table.rs`<br><br>フォルダの中の資料を、その中のフォルダの分も1つの表に並べる。資料名を表示し、保存済みの項目があれば列に加える。見出しを押すと並べ替え、行を押すとその資料が開く。見せるだけで、表の中では書き換えられない。 |
 | <img src="screens/desk-sticky.png" width="420" alt="付箋"> | **付箋**（`desk-sticky`）<br>コード：`plugins/sticky-notes`<br><br>プラグインをオンにすると、右端の束から引き出せる。 |
 | <img src="screens/desk-sticky-list.png" width="420" alt="付箋の一覧"> | **付箋の一覧**（`desk-sticky-list`）<br>コード：`plugins/sticky-notes`<br><br>帯の付箋のボタンで開く。 |
 | <img src="screens/desk-sticky-removed.png" width="420" alt="付箋を消したお知らせ"> | **付箋を消したお知らせ**（`desk-sticky-removed`）<br>コード：`notices.rs` `offer_back`<br><br>付箋の×で消すと、8秒だけ出る。「元に戻す」で、消す前の場所に戻る。 |

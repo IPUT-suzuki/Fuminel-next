@@ -67,8 +67,7 @@ pub(crate) fn write(blocks: &[Block]) -> String {
     lines.join("\n")
 }
 
-/// 自由記入の見出しは、題を消しても使い方が分かるように案内を持つ。
-/// 同名の見出しを自分で書いても、そこを境にテンプレートを切らない。
+/// 以前の版で自動追加した自由記入欄を見分ける。自分で書いた同名の見出しは残す。
 const NOTES_HINT: &str = "この資料だけの自由記入";
 
 fn notes_start(blocks: &[Block]) -> Option<usize> {
@@ -80,26 +79,6 @@ fn notes_start(blocks: &[Block]) -> Option<usize> {
     } else {
         at
     })
-}
-
-/// テンプレートを写すたび、段組みの外に新しい記入欄を用意する。
-pub(crate) fn from_template(text: &str) -> String {
-    let mut blocks = read(text);
-    if let Some(at) = notes_start(&blocks) {
-        blocks.truncate(at);
-    }
-    if !text.is_empty() {
-        blocks.push(Block::new(BlockKind::Divider, ""));
-        blocks.push(Block {
-            hint: NOTES_HINT.into(),
-            ..Block::new(BlockKind::Heading(2), "自由記入")
-        });
-        blocks.push(Block {
-            hint: "ここに書くか、「＋」で追加".into(),
-            ..Block::default()
-        });
-    }
-    write(&blocks)
 }
 
 /// 資料からテンプレートを作り直すとき、自由記入は元の資料にだけ残す。
@@ -477,25 +456,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_copy_has_its_own_free_section() {
+    fn copy_skips_only_the_old_automatic_free_section() {
         let layout = "@c1,0,35|!() 地図\n@c1,1,35|舞台:: %%場所";
-        let fresh = from_template(layout);
-        let mut blocks = read(&fresh);
-        assert!(blocks[2..].iter().all(|block| block.column.is_none()));
-        assert_eq!(blocks[3].line.text, "自由記入");
-        blocks[3].line = "考察".into();
-        blocks[4].line = "一つ目だけの文".into();
-        blocks.push(Block::new(
-            BlockKind::Image {
-                key: "private".into(),
-            },
-            "挿絵",
-        ));
-        let written = write(&blocks);
+        let written = format!("{layout}\n---\n## 考察%%この資料だけの自由記入\n一つ目だけの文");
         assert_eq!(to_template(&written), layout);
-        assert_eq!(from_template(&to_template(&written)), fresh);
+        assert_eq!(to_template(layout), layout);
         assert_eq!(to_template("## 自由記入\n残す"), "## 自由記入\n残す");
-        assert_eq!(from_template(""), "");
+        assert_eq!(to_template(""), "");
     }
 
     fn again(blocks: &[Block]) {

@@ -214,12 +214,11 @@ const scenes = {
     // 話の隣に、フォルダに入れた資料を開く。
     await press(page, RAIL.materials)
     await press(page, ADD.folder)
-    await page.keyboard.insertText('人物')
+    await page.keyboard.insertText('仲間')
     await page.keyboard.press('Enter')
     await pause(700)
     await press(page, [150, 138], { button: 'right' })
     await press(page, [215, 196])
-    await press(page, [375, 295])
     await page.keyboard.insertText('ハル')
     await page.keyboard.press('Enter')
     await pause(700)
@@ -251,21 +250,6 @@ const scenes = {
     await shoot(page, 'desk-version-delete')
   },
 
-  async starter(url) {
-    const page = await open(url)
-    await write(page)
-    await press(page, RAIL.materials)
-    await press(page, ADD.material)
-    await shoot(page, 'starter-new')
-    await press(page, [290, 182])
-    await page.keyboard.insertText('ハル')
-    await page.keyboard.press('Enter')
-    await pause(700)
-    await shoot(page, 'starter-page')
-    await press(page, [230, 184])
-    await shoot(page, 'starter-template')
-  },
-
   async material(url) {
     const page = await open(url)
     const type = async (text) => {
@@ -281,14 +265,13 @@ const scenes = {
     await type('　ハルは、灯りを消した。')
     await press(page, RAIL.materials)
     await press(page, ADD.material)
-    await press(page, [280, 118])
+    await shoot(page, 'material-blank')
     await type('港町')
     await key('Enter')
 
     // テンプレートを作り、それで資料を足す。
     await press(page, [230, 184])
-    await press(page, [275, 204])
-    await type('人物')
+    await type('設定メモ')
     await key('Enter')
     await shoot(page, 'material-template')
     await press(page, ADD.material)
@@ -308,7 +291,7 @@ const scenes = {
     await type('ミナ')
     await key('Enter')
     await press(page, ADD.folder)
-    await type('登場人物')
+    await type('仲間')
     await key('Enter')
     for (const y of [206, 240]) {
       await page.mouse.move(150, y)

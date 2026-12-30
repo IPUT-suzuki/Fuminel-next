@@ -390,23 +390,22 @@ impl Outline {
         if let Some(from) = from {
             let title = self.contents.entry(from).map(|entry| entry.title.clone());
             self.set_title(id, title.unwrap_or_default().into(), cx);
-            let text = self.document_of(from).read(cx).replica().text(from);
-            self.fill_new_page(id, &page::to_template(&text), cx);
+            self.copy_page(from, id, cx);
         }
         id
     }
 
-    /// 写したあとは、テンプレートと資料を別々に書ける。
-    pub fn template_text(&self, from: Id, cx: &App) -> String {
-        self.document_of(from).read(cx).replica().text(from)
-    }
-
-    /// 新しい資料かテンプレートに、最初の行を並べる。
-    pub fn fill_new_page(&mut self, to: Id, text: &str, cx: &mut Context<Self>) {
+    /// 自作テンプレートと資料の間で、保存済みの文だけを写す。
+    pub fn copy_page(&mut self, from: Id, to: Id, cx: &mut Context<Self>) {
+        let text = self.document_of(from).read(cx).replica().text(from);
+        let text = page::to_template(&text);
+        if text.is_empty() {
+            return;
+        }
         let document = self.document_of(to).clone();
         self.change_in(document, cx, |document, cx| {
             let mut mirror = Mirror::new(to, document.replica());
-            document.write(&mut mirror, text, cx);
+            document.write(&mut mirror, &text, cx);
         });
     }
 
