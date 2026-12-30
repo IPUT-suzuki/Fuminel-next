@@ -103,6 +103,9 @@ impl Paper {
         };
         paper.set_text(text, cx);
         paper
+            .editor
+            .update(cx, |editor, cx| editor.start_at_first_hint(cx));
+        paper
     }
 
     /// ほかの所で変わった文を、欄に写す。

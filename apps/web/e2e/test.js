@@ -60,12 +60,18 @@ function writingAt(page) {
   })
 }
 
+async function blankMaterial(page, name) {
+  await page.mouse.click(238, 98)
+  await page.waitForTimeout(500)
+  await type(page, 280, 118, name)
+}
+
 const tests = {
   async '資料の本文を押したままでも、開き直したあとでも書ける'({ page }) {
     await begin(page)
     await page.mouse.click(19, 97)
     await page.waitForTimeout(500)
-    await type(page, 238, 98, '登場人物')
+    await blankMaterial(page, '登場人物')
     await page.keyboard.press('Enter')
     await page.waitForTimeout(700)
 
@@ -103,7 +109,7 @@ const tests = {
     }
     await begin(page)
     await press(19, 97)
-    await type(page, 238, 98, '人物')
+    await blankMaterial(page, '人物')
     await page.keyboard.press('Enter')
     await page.waitForTimeout(700)
     const drag = async (from, to) => {
@@ -161,10 +167,11 @@ const tests = {
     page.on('filechooser', () => opened++)
     await begin(page)
     await press(19, 97)
-    await type(page, 238, 98, '港町')
+    await blankMaterial(page, '港町')
     await page.keyboard.press('Enter')
     await page.waitForTimeout(600)
-    await type(page, 230, 184, '人物')
+    await press(230, 184)
+    await type(page, 275, 204, '人物')
     await page.keyboard.press('Enter')
     await page.waitForTimeout(600)
     await press(283, 90)
@@ -204,7 +211,7 @@ const tests = {
     page.on('filechooser', () => opened++)
     await begin(page)
     await press(19, 97)
-    await type(page, 238, 98, '断片')
+    await blankMaterial(page, '断片')
     await page.keyboard.press('Enter')
     await page.waitForTimeout(600)
     await press(283, 90)
@@ -241,7 +248,7 @@ const tests = {
     }
     await begin(page)
     await press(19, 97)
-    await type(page, 238, 98, 'ハル')
+    await blankMaterial(page, 'ハル')
     await page.keyboard.press('Enter')
     await page.waitForTimeout(700)
     await page.keyboard.insertText('性格')
@@ -259,6 +266,31 @@ const tests = {
     await page.keyboard.insertText('は穏やか。')
     await until('文章に戻してそのまま書ける', async () =>
       (await kept(page, '性格は穏やか。')) && !(await kept(page, '# 性格は穏やか。')))
+  },
+
+  async '基本のテンプレートを順番に埋め、自由記入にもブロックを追加できる'({ page }) {
+    const press = async (x, y) => {
+      await page.mouse.click(x, y)
+      await page.waitForTimeout(500)
+    }
+    await begin(page)
+    await press(19, 97)
+    await press(238, 98)
+    await type(page, 290, 182, 'ハル')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(700)
+    for (const value of ['ハル', 'ハルちゃん', '主人公', '十七歳', '灯台守', '穏やか', '港町で育った', '幼なじみがいる']) {
+      await page.keyboard.insertText(value)
+      await page.keyboard.press('Tab')
+    }
+    await page.keyboard.insertText('次の章で再会する。')
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('/')
+    await page.keyboard.insertText('箇条書き')
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('古い手紙')
+    await until('名前を変えず値を埋めて下の自由記入へ進む', async () =>
+      (await kept(page, '@c1,1,35|所属:: 灯台守')) && (await kept(page, '次の章で再会する。')) && (await kept(page, '- 古い手紙')))
   },
 
   async '書いたものが残り、元に戻せる'({ page, shot }) {
@@ -512,6 +544,7 @@ const chromiumTests = {
     // 新しい資料の、名前の欄。
     await press(19, 97)
     await press(238, 98)
+    await press(280, 118)
     await compose('か', '資料の名前', within(55, 95, 125, 183))
     await commit('か')
     await page.keyboard.press('Enter')
@@ -550,6 +583,7 @@ const chromiumTests = {
 
     // 画像の右にメニューから列を作り、各欄で変換する。
     await press(238, 98)
+    await press(280, 118)
     await page.keyboard.press('Enter')
     await page.waitForTimeout(600)
     await press(283, 90)
@@ -567,6 +601,20 @@ const chromiumTests = {
     await page.keyboard.press('Enter')
     await compose('か', '右の列の中身', within(815, 840, 70, 108))
     await commit('十七歳')
+
+    // テンプレートで最初の項目に入り、Tab で次の記入欄へ。
+    await press(238, 98)
+    await press(290, 182)
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(700)
+    await compose('は', '登場人物の名前', within(735, 761, 65, 110))
+    await commit('ハル')
+    await page.keyboard.press('Tab')
+    await compose('は', '登場人物の呼び名', within(735, 761, 96, 140))
+    await commit('はな')
+    await press(332, 540)
+    await compose('か', '資料の自由記入', within(310, 335, 510, 562))
+    await commit('か')
 
     // フォルダを足して、一覧表を絞り込む欄。
     await press(210, 98)

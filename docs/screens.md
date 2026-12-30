@@ -157,9 +157,15 @@ flowchart LR
     removed -->|元に戻す| text
     text <-->|帯の資料| materials[資料の一覧]
     materials -->|「フォルダを追加」・フォルダを開け閉め| materials
-    materials -->|資料かテンプレートを開く・空の資料を足す| page[資料のページ]
-    materials -->|「資料を追加」でテンプレートがあるとき| start[新しい資料の始め方]
-    start -->|空の資料・テンプレートを選ぶ| page
+    materials -->|資料かテンプレートを開く| page[資料のページ]
+    materials -->|資料を追加| start[新しい資料の始め方]
+    materials -->|テンプレートの＋| createTemplate[テンプレートの作り方]
+    createTemplate -->|空か基本の配置を選ぶ| page
+    start -->|空の資料| page
+    start -->|基本または自作のテンプレート| formPage[テンプレートから作った資料]
+    formPage -->|区切り線の下に書く| notesArea[自由記入]
+    notesArea -->|＋、/、／| addpart
+    formPage -->|記入・配置を変える| page
     text -->|資料の名前を右クリック| page
     materials -->|フォルダの「一覧表で見る」| table[フォルダの一覧表]
     table -->|行を選ぶ| page
@@ -239,9 +245,13 @@ flowchart LR
 | <img src="screens/desk-version-restore.png" width="420" alt="バージョンに戻す窓"> | **バージョンに戻す窓**（`desk-version-restore`）<br>コード：`shell.rs` `delete_dialog`<br><br>「戻す」で、いまの中身を消して戻し、執筆面に出す。 |
 | <img src="screens/desk-version-delete.png" width="420" alt="バージョンを消す窓"> | **バージョンを消す窓**（`desk-version-delete`）<br>コード：`shell.rs` `delete_dialog`<br><br>「削除する」で、そのバージョンだけが消える。 |
 | <img src="screens/desk-rail.png" width="420" alt="広げた左の帯"> | **広げた左の帯**（`desk-rail`）<br>コード：`shell.rs` `rail`<br><br>帯にカーソルを乗せている間だけ出る。本棚と設定でも同じ。 |
-| <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダを開くと、中のフォルダや資料が丸みのある線でつながる。字下げは目次と同じく1階層につき18px。行をつかんで、ほかのフォルダに入れられる。<br><br>資料を足すときは、名前を付けてから中身を書く。テンプレートがあれば、どれから始めるかを先に選ぶ（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料と同じ画面で直せる。直しても、作った資料は変わらない。 |
+| <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダを開くと、中のフォルダや資料が丸みのある線でつながる。字下げは目次と同じく1階層につき18px。行をつかんで、ほかのフォルダに入れられる。<br><br>資料を足すときは、始め方を選んでから名前を付ける（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料と同じ画面で直せる。直しても、作った資料は変わらない。 |
 | <img src="screens/desk-material-menu.png" width="420" alt="資料のメニュー"> | **資料のメニュー**（`desk-material-menu`）<br>コード：`materials.rs` `menu`<br><br>分割して移動、名前を変更、フォルダへ移動、テンプレートにする、削除。フォルダのメニューでは、分割して移動の代わりに、「一覧表で見る」（`material-table`）と、中に資料かフォルダを足すことができる。フォルダの行を執筆面へ引いても、一覧表が開く。フォルダを消すと、中にあるものもすべて消える。テンプレートのメニューは、「これで資料を作る」、名前を変更、削除。 |
-| <img src="screens/material-new.png" width="420" alt="新しい資料の始め方"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` `menu`<br><br>テンプレートがあるときに「資料を追加」を押すと出る。「空の資料」か、写したいテンプレートを選ぶ。 |
+| <img src="screens/starter-new.png" width="420" alt="空の資料と基本のテンプレート"> | **初めて資料を作る**（`starter-new`）<br>コード：`materials.rs` の `menu`<br><br>「空の資料」なら白紙から書ける。「登場人物」「場所」には、画像と短い項目、説明用の見出しが用意されている。 |
+| <img src="screens/material-new.png" width="420" alt="自作のテンプレートもある場合の選択肢"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` の `menu`<br><br>「資料を追加」を押すと、空の資料、自分で作ったテンプレート、基本のテンプレートから選べる。フォルダのメニューからも選べる。 |
+| <img src="screens/starter-template.png" width="420" alt="テンプレートを空から作るか、基本の配置を使うか選ぶ"> | **テンプレートの作り方**（`starter-template`）<br>コード：`materials.rs` の `menu`<br><br>「テンプレート」の＋から白紙か基本の配置を選ぶ。目的に合わせて見出し、項目、案内の文、列幅を変える。ここに書いた内容は、このテンプレートで新しく作る資料に写る。 |
+| <img src="screens/starter-page.png" width="420" alt="画像枠、項目、説明と自由記入が並んだ資料"> | **テンプレートから作った資料**（`starter-page`）<br>コード：`materials/starter.rs`・`page.rs`・`paper.rs`<br><br>項目や配置は、写したあとも自由に直せる。薄い案内がある項目と文章は Tab で次の欄、Shift+Tab で前の欄に移れる。幅が狭いときは縦に並ぶ。 |
+| <img src="screens/starter-notes.png" width="420" alt="自由記入に文章と箇条書きを追加した例"> | **自由記入**（`starter-notes`）<br>コード：`page.rs`・egpui の `PageEditor`<br><br>中身のあるテンプレートを写すと、最後に区切り線と「自由記入」が付く。ここでも「＋」と「/」を使える。この資料から「テンプレートにする」を選ぶと、自動で付いた自由記入の見出しより下は写さず、上に書いた内容と配置を写す。 |
 | <img src="screens/material-page.png" width="420" alt="資料のページ"> | **資料のページ**（`material-page`）<br>コード：`paper.rs`<br><br>そのまま書き始め、Enter で次の行へ進める。書いている行やポインターを置いた行の左に「＋」とつまみが出る。「/」や行頭の `# ` でも種類を選べる。字を選ぶと太字・取り消し線・色・リンクの帯が出る。文章と見出しの間で行の種類も変えられる。テンプレートも同じ操作。いつも横書きで、設定の「表示」には関わらない。 |
 | <img src="screens/heading-select.png" width="420" alt="文章の一部を選ぶと帯の右端に見出しが出る"> | **選択した行の帯**（`heading-select`）<br>コード：egpui の `PageEditor`<br><br>文章か見出しの1行の中で文字を選ぶ。帯の右端を押すと、選んだ文字を含む行の種類を変えられる。 |
 | <img src="screens/heading-size.png" width="420" alt="文章と大中小の見出しを選べるメニュー"> | **見出しの大きさ**（`heading-size`）<br>コード：egpui の `PageEditor`<br><br>文章を書いたあとでも、行をそのまま見出しにできる。大・中・小から大きさを選び、「文章」で普通の行に戻す。いまの種類には右端にチェックが付く。 |

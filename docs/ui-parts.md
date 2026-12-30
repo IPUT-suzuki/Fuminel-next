@@ -103,13 +103,13 @@
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
 | 検索欄 | `render` | 対応済み | `SearchField` |
-| 「資料」の見出しと、フォルダ・資料を足すボタン | `render` | 対応済み | `PanelHeading`・`IconButton` |
+| 「資料」の見出し、フォルダ・資料を足すボタン、白紙・自作・基本のテンプレートを選ぶメニュー | `render`・`menu` | 対応済み | `PanelHeading`・`IconButton`・`PopupMenu` |
 | フォルダと資料の行、目次と共通の字下げと丸い線、行のボタン | `row`・`tree.rs` | 対応済み | `ListRow`・`ListRow::tree_line`・`IconButton` |
 | 行の「・・・」と右クリックのメニュー | `row`・`menu` | 対応済み | `IconButton`・`PopupMenu` |
 | つかんだものを、離すと入る所の枠 | `with_field`・`render` | 対応済み | `DropHighlight` |
 | 名前を入力する欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
 | 資料が無いとき・当たりが無いときの文 | `render` | 対応済み | `PanelNote` |
-| 「テンプレート」の見出し、足すボタン、行 | `render`・`templates` | 対応済み | `PanelHeading`・`IconButton`・`ListRow` |
+| 「テンプレート」の見出し、白紙か基本の配置を選ぶメニュー、行 | `render`・`menu`・`templates` | 対応済み | `PanelHeading`・`IconButton`・`PopupMenu`・`ListRow` |
 | ページの画像と、読めるまでの枠と文 | `images.rs` `draw` | 対象外 | 画像は `canvas` に描く。見えた所だけを読むため |
 
 ## バージョン（`crates/app/src/versions.rs`）
@@ -141,6 +141,7 @@
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
 | 本文の右クリックのメニューの「資料「…」を開く」 | `editor.rs` `mentioned` | 対応済み | `TextInput` の `menu_items`・`text_menu` |
 | 資料のページ（空のページの案内、行の種類、ブロックの並べ替えと横に置く位置の表示、行のメニュー、飾りの帯と見出しの大きさ） | `paper.rs` | 対応済み | `PageEditor` |
+| テンプレートの配置、薄い案内のある欄の移動、資料ごとの自由記入 | `materials/starter.rs`・`page.rs`・`paper.rs` | 対応済み | `PageEditor`・`PageColumn` |
 | 資料とテンプレートの「＋」「/」「／」共通の追加メニュー（見出し・画像・箇条書き・もっと見る・名前で絞り込み）、つまみ、左右の列と幅の調整 | `paper.rs`・`page.rs` | 対応済み | `PageEditor`・`PageColumn` |
 | 資料とテンプレートの空の画像枠、画像の説明欄 | `paper.rs` `pick_image` | 対応済み | `PageEditor` の画像行（空のキーで挿入を待つ） |
 | 資料のリンク先を選ぶ窓 | `paper.rs` `link_dialog` | 対応済み | `Dialog`・`form::Input`・`ListRow`・`PanelNote` |

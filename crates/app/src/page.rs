@@ -67,6 +67,50 @@ pub(crate) fn write(blocks: &[Block]) -> String {
     lines.join("\n")
 }
 
+/// 自由記入の見出しは、題を消しても使い方が分かるように案内を持つ。
+/// 同名の見出しを自分で書いても、そこを境にテンプレートを切らない。
+const NOTES_HINT: &str = "この資料だけの自由記入";
+
+fn notes_start(blocks: &[Block]) -> Option<usize> {
+    let at = blocks.iter().position(|block| {
+        matches!(block.kind, BlockKind::Heading(_)) && block.hint == NOTES_HINT
+    })?;
+    Some(if at > 0 && blocks[at - 1].kind == BlockKind::Divider {
+        at - 1
+    } else {
+        at
+    })
+}
+
+/// テンプレートを写すたび、段組みの外に新しい記入欄を用意する。
+pub(crate) fn from_template(text: &str) -> String {
+    let mut blocks = read(text);
+    if let Some(at) = notes_start(&blocks) {
+        blocks.truncate(at);
+    }
+    if !text.is_empty() {
+        blocks.push(Block::new(BlockKind::Divider, ""));
+        blocks.push(Block {
+            hint: NOTES_HINT.into(),
+            ..Block::new(BlockKind::Heading(2), "自由記入")
+        });
+        blocks.push(Block {
+            hint: "ここに書くか、「＋」で追加".into(),
+            ..Block::default()
+        });
+    }
+    write(&blocks)
+}
+
+/// 資料からテンプレートを作り直すとき、自由記入は元の資料にだけ残す。
+pub(crate) fn to_template(text: &str) -> String {
+    let blocks = read(text);
+    match notes_start(&blocks) {
+        Some(at) => write(&blocks[..at]),
+        None => text.to_owned(),
+    }
+}
+
 /// 文にある項目の、名前と中身。同じ名前がいくつもあれば、初めのものだけ。中身は、書いていなければ空。
 pub(crate) fn items(text: &str) -> Vec<(SharedString, SharedString)> {
     let mut items: Vec<(SharedString, SharedString)> = Vec::new();
@@ -431,6 +475,28 @@ fn read_line(text: &str, cell: bool) -> (Line, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_copy_has_its_own_free_section() {
+        let layout = "@c1,0,35|!() 地図\n@c1,1,35|舞台:: %%場所";
+        let fresh = from_template(layout);
+        let mut blocks = read(&fresh);
+        assert!(blocks[2..].iter().all(|block| block.column.is_none()));
+        assert_eq!(blocks[3].line.text, "自由記入");
+        blocks[3].line = "考察".into();
+        blocks[4].line = "一つ目だけの文".into();
+        blocks.push(Block::new(
+            BlockKind::Image {
+                key: "private".into(),
+            },
+            "挿絵",
+        ));
+        let written = write(&blocks);
+        assert_eq!(to_template(&written), layout);
+        assert_eq!(from_template(&to_template(&written)), fresh);
+        assert_eq!(to_template("## 自由記入\n残す"), "## 自由記入\n残す");
+        assert_eq!(from_template(""), "");
+    }
 
     fn again(blocks: &[Block]) {
         let text = write(blocks);

@@ -21,6 +21,7 @@ use crate::{
     display::Display,
     document::Document,
     frame::is_compact,
+    page,
     rename::Rename,
     scroll::stop_at_ends,
     tree,
@@ -404,18 +405,23 @@ impl Outline {
         if let Some(from) = from {
             let title = self.contents.entry(from).map(|entry| entry.title.clone());
             self.set_title(id, title.unwrap_or_default().into(), cx);
-            self.copy_text(from, id, cx);
+            let text = self.document_of(from).read(cx).replica().text(from);
+            self.fill_new_page(id, &page::to_template(&text), cx);
         }
         id
     }
 
-    /// 資料かテンプレートの文を写す。写したあとは、別々に書ける。
-    pub fn copy_text(&mut self, from: Id, to: Id, cx: &mut Context<Self>) {
-        let text = self.document_of(from).read(cx).replica().text(from);
+    /// 写したあとは、テンプレートと資料を別々に書ける。
+    pub fn template_text(&self, from: Id, cx: &App) -> String {
+        self.document_of(from).read(cx).replica().text(from)
+    }
+
+    /// 新しい資料かテンプレートに、最初の行を並べる。
+    pub fn fill_new_page(&mut self, to: Id, text: &str, cx: &mut Context<Self>) {
         let document = self.document_of(to).clone();
         self.change_in(document, cx, |document, cx| {
             let mut mirror = Mirror::new(to, document.replica());
-            document.write(&mut mirror, &text, cx);
+            document.write(&mut mirror, text, cx);
         });
     }
 

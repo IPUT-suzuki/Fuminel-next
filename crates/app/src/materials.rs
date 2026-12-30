@@ -1,5 +1,8 @@
 //! 資料：自由に書けるものの一覧。フォルダでまとめられる。中身は作品の文書に持ち、執筆面のタブに開く。
 
+mod starter;
+
+use starter::{STARTERS, Starter};
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use egpui::{
@@ -19,6 +22,7 @@ use crate::{
     desk::icon,
     frame::is_compact,
     outline::{Carried, Grabbed, Outline, Sent, grab_by_touch, row_name},
+    page,
     rename::Rename,
     scroll::stop_at_ends,
     tree,
@@ -31,23 +35,22 @@ enum Menu {
     Item(Id),
     /// 「資料を追加」。何から始めるかを選ぶ。
     New,
+    NewTemplate,
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Empty,
+    Copy(Id),
+    Starter(&'static Starter),
 }
 
 /// 足すもの。
 #[derive(Clone, Copy)]
 enum New {
-    Material {
-        within: Option<Id>,
-        /// 写すテンプレート。
-        from: Option<Id>,
-    },
-    Folder {
-        within: Option<Id>,
-    },
-    Template {
-        /// 写す資料。
-        from: Option<Id>,
-    },
+    Material { within: Option<Id>, from: Source },
+    Folder { within: Option<Id> },
+    Template { from: Source },
 }
 
 type Spots = Rc<RefCell<Vec<(Option<Id>, Bounds<Pixels>)>>>;
@@ -148,15 +151,29 @@ impl Materials {
         self.folded = shut.collect();
         let id = self.outline.update(cx, |outline, cx| {
             let id = match new {
-                New::Template { from } => outline.add_template(from, cx),
-                _ => outline.add_material(within, folder, cx),
+                New::Folder { .. } => outline.add_material(within, true, cx),
+                New::Material { from, .. } => {
+                    let id = outline.add_material(within, false, cx);
+                    let template = match from {
+                        Source::Empty => None,
+                        Source::Copy(source) => Some(outline.template_text(source, cx)),
+                        Source::Starter(starter) => Some(starter.text()),
+                    };
+                    if let Some(text) = template {
+                        outline.fill_new_page(id, &page::from_template(&text), cx);
+                    }
+                    id
+                }
+                New::Template { from } => match from {
+                    Source::Empty => outline.add_template(None, cx),
+                    Source::Copy(source) => outline.add_template(Some(source), cx),
+                    Source::Starter(starter) => {
+                        let id = outline.add_template(None, cx);
+                        outline.fill_new_page(id, &starter.text(), cx);
+                        id
+                    }
+                },
             };
-            if let New::Material {
-                from: Some(from), ..
-            } = new
-            {
-                outline.copy_text(from, id, cx);
-            }
             if !folder {
                 outline.select(id, true, cx);
             }
@@ -242,18 +259,41 @@ impl Materials {
                     materials.update(cx, |materials, cx| materials.add(new, window, cx))
                 })
         };
-        // 空の資料と、テンプレート。
         let starts = |within: Option<Id>| {
-            let start = |label, from: Option<Id>| {
-                let icon = if from.is_some() { TEMPLATE } else { NOTEBOOK };
-                add(label, Icon::path(icon), New::Material { within, from })
+            let template = menu == Menu::NewTemplate;
+            let new = |from| {
+                if template {
+                    New::Template { from }
+                } else {
+                    New::Material { within, from }
+                }
             };
-            let templates = contents.templates.iter();
-            let templates = templates.map(|each| (each.name(), Some(each.entry.id)));
-            let starts = std::iter::once(("空の資料".into(), None)).chain(templates);
-            starts
-                .map(|(label, from)| start(label, from))
-                .collect::<Vec<_>>()
+            let blank = if template {
+                "空のテンプレート"
+            } else {
+                "空の資料"
+            };
+            let mut items = vec![add(blank.into(), Icon::path(NOTEBOOK), new(Source::Empty))];
+            if !template {
+                items.extend(contents.templates.iter().map(|each| {
+                    add(
+                        each.name(),
+                        Icon::path(TEMPLATE),
+                        new(Source::Copy(each.entry.id)),
+                    )
+                }));
+            }
+            let presets = STARTERS
+                .iter()
+                .map(|starter| {
+                    add(
+                        starter.name.into(),
+                        Icon::new(starter.icon),
+                        new(Source::Starter(starter)),
+                    )
+                })
+                .collect::<Vec<_>>();
+            (items, presets)
         };
         let close = {
             let materials = materials.clone();
@@ -261,14 +301,19 @@ impl Materials {
                 materials.update(cx, |materials, cx| materials.close_menu(cx))
             }
         };
-        let mut popup = PopupMenu::new("materials-menu", at);
+        let popup = PopupMenu::new("materials-menu", at);
         let id = match menu {
             Menu::Item(id) => id,
-            Menu::New => {
-                for start in starts(None) {
-                    popup = popup.item(start);
-                }
-                return Some(popup.on_close(close));
+            Menu::New | Menu::NewTemplate => {
+                let (items, presets) = starts(None);
+                return Some(
+                    popup
+                        .items(items)
+                        .separator()
+                        .heading("基本のテンプレート")
+                        .items(presets)
+                        .on_close(close),
+                );
             }
         };
         let material = contents.material(id)?;
@@ -276,17 +321,10 @@ impl Materials {
         let mut menu = popup;
         if material.folder {
             let within = Some(id);
-            let plus = Icon::new(IconName::Plus);
-            let new = match contents.templates.is_empty() {
-                true => add(
-                    "資料を追加".into(),
-                    plus,
-                    New::Material { within, from: None },
-                ),
-                false => PopupMenuItem::new("資料を追加")
-                    .icon(plus)
-                    .submenu(starts(within)),
-            };
+            let (items, presets) = starts(within);
+            let new = PopupMenuItem::new("資料を追加")
+                .icon(Icon::new(IconName::Plus))
+                .submenu(items.into_iter().chain(presets));
             let icon = Icon::new(IconName::FolderPlus);
             let table = self.outline.clone();
             let table = PopupMenuItem::new("一覧表で見る")
@@ -303,7 +341,7 @@ impl Materials {
         } else if template {
             let new = New::Material {
                 within: None,
-                from: Some(id),
+                from: Source::Copy(id),
             };
             menu = menu
                 .item(add(
@@ -365,7 +403,9 @@ impl Materials {
         }
         if !template && !material.folder {
             let icon = Icon::path(TEMPLATE);
-            let new = New::Template { from: Some(id) };
+            let new = New::Template {
+                from: Source::Copy(id),
+            };
             menu = menu.item(add("テンプレートにする".into(), icon, new));
         }
         Some(
@@ -576,25 +616,15 @@ impl Render for Materials {
             materials.add(New::Folder { within: None }, window, cx)
         }));
         let material = IconButton::new("new-material", Icon::new(IconName::FilePlus), "資料を追加")
-            .on_click(cx.listener(|materials, event: &ClickEvent, window, cx| {
-                let outline = materials.outline.read(cx);
-                match outline.contents().templates.is_empty() {
-                    true => {
-                        let new = New::Material {
-                            within: None,
-                            from: None,
-                        };
-                        materials.add(new, window, cx)
-                    }
-                    false => materials.open_menu(Menu::New, event.position(), cx),
-                }
+            .on_click(cx.listener(|materials, event: &ClickEvent, _, cx| {
+                materials.open_menu(Menu::New, event.position(), cx)
             }));
         // 検索している間は、当たったときだけ出す。
         let shelf = (query.is_empty() || !templates.is_empty()).then(|| {
             let new = Icon::new(IconName::Plus);
             let new = IconButton::new("new-template", new, "テンプレートを作る").on_click(
-                cx.listener(|materials, _, window, cx| {
-                    materials.add(New::Template { from: None }, window, cx)
+                cx.listener(|materials, event: &ClickEvent, _, cx| {
+                    materials.open_menu(Menu::NewTemplate, event.position(), cx)
                 }),
             );
             div()

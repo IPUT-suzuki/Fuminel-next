@@ -219,6 +219,7 @@ const scenes = {
     await pause(700)
     await press(page, [150, 138], { button: 'right' })
     await press(page, [215, 196])
+    await press(page, [375, 295])
     await page.keyboard.insertText('ハル')
     await page.keyboard.press('Enter')
     await pause(700)
@@ -254,11 +255,38 @@ const scenes = {
     await shoot(page, 'desk-version-delete')
   },
 
+  async starter(url) {
+    const page = await open(url)
+    await write(page)
+    await press(page, RAIL.materials)
+    await press(page, ADD.material)
+    await shoot(page, 'starter-new')
+    await press(page, [290, 182])
+    await page.keyboard.insertText('ハル')
+    await page.keyboard.press('Enter')
+    await pause(700)
+    await shoot(page, 'starter-page')
+    for (const value of ['ハル', 'ハルちゃん', '主人公', '十七歳', '灯台守', '穏やか', '港町で育った', '幼なじみがいる']) {
+      await page.keyboard.insertText(value)
+      await page.keyboard.press('Tab')
+    }
+    await page.keyboard.insertText('次の章で再会する。')
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('/')
+    await page.keyboard.insertText('箇条書き')
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('古い手紙')
+    await shoot(page, 'starter-notes')
+    await press(page, [230, 184])
+    await shoot(page, 'starter-template')
+  },
+
   async heading(url) {
     const page = await open(url)
     await write(page)
     await press(page, RAIL.materials)
     await press(page, ADD.material)
+    await press(page, [280, 118])
     await page.keyboard.insertText('ハル')
     await page.keyboard.press('Enter')
     await pause(700)
@@ -274,6 +302,7 @@ const scenes = {
     await write(page)
     await press(page, RAIL.materials)
     await press(page, ADD.material)
+    await press(page, [280, 118])
     await page.keyboard.insertText('ハル')
     await page.keyboard.press('Enter')
     await pause(700)
@@ -324,6 +353,7 @@ const scenes = {
     if (wants('parts-image')) {
       await escape(page)
       await press(page, [230, 184])
+      await press(page, [275, 204])
       await page.keyboard.insertText('人物')
       await page.keyboard.press('Enter')
       await pause(700)
@@ -356,11 +386,13 @@ const scenes = {
     await type('　ハルは、灯りを消した。')
     await press(page, RAIL.materials)
     await press(page, ADD.material)
+    await press(page, [280, 118])
     await type('港町')
     await key('Enter')
 
     // テンプレートを作り、それで資料を足す。
     await press(page, [230, 184])
+    await press(page, [275, 204])
     await type('人物')
     await key('Enter')
     await choose('こうもく')
