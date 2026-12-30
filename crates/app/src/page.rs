@@ -11,6 +11,8 @@
 //! **太字** ~~取り消し線~~ ==red|色== [[番号|リンク]] %%薄い案内
 //! ```
 
+pub(crate) mod preview;
+
 use std::mem::discriminant;
 
 use egpui::{Block, BlockKind, Line, LineColor, LineStyle, PageColumn};

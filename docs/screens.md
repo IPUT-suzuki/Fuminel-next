@@ -166,6 +166,12 @@ flowchart LR
     formPage -->|区切り線の下に書く| notesArea[自由記入]
     notesArea -->|＋、/、／| addpart
     formPage -->|記入・配置を変える| page
+    page -->|画像を挿入| imagepart
+    page -->|プレビュー| profile[画像と項目を並べた資料]
+    profile -->|編集| page
+    page -->|MD| markdown[項目と本文の記法]
+    markdown -->|編集| page
+    profile <-->|MD・プレビュー| markdown
     page -->|白紙の右上か項目の下の「＋ 項目」| fields[項目名と入力欄]
     moreparts -->|項目| fields
     fields -->|つまみを押す| fieldWidth[項目の幅]
@@ -260,6 +266,10 @@ flowchart LR
 | <img src="screens/starter-width.png" width="420" alt="項目の幅を選ぶメニュー"> | **項目の追加と幅の変更**（`starter-width`）<br>コード：egpui の `PageEditor`、`page.rs`<br><br>白紙では右上、項目があるときはその下の「＋ 項目」を押す。項目名を入力し、Enter で中身に移る。項目名の右のつまみをドラッグすると並べ替え、押すと幅を4分の1、半分、4分の3、全幅から選べる。4列で表示しているときは入力欄の右端をドラッグしても幅を変えられる。 |
 | <img src="screens/starter-notes.png" width="420" alt="自由記入に文章と箇条書きを追加した例"> | **自由記入**（`starter-notes`）<br>コード：`page.rs`・egpui の `PageEditor`<br><br>中身のあるテンプレートを写すと、最後に区切り線と「自由記入」が付く。ここでも「＋」と「/」を使える。この資料から「テンプレートにする」を選ぶと、自動で付いた自由記入の見出しより下は写さず、上に書いた内容と配置を写す。 |
 | <img src="screens/material-page.png" width="420" alt="資料のページ"> | **資料のページ**（`material-page`）<br>コード：`paper.rs`<br><br>そのまま書き始め、Enter で次の行へ進める。本文で書いている行やポインターを置いた行の左に「＋」とつまみが出る。「/」や行頭の `# ` でも種類を選べる。字を選ぶと太字・取り消し線・色・リンクの帯が出る。文章と見出しの間で行の種類も変えられる。テンプレートも同じ操作。いつも横書きで、設定の「表示」には関わらない。 |
+| <img src="screens/profile-edit.png" width="420" alt="場所の資料に岬の絵を入れた編集画面"> | **画像と項目の編集**（`profile-edit`）<br>コード：`paper.rs`・`materials/starter.rs`<br><br>「登場人物」「場所」は最初から画像枠がある。白紙や項目の中で「画像を挿入」を押すと小さい枠が加わる。本文で押すと挿絵用の枠がその行か行の下に入る。どちらも枠を押して画像を選ぶ。 |
+| <img src="screens/profile-preview.png" width="420" alt="左に岬の絵、右に場所の項目、下に本文"> | **画像と項目を並べた資料**（`profile-preview`）<br>コード：`paper.rs`・`page/preview.rs`<br><br>「プレビュー」は読み取り専用。先頭に連続する項目と画像枠をまとめ、画像の隣に資料名と記入済みの項目を並べる。本文の挿絵はその位置に残る。空の枠と入力の案内は隠れる。「編集」に戻れば元の配置で続きを書ける。 |
+| <img src="screens/profile-small.png" width="220" alt="狭い画面で画像の下に並ぶ項目"> | **狭い画面のプレビュー**（`profile-small`）<br>コード：`page/preview.rs`・egpui の `PageEditor`<br><br>画像の下に資料名と項目が続く。表示を切り替えても、保存されている配置は変わらない。 |
+| <img src="screens/profile-md.png" width="420" alt="先頭の項目を YAML で、本文を Markdown で表示"> | **項目と本文の記法**（`profile-md`）<br>コード：`page/preview.rs`<br><br>「MD」で、先頭の項目を YAML、本文を Markdown 風の文として確認できる。同名の項目には連番を付ける。画像は資料内の番号で示す。表示用の写しなので、元の文書を変更せず、画像ファイルも書き出さない。 |
 | <img src="screens/heading-select.png" width="420" alt="文章の一部を選ぶと帯の右端に見出しが出る"> | **選択した行の帯**（`heading-select`）<br>コード：egpui の `PageEditor`<br><br>文章か見出しの1行の中で文字を選ぶ。帯の右端を押すと、選んだ文字を含む行の種類を変えられる。 |
 | <img src="screens/heading-size.png" width="420" alt="文章と大中小の見出しを選べるメニュー"> | **見出しの大きさ**（`heading-size`）<br>コード：egpui の `PageEditor`<br><br>文章を書いたあとでも、行をそのまま見出しにできる。大・中・小から大きさを選び、「文章」で普通の行に戻す。いまの種類には右端にチェックが付く。 |
 | <img src="screens/parts-add.png" width="420" alt="行の左の＋で開いた追加メニュー"> | **ブロックを追加**（`parts-add`）<br>コード：egpui の `PageEditor`<br><br>空のページには「ここに書く」と出て、そのまま書き始められる。行の左の「＋」でも「/」「／」でも、最初は見出し・画像・箇条書きの3つが並ぶ。見出しは大で始まり、あとから大きさを変えられる。空行ではその場に、書いてある行では下に追加する。 |

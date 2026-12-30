@@ -140,6 +140,8 @@
 | タブが無いときの文 | `desk.rs` `render` | 対応済み | `PanelEmpty` |
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
 | 本文の右クリックのメニューの「資料「…」を開く」 | `editor.rs` `mentioned` | 対応済み | `TextInput` の `menu_items`・`text_menu` |
+| 資料とテンプレートの「画像を挿入」、編集・プレビュー・MD の切り替え | `paper.rs` の `tools`・`show` | 対応済み | `IconButton`・`chart::SegmentedControl`・`PageEditor::insert_part` |
+| 画像と記入済みの項目の自動配置、挿絵を含む本文、MD の読み取り専用表示 | `paper.rs`・`page/preview.rs` | 対応済み | `PageEditor`・`PageColumn`・`Block` |
 | 資料のページ（空のページの案内、行の種類、ブロックの並べ替えと横に置く位置の表示、行のメニュー、飾りの帯と見出しの大きさ） | `paper.rs` | 対応済み | `PageEditor` |
 | 基本テンプレートの配置、項目と案内のある記入欄の移動、資料ごとの自由記入 | `materials/starter.rs`・`page.rs`・`paper.rs` | 対応済み | `PageEditor`・`Block::span` |
 | 資料とテンプレートの「＋ 項目」、項目名と入力欄、4列の配置、幅の変更と並べ替え | `paper.rs`・`page.rs`・`lib.rs` | 対応済み | `PageEditor`・`PageWords`・`Block::span` |

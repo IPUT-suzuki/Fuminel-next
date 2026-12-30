@@ -290,6 +290,42 @@ const scenes = {
     await shoot(page, 'starter-template')
   },
 
+  async profile(url) {
+    const page = await open(url)
+    await write(page)
+    await press(page, RAIL.materials)
+    await press(page, ADD.material)
+    await press(page, [290, 214])
+    await page.keyboard.insertText('潮見岬')
+    await page.keyboard.press('Enter')
+    await pause(700)
+    for (const value of ['潮見岬', '北の入り江', '明治末期', '灯台守とその家族', '赤い縞の灯台', '日が沈むと、沖の船が一斉に明かりをともす。', 'かつての難所に、島で最初の灯台が建てられた。']) {
+      await page.keyboard.insertText(value)
+      await page.keyboard.press('Tab')
+    }
+    await page.mouse.move(940, 480)
+    await page.mouse.wheel(0, -800)
+    await pause(700)
+    const art = await page.context().newPage()
+    await art.goto(new URL('./harbor.svg', import.meta.url).href)
+    const buffer = await art.locator('svg').screenshot()
+    await art.close()
+    const chooser = page.waitForEvent('filechooser', { timeout: 5000 })
+    await press(page, [395, 140])
+    await (await chooser).setFiles({ name: '潮見岬.png', mimeType: 'image/png', buffer })
+    await until('岬の絵を入れる', () => kept(page, '-420x370)'))
+    await shoot(page, 'profile-edit')
+    await press(page, [984, 56])
+    await shoot(page, 'profile-preview')
+    await press(page, [1050, 56])
+    await shoot(page, 'profile-md')
+    await press(page, [984, 56])
+    await page.setViewportSize({ width: 390, height: 844 })
+    await pause(800)
+    await press(page, [120, 138])
+    await shoot(page, 'profile-small')
+  },
+
   async heading(url) {
     const page = await open(url)
     await write(page)

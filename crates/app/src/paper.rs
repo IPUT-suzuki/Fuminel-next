@@ -3,8 +3,8 @@
 //! 見た目は、設定の「表示」に関わらず、いつも同じにする。
 
 use egpui::{
-    ActiveTheme, Icon, ListRow, PageEditor, PageEditorEvent, PanelNote, TextInput, TextInputEvent,
-    form::Input,
+    ActiveTheme, Block, BlockKind, Icon, IconButton, IconName, ListRow, PageEditor,
+    PageEditorEvent, PanelNote, TextInput, TextInputEvent, chart::SegmentedControl, form::Input,
 };
 use fuminel_core::Id;
 use fuminel_plugin::fold;
@@ -49,12 +49,27 @@ struct Linking {
     _events: Subscription,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Edit,
+    Preview,
+    Markdown,
+}
+
+struct Reader {
+    view: View,
+    page: Entity<PageEditor>,
+    _events: Subscription,
+}
+
 pub(crate) struct Paper {
     id: Id,
     /// ページのある文書の番号。
     document: Id,
     outline: Entity<Outline>,
     editor: Entity<PageEditor>,
+    reader: Option<Reader>,
+    _title: Subscription,
     /// 欄に出ているページを、文にしたもの。
     shown: String,
     linking: Option<Linking>,
@@ -65,7 +80,7 @@ impl EventEmitter<Focused> for Paper {}
 
 impl Focusable for Paper {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.editor.focus_handle(cx)
+        self.visible().focus_handle(cx)
     }
 }
 
@@ -81,18 +96,33 @@ impl Paper {
         let document = outline.read(cx).document_of(id).read(cx).doc();
         let editor = cx.new(|cx| {
             editor(document, window, cx)
+                .padding(px(0.), px(120.))
                 .hint_editing(template)
                 .placeholder("ここに書く")
         });
         let events = cx.subscribe_in(&editor, window, |paper, _, event, window, cx| match event {
-            PageEditorEvent::Change | PageEditorEvent::Blur => cx.notify(),
+            PageEditorEvent::Change => {
+                paper.refresh(cx);
+                cx.notify();
+            }
+            PageEditorEvent::Blur => cx.notify(),
             PageEditorEvent::Focus => cx.emit(Focused),
             PageEditorEvent::OpenLink(target) => paper.follow(target, cx),
             PageEditorEvent::PickLink => paper.pick_link(window, cx),
             PageEditorEvent::FillImage(request) => paper.pick_image(*request, window, cx),
             _ => {}
         });
+        let mut title = outline.read(cx).name(id);
+        let changed = cx.observe(&outline, move |paper, outline, cx| {
+            let name = outline.read(cx).name(id);
+            if name != title {
+                title = name;
+                paper.refresh(cx);
+            }
+        });
         let mut paper = Self {
+            reader: None,
+            _title: changed,
             id,
             document,
             outline,
@@ -113,6 +143,7 @@ impl Paper {
         self.editor
             .update(cx, |editor, cx| editor.set_blocks(page::read(text), cx));
         self.shown = self.text(cx);
+        self.refresh(cx);
     }
 
     fn text(&self, cx: &App) -> String {
@@ -131,6 +162,9 @@ impl Paper {
     }
 
     pub fn undo(&self, redo: bool, cx: &mut Context<Self>) {
+        if self.reader.is_some() {
+            return;
+        }
         self.editor.update(cx, |editor, cx| match redo {
             true => editor.redo(cx),
             false => editor.undo(cx),
@@ -138,6 +172,9 @@ impl Paper {
     }
 
     pub fn can_undo(&self, cx: &App) -> (bool, bool) {
+        if self.reader.is_some() {
+            return (false, false);
+        }
         let editor = self.editor.read(cx);
         (editor.can_undo(), editor.can_redo())
     }
@@ -149,7 +186,7 @@ impl Paper {
 
     /// 書いていて、字を選んでいる。飾りを付けるキーを、ほかの操作より先に使う。
     pub fn is_selecting(&self, window: &Window, cx: &App) -> bool {
-        let editor = self.editor.read(cx);
+        let editor = self.visible().read(cx);
         editor.is_focused(window) && editor.has_selection()
     }
 
@@ -291,6 +328,108 @@ fn is_address(target: &str) -> bool {
     after.is_some_and(|after| !after.is_empty() && !after.contains(char::is_whitespace))
 }
 
+impl Paper {
+    fn visible(&self) -> &Entity<PageEditor> {
+        self.reader.as_ref().map_or(&self.editor, |r| &r.page)
+    }
+
+    fn view(&self) -> View {
+        self.reader.as_ref().map_or(View::Edit, |r| r.view)
+    }
+
+    // 表示用のページは書き込みと履歴から切り離す。変換中は切り替えない。
+    fn show(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_composing(cx) || self.view() == view {
+            return;
+        }
+        self.reader = (view != View::Edit).then(|| {
+            let page = cx.new(|cx| {
+                let mut page = editor(self.document, window, cx)
+                    .padding(px(10.), px(80.))
+                    .placeholder("");
+                page.set_read_only(true, cx);
+                page
+            });
+            let events = cx.subscribe(&page, |paper, _, event, cx| match event {
+                PageEditorEvent::Focus => cx.emit(Focused),
+                PageEditorEvent::OpenLink(target) => paper.follow(target, cx),
+                _ => {}
+            });
+            Reader {
+                view,
+                page,
+                _events: events,
+            }
+        });
+        self.refresh(cx);
+        self.visible().update(cx, |page, cx| page.focus(window, cx));
+        cx.notify();
+    }
+
+    fn refresh(&self, cx: &mut Context<Self>) {
+        let Some(reader) = &self.reader else { return };
+        let sheet = page::preview::Sheet::new(self.editor.read(cx).blocks());
+        let blocks = if reader.view == View::Preview {
+            sheet.preview(&self.outline.read(cx).name(self.id))
+        } else {
+            sheet
+                .markdown()
+                .lines()
+                .map(|s| Block::new(BlockKind::Text, s))
+                .collect()
+        };
+        reader
+            .page
+            .update(cx, |page, cx| page.set_blocks(blocks, cx));
+    }
+
+    fn tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let view = self.view();
+        let modes = SegmentedControl::new("paper-mode", view)
+            .option(View::Edit, "編集")
+            .option(View::Preview, "プレビュー")
+            .option(View::Markdown, "MD")
+            .on_change(cx.listener(|paper, mode: &View, window, cx| paper.show(*mode, window, cx)));
+        let action = match view {
+            View::Edit => IconButton::new("add-image", Icon::new(IconName::Image), "画像を挿入")
+                .labeled(true)
+                .keep_focus(true)
+                .on_click(cx.listener(|paper, _, window, cx| {
+                    paper.editor.update(cx, |editor, cx| {
+                        let mut image = Block::new(BlockKind::Image { key: String::new() }, "");
+                        // 白紙や項目の中では横に並べる。文章を書いているときは、その行の下に置く。
+                        if editor.blocks() == [Block::default()]
+                            || editor.part_width().is_some_and(|w| w > 0)
+                        {
+                            image.span = 1;
+                        }
+                        editor.focus(window, cx);
+                        editor.insert_part(image, cx);
+                    });
+                }))
+                .into_any_element(),
+            View::Preview => div().into_any_element(),
+            View::Markdown => div()
+                .min_w_0()
+                .truncate()
+                .text_color(cx.theme().text_muted)
+                .text_size(px(12.))
+                .child("Markdown・読み取り専用")
+                .into_any_element(),
+        };
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .px(px(16.))
+            .h(px(40.))
+            .child(action)
+            .child(modes)
+    }
+}
+
 impl Render for Paper {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
@@ -298,7 +437,10 @@ impl Render for Paper {
             .size_full()
             .font(rare::full_font(Face::Gothic, cx))
             .text_color(cx.theme().text_primary)
-            .child(self.editor.clone())
+            .flex()
+            .flex_col()
+            .child(self.tools(cx))
+            .child(div().min_h_0().flex_1().child(self.visible().clone()))
             .child(self.link_dialog(cx))
     }
 }

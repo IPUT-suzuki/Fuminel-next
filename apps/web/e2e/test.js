@@ -257,11 +257,11 @@ const tests = {
     await press(500, 128)
     await press(553, 208)
     await until('見出し（中）に変わる', () => kept(page, '## 性格'))
-    await press(480, 65)
-    await press(530, 175)
+    await press(530, 143)
+    await press(590, 252)
     await until('見出し（小）に変わる', () => kept(page, '### 性格'))
-    await press(480, 64)
-    await press(530, 84)
+    await press(530, 137)
+    await press(590, 156)
     await page.keyboard.press('End')
     await page.keyboard.insertText('は穏やか。')
     await until('文章に戻してそのまま書ける', async () =>
@@ -337,6 +337,60 @@ const tests = {
     await press(842, 114)
     await page.keyboard.insertText('の港')
     await until('移動した右の欄に書ける', () => kept(page, '@2|地名:: 港町の港'))
+  },
+
+  async '資料の画像と挿絵をプレビューと MD で確認し、元の項目に戻って編集できる'({ page, shot }) {
+    const press = async (x, y) => {
+      await page.mouse.click(x, y)
+      await page.waitForTimeout(500)
+    }
+    const read = async () => {
+      await page.evaluate(() => (globalThis.copied = ''))
+      await shortcut(page, 'a')
+      await shortcut(page, 'c')
+      await page.waitForFunction(() => globalThis.copied, null, { timeout: 5000 })
+      return page.evaluate(() => globalThis.copied)
+    }
+    const fill = async (x, y, size) => {
+      await page.mouse.move(x, y)
+      await page.waitForTimeout(350)
+      const chooser = page.waitForEvent('filechooser', { timeout: 5000 })
+      await press(x, y)
+      await (await chooser).setFiles(`${root}target/site/icon-${size}.png`)
+      await until('画像を入れる', () => kept(page, `-${size}x${size})`))
+      await page.waitForTimeout(500)
+    }
+    await begin(page)
+    await press(19, 97)
+    await press(238, 98)
+    await type(page, 290, 182, 'ハル')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(650)
+    await page.keyboard.insertText('ハル')
+    await page.keyboard.press('Tab')
+    await page.keyboard.insertText('はるちゃん')
+    await fill(384, 140, 192)
+    await press(346, 388)
+    await page.keyboard.insertText('海が好き')
+    await press(333, 56)
+    await page.waitForTimeout(450)
+    await fill(677, 464, 180)
+    await press(984, 56)
+    await shot('profile')
+    const view = await read()
+    assert(view.includes('はるちゃん') && view.includes('海が好き') && !view.includes('人間関係'))
+    await press(1050, 56)
+    const md = await read()
+    assert(md.startsWith('---') && md.includes('"画像": "') && md.includes('-192x192"'))
+    assert(md.includes('"呼び名": "はるちゃん"') && md.includes('![[') && md.includes('-180x180]]'))
+    await press(921, 56)
+    await press(823, 125)
+    await page.keyboard.insertText('です')
+    await until('元の資料を編集できる', () => kept(page, '呼び名:: はるちゃんです'))
+    await shortcut(page, 'z')
+    await page.waitForTimeout(500)
+    await press(1050, 56)
+    assert.equal(await read(), md)
   },
 
   async '書いたものが残り、元に戻せる'({ page, shot }) {
