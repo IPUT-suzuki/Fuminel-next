@@ -141,7 +141,8 @@
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
 | 本文の右クリックのメニューの「資料「…」を開く」 | `editor.rs` `mentioned` | 対応済み | `TextInput` の `menu_items`・`text_menu` |
 | 資料のページ（空のページの案内、行の種類、ブロックの並べ替えと横に置く位置の表示、行のメニュー、飾りの帯と見出しの大きさ） | `paper.rs` | 対応済み | `PageEditor` |
-| テンプレートの配置、薄い案内のある欄の移動、資料ごとの自由記入 | `materials/starter.rs`・`page.rs`・`paper.rs` | 対応済み | `PageEditor`・`PageColumn` |
+| 基本テンプレートの配置、項目と案内のある記入欄の移動、資料ごとの自由記入 | `materials/starter.rs`・`page.rs`・`paper.rs` | 対応済み | `PageEditor`・`Block::span` |
+| 資料とテンプレートの「＋ 項目」、項目名と入力欄、4列の配置、幅の変更と並べ替え | `paper.rs`・`page.rs`・`lib.rs` | 対応済み | `PageEditor`・`PageWords`・`Block::span` |
 | 資料とテンプレートの「＋」「/」「／」共通の追加メニュー（見出し・画像・箇条書き・もっと見る・名前で絞り込み）、つまみ、左右の列と幅の調整 | `paper.rs`・`page.rs` | 対応済み | `PageEditor`・`PageColumn` |
 | 資料とテンプレートの空の画像枠、画像の説明欄 | `paper.rs` `pick_image` | 対応済み | `PageEditor` の画像行（空のキーで挿入を待つ） |
 | 資料のリンク先を選ぶ窓 | `paper.rs` `link_dialog` | 対応済み | `Dialog`・`form::Input`・`ListRow`・`PanelNote` |

@@ -1,13 +1,13 @@
 //! 資料やテンプレートを作るときに一度だけ並べる。作ったあとは、どの行も普通の資料と同じ。
 
-use egpui::{Block, BlockKind, IconName, PageColumn};
+use egpui::{Block, BlockKind, IconName};
 
 use crate::page;
 
 pub(super) struct Starter {
     pub name: &'static str,
     pub icon: IconName,
-    fields: &'static [(&'static str, &'static str)],
+    fields: &'static [(&'static str, &'static str, u8)],
     sections: &'static [(&'static str, &'static str)],
 }
 
@@ -16,11 +16,11 @@ pub(super) const STARTERS: &[Starter] = &[
         name: "登場人物",
         icon: IconName::UserRound,
         fields: &[
-            ("名前", "人物の名前"),
-            ("呼び名", "あだ名や別名"),
-            ("役割", "物語での役割"),
-            ("年齢", "年齢や年代"),
-            ("所属", "家族や組織"),
+            ("名前", "人物の名前", 1),
+            ("呼び名", "あだ名や別名", 1),
+            ("役割", "物語での役割", 1),
+            ("年齢", "年齢や年代", 1),
+            ("所属", "家族や組織", 2),
         ],
         sections: &[
             ("性格", "どんなときに、その人らしさが出る？"),
@@ -32,11 +32,11 @@ pub(super) const STARTERS: &[Starter] = &[
         name: "場所",
         icon: IconName::House,
         fields: &[
-            ("名前", "場所の名前"),
-            ("位置", "どこにある？"),
-            ("時代", "時代や季節"),
-            ("住人", "ここで暮らす人々"),
-            ("目印", "特徴的な建物や風景"),
+            ("名前", "場所の名前", 1),
+            ("位置", "どこにある？", 1),
+            ("時代", "時代や季節", 1),
+            ("住人", "ここで暮らす人々", 1),
+            ("目印", "特徴的な建物や風景", 2),
         ],
         sections: &[
             ("雰囲気", "見えるもの、音やにおい"),
@@ -48,21 +48,13 @@ pub(super) const STARTERS: &[Starter] = &[
 
 impl Starter {
     pub fn text(&self) -> String {
-        let left = PageColumn {
-            group: 1,
-            right: false,
-            split: 35,
-        };
         let mut blocks = vec![Block {
-            column: Some(left),
+            span: 1,
             ..Block::new(BlockKind::Image { key: String::new() }, "")
         }];
-        for &(name, hint) in self.fields {
+        for &(name, hint, span) in self.fields {
             blocks.push(Block {
-                column: Some(PageColumn {
-                    right: true,
-                    ..left
-                }),
+                span,
                 hint: hint.into(),
                 ..Block::new(BlockKind::Property { name: name.into() }, "")
             });
@@ -89,17 +81,17 @@ mod tests {
             let blocks = page::read(&text);
             assert_eq!(page::write(&blocks), text);
             assert!(matches!(&blocks[0].kind, BlockKind::Image { key } if key.is_empty()));
-            assert!(!blocks[0].column.unwrap().right);
+            assert_eq!(blocks[0].span, 1);
             let items = page::items(&text);
             assert_eq!(items.len(), starter.fields.len());
             for (index, (name, value)) in items.iter().enumerate() {
                 let field = &blocks[index + 1];
-                assert!(field.column.unwrap().right);
+                assert_eq!(field.span, starter.fields[index].2);
                 assert_eq!(name.as_ref(), starter.fields[index].0);
                 assert!(value.is_empty());
                 assert_eq!(field.hint, starter.fields[index].1);
             }
-            assert!(blocks[items.len() + 1..].iter().all(|b| b.column.is_none()));
+            assert!(blocks[items.len() + 1..].iter().all(|b| b.span == 0));
         }
     }
 }

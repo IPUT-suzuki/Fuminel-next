@@ -129,7 +129,7 @@ const tests = {
     await page.keyboard.insertText('年齢')
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('十七歳')
-    await drag([303, 237], [1018, 147])
+    await drag([478, 241], [1018, 147])
     await until('右に列ができる', () => kept(page, '@c1,1,50|年齢:: 十七歳'))
     await press(673, 90)
     await press(740, 214) // もっと見る
@@ -290,7 +290,53 @@ const tests = {
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('古い手紙')
     await until('名前を変えず値を埋めて下の自由記入へ進む', async () =>
-      (await kept(page, '@c1,1,35|所属:: 灯台守')) && (await kept(page, '次の章で再会する。')) && (await kept(page, '- 古い手紙')))
+      (await kept(page, '@2|所属:: 灯台守')) && (await kept(page, '次の章で再会する。')) && (await kept(page, '- 古い手紙')))
+  },
+
+  async '資料の項目を追加して幅と順番を変え、開き直して枠の端から書ける'({ page }) {
+    const press = async (x, y) => {
+      await page.mouse.click(x, y)
+      await page.waitForTimeout(500)
+    }
+    const drag = async (from, to) => {
+      await page.mouse.move(...from)
+      await page.mouse.down()
+      await page.mouse.move(...to, { steps: 12 })
+      await page.mouse.up()
+      await page.waitForTimeout(500)
+    }
+    await begin(page)
+    await press(19, 97)
+    await blankMaterial(page, '場所')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(700)
+    for (const [x, y, name, value] of [[1004, 91, '地名', '港町'], [350, 165, '地形', '海辺']]) {
+      await press(x, y)
+      await page.keyboard.insertText(name)
+      await page.keyboard.press('Enter')
+      await page.keyboard.insertText(value)
+      await page.waitForTimeout(400)
+    }
+    await until('項目が並ぶ', async () => (await kept(page, '@1|地名:: 港町')) && (await kept(page, '@1|地形:: 海辺')))
+    await press(355, 200)
+    await page.keyboard.insertText('朝市が開く。')
+    await until('項目の下に本文が残る', () => kept(page, '朝市が開く。'))
+    await drag([494, 121], [677, 121])
+    await until('項目の幅が半分になる', () => kept(page, '@2|地名:: 港町'))
+    await shortcut(page, 'z')
+    await until('一度で元の幅に戻る', () => kept(page, '@1|地名:: 港町'))
+    await press(479, 93)
+    await press(515, 142) // 幅 ½
+    await until('メニューで幅を選べる', () => kept(page, '@2|地名:: 港町'))
+    await drag([844, 93], [360, 121])
+    await page.reload()
+    await ready(page)
+    await resume(page)
+    await press(19, 97)
+    await press(130, 138)
+    await press(842, 114)
+    await page.keyboard.insertText('の港')
+    await until('移動した右の欄に書ける', () => kept(page, '@2|地名:: 港町の港'))
   },
 
   async '書いたものが残り、元に戻せる'({ page, shot }) {
@@ -565,17 +611,17 @@ const chromiumTests = {
     await compose('か', '項目の名前', within(310, 330, 90, 140))
     await commit('か')
     await page.keyboard.press('Tab')
-    await compose('か', '項目の中身', within(445, 465, 90, 140))
+    await compose('か', '項目の中身', within(320, 341, 133, 171))
     await commit('か')
     await choose('ひょう')
-    await compose('か', '表のマス', within(318, 340, 125, 190))
+    await compose('か', '表のマス', within(318, 340, 208, 251))
     await commit('か')
     await page.keyboard.press('Tab')
-    await compose('か', '表の隣のマス', within(558, 580, 125, 190))
+    await compose('か', '表の隣のマス', within(558, 580, 208, 251))
     await commit('か')
     await page.keyboard.press('Shift+ArrowLeft')
     await page.waitForTimeout(500)
-    await press(673, 124)
+    await press(673, 205)
     await compose('か', 'リンク先', within(360, 400, 250, 420))
     await commit('')
     await page.keyboard.press('Escape')
@@ -607,13 +653,16 @@ const chromiumTests = {
     await press(290, 182)
     await page.keyboard.press('Enter')
     await page.waitForTimeout(700)
-    await compose('は', '登場人物の名前', within(735, 761, 65, 110))
+    await compose('は', '登場人物の名前', within(501, 526, 108, 142))
     await commit('ハル')
     await page.keyboard.press('Tab')
-    await compose('は', '登場人物の呼び名', within(735, 761, 96, 140))
+    await compose('は', '登場人物の呼び名', within(683, 709, 108, 142))
     await commit('はな')
-    await press(332, 540)
-    await compose('か', '資料の自由記入', within(310, 335, 510, 562))
+    await press(861, 202)
+    await compose('あ', '画像の横の2段目の項目', within(684, 710, 181, 216))
+    await commit('灯台守')
+    await press(332, 580)
+    await compose('か', '資料の自由記入', within(310, 335, 519, 550))
     await commit('か')
 
     // フォルダを足して、一覧表を絞り込む欄。

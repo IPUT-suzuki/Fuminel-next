@@ -266,6 +266,12 @@ const scenes = {
     await page.keyboard.press('Enter')
     await pause(700)
     await shoot(page, 'starter-page')
+    if (wants('starter-width')) {
+      await press(page, [662, 93])
+      await shoot(page, 'starter-width')
+      await escape(page)
+      await press(page, [528, 125])
+    }
     for (const value of ['ハル', 'ハルちゃん', '主人公', '十七歳', '灯台守', '穏やか', '港町で育った', '幼なじみがいる']) {
       await page.keyboard.insertText(value)
       await page.keyboard.press('Tab')
@@ -276,6 +282,9 @@ const scenes = {
     await page.keyboard.insertText('箇条書き')
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('古い手紙')
+    await pause(500)
+    await page.mouse.move(970, 500)
+    await page.mouse.wheel(0, -600)
     await shoot(page, 'starter-notes')
     await press(page, [230, 184])
     await shoot(page, 'starter-template')
@@ -324,7 +333,7 @@ const scenes = {
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('十七歳')
     await pause(500)
-    await page.mouse.move(303, 237)
+    await page.mouse.move(479, 241)
     await page.mouse.down()
     await page.mouse.move(1018, 147, { steps: 12 })
     await shoot(page, 'parts-drag', null)
@@ -406,9 +415,9 @@ const scenes = {
     await press(page, [280, 150])
     await type('ハル')
     await key('Enter')
-    await press(page, [500, 90])
+    await press(page, [400, 126])
     await type('十七歳')
-    await press(page, [500, 120])
+    await press(page, [570, 126])
     await type('灯台守')
     await key('Enter')
     for (const [name, text] of [
@@ -433,7 +442,7 @@ const scenes = {
     await key('Home')
     await key('Shift+ArrowRight')
     await key('Shift+ArrowRight')
-    await press(page, [425, 260])
+    await press(page, [425, 312])
     await shoot(page, 'material-link')
     await escape(page)
 

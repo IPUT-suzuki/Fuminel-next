@@ -166,6 +166,12 @@ flowchart LR
     formPage -->|区切り線の下に書く| notesArea[自由記入]
     notesArea -->|＋、/、／| addpart
     formPage -->|記入・配置を変える| page
+    page -->|白紙の右上か項目の下の「＋ 項目」| fields[項目名と入力欄]
+    moreparts -->|項目| fields
+    fields -->|つまみを押す| fieldWidth[項目の幅]
+    fieldWidth -->|幅を選ぶ| fields
+    fields -->|右端で幅を変える・つまみで並べ替える| fields
+    fields -->|下の本文に書く| page
     text -->|資料の名前を右クリック| page
     materials -->|フォルダの「一覧表で見る」| table[フォルダの一覧表]
     table -->|行を選ぶ| page
@@ -250,9 +256,10 @@ flowchart LR
 | <img src="screens/starter-new.png" width="420" alt="空の資料と基本のテンプレート"> | **初めて資料を作る**（`starter-new`）<br>コード：`materials.rs` の `menu`<br><br>「空の資料」なら白紙から書ける。「登場人物」「場所」には、画像と短い項目、説明用の見出しが用意されている。 |
 | <img src="screens/material-new.png" width="420" alt="自作のテンプレートもある場合の選択肢"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` の `menu`<br><br>「資料を追加」を押すと、空の資料、自分で作ったテンプレート、基本のテンプレートから選べる。フォルダのメニューからも選べる。 |
 | <img src="screens/starter-template.png" width="420" alt="テンプレートを空から作るか、基本の配置を使うか選ぶ"> | **テンプレートの作り方**（`starter-template`）<br>コード：`materials.rs` の `menu`<br><br>「テンプレート」の＋から白紙か基本の配置を選ぶ。目的に合わせて見出し、項目、案内の文、列幅を変える。ここに書いた内容は、このテンプレートで新しく作る資料に写る。 |
-| <img src="screens/starter-page.png" width="420" alt="画像枠、項目、説明と自由記入が並んだ資料"> | **テンプレートから作った資料**（`starter-page`）<br>コード：`materials/starter.rs`・`page.rs`・`paper.rs`<br><br>項目や配置は、写したあとも自由に直せる。薄い案内がある項目と文章は Tab で次の欄、Shift+Tab で前の欄に移れる。幅が狭いときは縦に並ぶ。 |
+| <img src="screens/starter-page.png" width="420" alt="画像枠、項目、説明と自由記入が並んだ資料"> | **テンプレートから作った資料**（`starter-page`）<br>コード：`materials/starter.rs`・`page.rs`・`paper.rs`<br><br>項目や配置は、写したあとも自由に直せる。項目は名前が上、入力欄が下。項目や案内のある文章では Tab で次の欄、Shift+Tab で前の欄に移れる。広い画面では画像の横にも項目が並び、狭い画面では2列、1列に折り返す。 |
+| <img src="screens/starter-width.png" width="420" alt="項目の幅を選ぶメニュー"> | **項目の追加と幅の変更**（`starter-width`）<br>コード：egpui の `PageEditor`、`page.rs`<br><br>白紙では右上、項目があるときはその下の「＋ 項目」を押す。項目名を入力し、Enter で中身に移る。項目名の右のつまみをドラッグすると並べ替え、押すと幅を4分の1、半分、4分の3、全幅から選べる。4列で表示しているときは入力欄の右端をドラッグしても幅を変えられる。 |
 | <img src="screens/starter-notes.png" width="420" alt="自由記入に文章と箇条書きを追加した例"> | **自由記入**（`starter-notes`）<br>コード：`page.rs`・egpui の `PageEditor`<br><br>中身のあるテンプレートを写すと、最後に区切り線と「自由記入」が付く。ここでも「＋」と「/」を使える。この資料から「テンプレートにする」を選ぶと、自動で付いた自由記入の見出しより下は写さず、上に書いた内容と配置を写す。 |
-| <img src="screens/material-page.png" width="420" alt="資料のページ"> | **資料のページ**（`material-page`）<br>コード：`paper.rs`<br><br>そのまま書き始め、Enter で次の行へ進める。書いている行やポインターを置いた行の左に「＋」とつまみが出る。「/」や行頭の `# ` でも種類を選べる。字を選ぶと太字・取り消し線・色・リンクの帯が出る。文章と見出しの間で行の種類も変えられる。テンプレートも同じ操作。いつも横書きで、設定の「表示」には関わらない。 |
+| <img src="screens/material-page.png" width="420" alt="資料のページ"> | **資料のページ**（`material-page`）<br>コード：`paper.rs`<br><br>そのまま書き始め、Enter で次の行へ進める。本文で書いている行やポインターを置いた行の左に「＋」とつまみが出る。「/」や行頭の `# ` でも種類を選べる。字を選ぶと太字・取り消し線・色・リンクの帯が出る。文章と見出しの間で行の種類も変えられる。テンプレートも同じ操作。いつも横書きで、設定の「表示」には関わらない。 |
 | <img src="screens/heading-select.png" width="420" alt="文章の一部を選ぶと帯の右端に見出しが出る"> | **選択した行の帯**（`heading-select`）<br>コード：egpui の `PageEditor`<br><br>文章か見出しの1行の中で文字を選ぶ。帯の右端を押すと、選んだ文字を含む行の種類を変えられる。 |
 | <img src="screens/heading-size.png" width="420" alt="文章と大中小の見出しを選べるメニュー"> | **見出しの大きさ**（`heading-size`）<br>コード：egpui の `PageEditor`<br><br>文章を書いたあとでも、行をそのまま見出しにできる。大・中・小から大きさを選び、「文章」で普通の行に戻す。いまの種類には右端にチェックが付く。 |
 | <img src="screens/parts-add.png" width="420" alt="行の左の＋で開いた追加メニュー"> | **ブロックを追加**（`parts-add`）<br>コード：egpui の `PageEditor`<br><br>空のページには「ここに書く」と出て、そのまま書き始められる。行の左の「＋」でも「/」「／」でも、最初は見出し・画像・箇条書きの3つが並ぶ。見出しは大で始まり、あとから大きさを変えられる。空行ではその場に、書いてある行では下に追加する。 |

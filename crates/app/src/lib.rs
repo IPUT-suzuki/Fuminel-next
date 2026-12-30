@@ -169,6 +169,8 @@ pub fn open(host: impl Host + 'static, cx: &mut App) -> Task<gpui::Result<()>> {
         below_columns: "段組みの下に追加".into(),
         move_before: "前へ移動".into(),
         move_after: "後ろへ移動".into(),
+        add_property: "項目".into(),
+        widths: ["幅  ¼", "幅  ½", "幅  ¾", "幅  全体"].map(Into::into),
         part_name: "項目名".into(),
         part_value: "ここに入力".into(),
         table: "表".into(),
