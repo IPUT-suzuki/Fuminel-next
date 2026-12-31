@@ -14,7 +14,10 @@ use std::{
 };
 
 use async_channel::{Receiver, Sender};
-use egpui::{ActiveTheme, page_editor::PageImage};
+use egpui::{
+    ActiveTheme,
+    page_editor::{ImageSize, PageImage},
+};
 use fuminel_core::{Id, State, new_id};
 use fuminel_protocol::{Doc, IMAGE, Image, ImageAnswer, ToServer};
 use gpui::{
@@ -230,42 +233,39 @@ pub(crate) fn pick(
 
 // --- 描く ---
 
-/// 資料内の表示だけを変える。画像の番号と実寸は共通で、同じ画像を別の形でも載せられる。
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Layout {
-    Half,
-    Square,
-    Wide,
-    Full,
-}
+/// 挿入メニューと、選ぶ前・読み込み中・読み込んだ後の枠を同じ寸法にする。
+/// 空の枠では表示方法の印だけを残し、画像を入れたら番号と実寸の後ろに印を付ける。
+pub(crate) const SIZES: &[ImageSize] = &[
+    ImageSize {
+        label: "半幅",
+        suffix: "",
+        width: 360,
+        height: 240,
+    },
+    ImageSize {
+        label: "正方形",
+        suffix: "#square",
+        width: 280,
+        height: 280,
+    },
+    ImageSize {
+        label: "横長",
+        suffix: "#wide",
+        width: 512,
+        height: 288,
+    },
+    ImageSize {
+        label: "全幅",
+        suffix: "#full",
+        width: 720,
+        height: 480,
+    },
+];
 
-impl Layout {
-    const OPTIONS: [(Self, &'static str, &'static str); 4] = [
-        (Self::Half, "半幅", ""),
-        (Self::Square, "正方形", "#square"),
-        (Self::Wide, "横長", "#wide"),
-        (Self::Full, "全幅", "#full"),
-    ];
-
-    fn read(text: &str) -> Option<(Key, Self)> {
-        Self::OPTIONS.iter().find_map(|&(layout, _, suffix)| {
-            Some((Key::parse(text.strip_suffix(suffix)?)?, layout))
-        })
-    }
-
-    /// 正方形と横長は中央を切り抜く。半幅と全幅は、縦長の写真でも次の文が遠くならないようにする。
-    fn frame(self, width: Pixels, ratio: f32) -> Size<Pixels> {
-        let width = width.max(px(1.));
-        match self {
-            Self::Half => fit(size(width * 0.5, px(300.)), ratio),
-            Self::Full => fit(size(width, px(480.)), ratio),
-            Self::Square => size(width.min(px(280.)), width.min(px(280.))),
-            Self::Wide => {
-                let w = width.min(px(512.));
-                size(w, w * 9. / 16.)
-            }
-        }
-    }
+fn picture(text: &str) -> Option<(Key, ImageSize)> {
+    let (id, suffix) = text.split_at(text.find('#').unwrap_or(text.len()));
+    let layout = SIZES.iter().find(|frame| frame.suffix == suffix)?;
+    Some((Key::parse(id)?, *layout))
 }
 
 fn fit(room: Size<Pixels>, ratio: f32) -> Size<Pixels> {
@@ -303,7 +303,7 @@ pub(crate) fn draw(
             .text_color(muted)
             .children(text)
     };
-    let Some((key, layout)) = Layout::read(text) else {
+    let Some((key, layout)) = picture(text) else {
         let text = frame(Some("画像の番号が正しくありません"));
         return PageImage {
             width: width.unwrap_or(px(240.)),
@@ -313,7 +313,7 @@ pub(crate) fn draw(
     };
     let ratio = key.width as f32 / key.height as f32;
     let dimensions = match width {
-        Some(width) => layout.frame(width, ratio),
+        Some(width) => layout.frame(width),
         None => fit(
             window
                 .viewport_size()
@@ -321,7 +321,7 @@ pub(crate) fn draw(
             ratio,
         ),
     };
-    let crop = width.is_some() && matches!(layout, Layout::Square | Layout::Wide);
+    let crop = width.is_some();
     let (image, view) = (key.image, window.current_view());
     note_use(document, image, cx);
     let shown = cx.global_mut::<Images>().shown.get_mut(&image);
@@ -372,9 +372,9 @@ pub(crate) fn draw(
     PageImage {
         width: dimensions.width,
         content,
-        layouts: Layout::OPTIONS
-            .into_iter()
-            .map(|(_, label, suffix)| (label.into(), format!("{key}{suffix}")))
+        layouts: SIZES
+            .iter()
+            .map(|layout| (layout.label.into(), format!("{key}{}", layout.suffix)))
             .collect(),
     }
 }
@@ -767,23 +767,23 @@ mod tests {
             width: 1200,
             height: 600,
         };
-        for (layout, _, suffix) in Layout::OPTIONS {
-            let text = format!("{key}{suffix}");
-            assert_eq!(Layout::read(&text), Some((key, layout)));
-            let line = format!("!({text}) 港町");
-            assert_eq!(crate::page::write(&crate::page::read(&line)), line);
-            assert!(layout.frame(px(184.), 2.).width <= px(184.));
+        for &layout in SIZES {
+            let text = format!("{key}{}", layout.suffix);
+            assert_eq!(picture(&text), Some((key, layout)));
+            for id in [layout.suffix, &text] {
+                let line = format!("!({id}) 港町");
+                assert_eq!(crate::page::write(&crate::page::read(&line)), line);
+            }
+            assert_eq!(
+                layout.frame(px(940.)),
+                size(px(f32::from(layout.width)), px(f32::from(layout.height)))
+            );
+            let small = layout.frame(px(184.));
+            assert_eq!(small.width, px(184.));
+            let aspect = f32::from(layout.width) / f32::from(layout.height);
+            assert!((small.width / small.height - aspect).abs() < 0.001);
         }
-        assert_eq!(Layout::Half.frame(px(720.), 2.), size(px(360.), px(180.)));
-        assert_eq!(Layout::Half.frame(px(720.), 0.5), size(px(150.), px(300.)));
-        assert_eq!(Layout::Half.frame(px(720.), 2048.), size(px(360.), px(44.)));
-        assert_eq!(
-            Layout::Half.frame(px(720.), 1. / 2048.),
-            size(px(44.), px(300.))
-        );
-        assert_eq!(Layout::Square.frame(px(720.), 2.), size(px(280.), px(280.)));
-        assert_eq!(Layout::Wide.frame(px(720.), 0.5), size(px(512.), px(288.)));
-        assert_eq!(Layout::Full.frame(px(720.), 2.), size(px(720.), px(360.)));
+        assert_eq!(picture(&format!("{key}#invalid")), None);
         assert_eq!(fit(size(px(320.), px(600.)), 2.), size(px(320.), px(160.)));
     }
 

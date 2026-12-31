@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import * as playwright from 'playwright'
 import * as cloud from './cloud.js'
-import { ARGS, begin, insertHarbor, kept, logIn, ready, root, serve, servers, shortcut, type, until } from './page.js'
+import { ARGS, begin, fillHarbor, insertHarbor, kept, logIn, ready, root, serve, servers, shortcut, type, until } from './page.js'
 
 const shots = `${root}target/e2e/`
 
@@ -124,7 +124,9 @@ const tests = {
     await page.keyboard.insertText('/')
     for (let i = 0; i < 4; i++) await key('ArrowDown')
     await key('Enter')
-    await until('画像枠を保存', () => kept(page, '!() '))
+    await key('ArrowDown')
+    await key('Enter')
+    await until('空の正方形の枠を保存', () => kept(page, '!(#square) '))
     assert.equal(opened, 0)
     await page.mouse.click(238, 98)
     await page.waitForTimeout(500)
@@ -132,16 +134,18 @@ const tests = {
     await key('Enter')
     await type(page, 500, 105, '北を指す')
     await until('テンプレートの内容を写した', () => kept(page, '# 特徴北を指す'))
+    await fillHarbor(page, 445, 224)
+    await until('横長の画像を入れても正方形のまま', () => kept(page, '-960x480#square)'))
     await page.mouse.click(130, 247)
     await page.waitForTimeout(600)
     const template = await shown(page)
-    assert(template.includes('# 特徴') && !template.includes('北を指す'), template)
+    assert(template.includes('# 特徴') && template.includes('![](#square)') && !template.includes('北を指す'), template)
     assert.equal(await page.locator('#status').count(), 0)
   },
 
   async '資料の画像を正方形に変えて開き直し、拡大しても説明と引用が残る'({ page, shot }) {
     await insertHarbor(page)
-    await type(page, 409, 282, '夜明け前の港')
+    await type(page, 409, 342, '夜明け前の港')
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('＞　灯りが消えたら、北へ向かえ。')
     await until('全角で入力した引用を保存', () => kept(page, '> 灯りが消えたら'))

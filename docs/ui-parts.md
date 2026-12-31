@@ -141,8 +141,8 @@
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
 | 本文の右クリックのメニューの「資料「…」を開く」 | `editor.rs` `mentioned` | 対応済み | `TextInput` の `menu_items`・`text_menu` |
 | 資料とテンプレートの編集面、見出しの行頭で直接編集できる記号、引用符と縦線、リンクの色と下線、選択中の装飾、画像枠と説明、表とチェックリスト | `desk.rs`・`editor.rs`・`paper.rs` | 対応済み | `PageEditor::live_markdown`・`PageWords` |
-| 「/」「／」の挿入メニューと、見出し・リスト・装飾の選択肢 | `paper.rs` | 対応済み | `PageEditor`・`MarkdownLabels`・`PopupMenuItem` |
-| 画像の表示方法の選択、拡大表示と閉じる操作 | `paper.rs`・`images.rs` | 対応済み | `PageEditor::interactive_image`・`PageImage`・`PopupMenu`・`Dialog` |
+| 「/」「／」の挿入メニューと、見出し・リスト・装飾・画像サイズの選択肢 | `paper.rs`・`images.rs` | 対応済み | `PageEditor::image_sizes`・`ImageSize`・`MarkdownLabels`・`PopupMenuItem` |
+| 画像の固定サイズの枠、表示方法の変更、拡大表示と閉じる操作 | `paper.rs`・`images.rs` | 対応済み | `PageEditor::interactive_image`・`PageImage`・`PopupMenu`・`Dialog` |
 | 資料のリンク先を選ぶ窓 | `paper.rs` の `link_dialog` | 対応済み | `Dialog`・`form::Input`・`ListRow`・`PanelNote` |
 | フォルダの一覧表 | `table.rs` | 対応済み | `DataTable` |
 | 縦書きの書体を読み込んでいる間と、読み込めなかったときの文 | `vertical.rs` `render` | 対応済み | `PanelNote` |

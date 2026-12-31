@@ -309,6 +309,8 @@ const scenes = {
     await escape(page)
     await type('/')
     for (let i = 0; i < 4; i++) await key('ArrowDown')
+    await key('ArrowRight')
+    await shoot(page, 'material-image-sizes')
     await key('Enter')
     await shoot(page, 'material-image')
     await key('Enter')
@@ -349,7 +351,7 @@ const scenes = {
   async picture(url) {
     const page = await open(url)
     await insertHarbor(page)
-    await type(page, 409, 282, '夜明け前の港')
+    await type(page, 409, 342, '夜明け前の港')
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('> 灯りが消えたら、北へ向かえ。')
     await page.keyboard.press('Enter')

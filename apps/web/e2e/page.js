@@ -112,9 +112,21 @@ export async function insertHarbor(page) {
   await key('Enter')
   await page.keyboard.insertText('/')
   for (let i = 0; i < 4; i++) await key('ArrowDown')
+  await key('ArrowRight')
   await key('Enter')
   await until('空の画像枠', () => kept(page, '!() '))
-  await page.mouse.move(457, 129)
+  // 横長の写真を選ぶ前後で、半幅の枠の直下にある説明欄が動かない。点滅するカーソルを除いて比べる。
+  const caption = () => page.screenshot({ clip: { x: 325, y: 330, width: 56, height: 22 } })
+  const before = await caption()
+  await fillHarbor(page, 457, 129)
+  await until('画像の番号と実寸を保存', () => kept(page, '-960x480)'))
+  await page.waitForTimeout(600)
+  assert(before.equals(await caption()), '画像を入れても説明欄の位置が変わらない')
+}
+
+/** 用意した画像枠に、実際のファイル選択を通して横長の見本を入れる。 */
+export async function fillHarbor(page, x, y) {
+  await page.mouse.move(x, y)
   await page.waitForTimeout(500)
   const png = await page.evaluate(() => {
     const canvas = Object.assign(document.createElement('canvas'), { width: 960, height: 480 })
@@ -150,9 +162,7 @@ export async function insertHarbor(page) {
   })
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser', { timeout: 8000 }),
-    page.mouse.click(457, 129, { delay: 100 }),
+    page.mouse.click(x, y, { delay: 100 }),
   ])
   await chooser.setFiles({ name: 'harbor.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
-  await until('画像の番号と実寸を保存', () => kept(page, '-960x480)'))
-  await page.waitForTimeout(600)
 }

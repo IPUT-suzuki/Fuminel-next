@@ -40,6 +40,7 @@ pub(crate) fn editor(
         .line_height(relative(LINE_HEIGHT))
         .max_width(px(WIDTH))
         .padding(px(top), px(120.))
+        .image_sizes(images::SIZES)
         .interactive_image(move |key, width, window, cx| {
             images::draw(document, key, width, window, cx)
         })
