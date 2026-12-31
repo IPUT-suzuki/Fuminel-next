@@ -99,7 +99,7 @@ export async function logIn(page, address, nth) {
   await page.waitForTimeout(3000)
 }
 
-/** 横長の見本。正方形では左右の岸が切れ、拡大すると両方が見える。 */
+/** 横長の見本。通常の資料では空枠を置いてからファイルを選べる。 */
 export async function insertHarbor(page) {
   await begin(page)
   await page.mouse.click(19, 97)
@@ -112,16 +112,24 @@ export async function insertHarbor(page) {
   await key('Enter')
   await page.keyboard.insertText('/')
   for (let i = 0; i < 4; i++) await key('ArrowDown')
-  await key('ArrowRight')
+  let opened = 0
+  page.on('filechooser', () => opened++)
   await key('Enter')
-  await until('空の画像枠', () => kept(page, '!() '))
-  // 横長の写真を選ぶ前後で、半幅の枠の直下にある説明欄が動かない。点滅するカーソルを除いて比べる。
-  const caption = () => page.screenshot({ clip: { x: 325, y: 330, width: 56, height: 22 } })
-  const before = await caption()
-  await fillHarbor(page, 457, 129)
+  await until('選択前の空枠を保存', () => kept(page, '!() '))
+  assert.equal(opened, 0)
+  await fillHarbor(page, 654, 129)
   await until('画像の番号と実寸を保存', () => kept(page, '-960x480)'))
   await page.waitForTimeout(600)
-  assert(before.equals(await caption()), '画像を入れても説明欄の位置が変わらない')
+  assert.equal(opened, 1)
+}
+
+/** 中央に置かれた画像の右端を内側に90px動かす。 */
+export async function resizeHarbor(page) {
+  await page.mouse.move(937, 200)
+  await page.mouse.down()
+  await page.mouse.move(847, 200, { steps: 10 })
+  await page.mouse.up()
+  await until('縦横比を保って本文幅の50%で保存', () => kept(page, '-960x480#p50)'))
 }
 
 /** 用意した画像枠に、実際のファイル選択を通して横長の見本を入れる。 */

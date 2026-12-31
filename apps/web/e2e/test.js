@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import * as playwright from 'playwright'
 import * as cloud from './cloud.js'
-import { ARGS, begin, fillHarbor, insertHarbor, kept, logIn, ready, root, serve, servers, shortcut, type, until } from './page.js'
+import { ARGS, begin, fillHarbor, insertHarbor, resizeHarbor, kept, logIn, ready, root, serve, servers, shortcut, type, until } from './page.js'
 
 const shots = `${root}target/e2e/`
 
@@ -126,7 +126,7 @@ const tests = {
     await key('Enter')
     await key('ArrowDown')
     await key('Enter')
-    await until('空の正方形の枠を保存', () => kept(page, '!(#square) '))
+    await until('本文幅の50%の空枠を保存', () => kept(page, '!(#p50) '))
     assert.equal(opened, 0)
     await page.mouse.click(238, 98)
     await page.waitForTimeout(500)
@@ -134,27 +134,23 @@ const tests = {
     await key('Enter')
     await type(page, 500, 105, '北を指す')
     await until('テンプレートの内容を写した', () => kept(page, '# 特徴北を指す'))
-    await fillHarbor(page, 445, 224)
-    await until('横長の画像を入れても正方形のまま', () => kept(page, '-960x480#square)'))
+    await fillHarbor(page, 656, 170)
+    await until('横長の画像を入れても幅の割合は同じ', () => kept(page, '-960x480#p50)'))
     await page.mouse.click(130, 247)
     await page.waitForTimeout(600)
     const template = await shown(page)
-    assert(template.includes('# 特徴') && template.includes('![](#square)') && !template.includes('北を指す'), template)
+    assert(template.includes('# 特徴') && template.includes('![](#p50)') && !template.includes('北を指す'), template)
     assert.equal(await page.locator('#status').count(), 0)
   },
 
-  async '資料の画像を正方形に変えて開き直し、拡大しても説明と引用が残る'({ page, shot }) {
+  async '資料の画像の幅を変えて開き直し、拡大しても説明と引用が残る'({ page, shot }) {
     await insertHarbor(page)
-    await type(page, 409, 342, '夜明け前の港')
+    await type(page, 409, 372, '夜明け前の港')
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('＞　灯りが消えたら、北へ向かえ。')
     await until('全角で入力した引用を保存', () => kept(page, '> 灯りが消えたら'))
-    await page.mouse.move(648, 104)
-    await page.waitForTimeout(400)
-    await page.mouse.click(648, 104)
-    await page.waitForTimeout(500)
-    await page.mouse.click(700, 154)
-    await until('写真の説明と表示方法を保存', () => kept(page, '-960x480#square) 夜明け前の港'))
+    await resizeHarbor(page)
+    await until('写真の説明と幅を保存', () => kept(page, '-960x480#p50) 夜明け前の港'))
     await page.reload()
     await ready(page)
     await resume(page)
@@ -162,10 +158,10 @@ const tests = {
     await page.waitForTimeout(600)
     await page.mouse.click(130, 138)
     await page.waitForTimeout(1000)
-    // 拡大したときだけ右岸が見える。同じ場所を押したときとキーで開いたときで比べる。
+    // 拡大したときに右岸が映る場所。同じ場所を押したときとキーで開いたときで比べる。
     const shore = () => page.screenshot({ clip: { x: 930, y: 410, width: 24, height: 24 } })
     const closed = await shore()
-    await page.mouse.click(410, 214, { delay: 100 })
+    await page.mouse.click(680, 180, { delay: 100 })
     await page.waitForTimeout(500)
     await shot('image-preview')
     const open = await shore()
@@ -173,14 +169,52 @@ const tests = {
     await page.keyboard.press('Escape')
     await page.waitForTimeout(500)
     assert((await shore()).equals(closed))
-    await page.mouse.click(382, 382)
+    await page.mouse.click(382, 282)
     await page.waitForTimeout(300)
     await page.keyboard.press('Alt+Enter')
     await page.waitForTimeout(500)
     assert((await shore()).equals(open))
     await page.keyboard.press('Escape')
     await page.waitForTimeout(500)
-    assert.match(await shown(page), /!\[夜明け前の港\]\(\w+-960x480#square\)\n> 灯りが消えたら、北へ向かえ。/)
+    assert.match(await shown(page), /!\[夜明け前の港\]\(\w+-960x480#p50\)\n> 灯りが消えたら、北へ向かえ。/)
+  },
+
+  async '資料の空枠へ貼り付け、キーで幅を調整し、次の枠にはドロップできる'({ page }) {
+    await begin(page)
+    await page.mouse.click(19, 97)
+    await page.waitForTimeout(500)
+    await type(page, 238, 98, '写真')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(500)
+    const addSlot = async () => {
+      await page.keyboard.insertText('/画像')
+      await page.waitForTimeout(200)
+      await page.keyboard.press('Enter')
+      await page.waitForTimeout(500)
+    }
+    const send = (drop) => page.evaluate(async (drop) => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: drop ? 640 : 560, height: 280 })
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve))
+      const data = new DataTransfer()
+      data.items.add(new File([blob], 'photo.png', { type: 'image/png' }))
+      const event = drop
+        ? new DragEvent('drop', { dataTransfer: data, clientX: 668, clientY: 434, bubbles: true, cancelable: true })
+        : new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
+      return !document.activeElement.dispatchEvent(event)
+    }, drop)
+    await addSlot()
+    await until('空枠', () => kept(page, '!() '))
+    assert(await send(false))
+    await until('貼り付けた画像', () => kept(page, '-560x280)'))
+    await page.keyboard.press('Alt+-')
+    await until('キーで縮小', () => kept(page, '-560x280#p70)'))
+    await page.keyboard.press('Alt+0')
+    await page.waitForTimeout(500)
+    await page.keyboard.press('Enter')
+    await addSlot()
+    assert(await send(true))
+    await until('ドロップした画像', () => kept(page, '-640x280)'))
+    assert.match(await shown(page, 340), /^!\[\]\(\w+-560x280\)\n!\[\]\(\w+-640x280\)$/)
   },
 
   async '分割した資料に触れた後の入力は隣の原稿に入らない'({ page }) {
@@ -486,6 +520,15 @@ const chromiumTests = {
     await page.keyboard.press('Tab')
     await compose('か', '表の隣のマス', within(550, 585, 149, 191))
     await commit('か')
+
+    await press(412, 124)
+    await page.keyboard.press('End')
+    await page.keyboard.press('Enter')
+    await commit('/画像')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(400)
+    await compose('か', '空枠の画像の説明', within(310, 340, 250, 306))
+    await commit('港の地図')
 
     // フォルダを足して、一覧表を絞り込む欄。
     await press(210, 98)

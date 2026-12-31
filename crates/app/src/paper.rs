@@ -9,11 +9,12 @@ use egpui::{
 use fuminel_core::Id;
 use fuminel_plugin::fold;
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, SharedString,
-    Subscription, Window, div, prelude::*, px, relative,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Global, Pixels, Point,
+    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative,
 };
 
 use crate::{
+    Picked, Request,
     assets::NOTEBOOK,
     display::Face,
     frame::is_compact,
@@ -41,6 +42,7 @@ pub(crate) fn editor(
         .max_width(px(WIDTH))
         .padding(px(top), px(120.))
         .image_sizes(images::SIZES)
+        .image_resizing(images::percent, images::resized)
         .interactive_image(move |key, width, window, cx| {
             images::draw(document, key, width, window, cx)
         })
@@ -64,6 +66,40 @@ pub(crate) struct Paper {
     _events: Subscription,
 }
 
+/// 貼り付けは入力中の資料、ドロップはその位置に見えている資料だけが受け取る。
+#[derive(Default)]
+struct Papers(Vec<WeakEntity<Paper>>);
+impl Global for Papers {}
+
+/// ファイルは受け取れる欄が決まってから読み始める。
+pub fn receive_image(
+    at: Option<Point<Pixels>>,
+    read: impl FnOnce(u32) -> Request<Option<Picked>>,
+    cx: &mut App,
+) -> bool {
+    let Some(window) = cx.windows().first().copied() else {
+        return false;
+    };
+    window
+        .update(cx, |_, window, cx| {
+            let papers = cx.default_global::<Papers>().0.clone();
+            for paper in papers.into_iter().filter_map(|p| p.upgrade()) {
+                let editor = paper.read(cx).editor.clone();
+                if let Some(request) =
+                    editor.update(cx, |editor, cx| editor.receive_image(at, window, cx))
+                {
+                    let incoming = read(images::SIDE);
+                    paper.update(cx, |paper, cx| {
+                        paper.pick_image(request, Some(incoming), cx)
+                    });
+                    return true;
+                }
+            }
+            false
+        })
+        .unwrap_or(false)
+}
+
 impl EventEmitter<Focused> for Paper {}
 
 impl Focusable for Paper {
@@ -81,8 +117,18 @@ impl Paper {
         cx: &mut Context<Self>,
     ) -> Self {
         let document = outline.read(cx).document_of(id).read(cx).doc();
+        let weak = cx.weak_entity();
+        let papers = &mut cx.default_global::<Papers>().0;
+        papers.retain(|paper| paper.upgrade().is_some());
+        papers.push(weak);
         let editor = cx.new(|cx| {
-            editor(document, window, cx)
+            let editor = editor(document, window, cx);
+            let editor = if document == fuminel_sync::LIBRARY {
+                editor
+            } else {
+                editor.simple_image_slot()
+            };
+            editor
                 .live_markdown(egpui::page_editor::MarkdownLabels {
                     list: "リスト".into(),
                     style: "装飾".into(),
@@ -98,7 +144,7 @@ impl Paper {
             PageEditorEvent::Focus => cx.emit(Focused),
             PageEditorEvent::OpenLink(target) => paper.follow(target, cx),
             PageEditorEvent::PickLink => paper.pick_link(window, cx),
-            PageEditorEvent::FillImage(request) => paper.pick_image(*request, window, cx),
+            PageEditorEvent::FillImage(request) => paper.pick_image(*request, None, cx),
             _ => {}
         });
         let mut paper = Self {
@@ -185,10 +231,15 @@ impl Paper {
     }
 
     /// 画像を選んでもらい、押した枠に入れる。
-    fn pick_image(&mut self, request: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_image(
+        &mut self,
+        request: u64,
+        incoming: Option<Request<Option<Picked>>>,
+        cx: &mut Context<Self>,
+    ) {
         self.outline
             .update(cx, |outline, cx| outline.refuse_image(None, cx));
-        let picking = images::pick(self.document, window, cx);
+        let picking = images::pick(self.document, incoming, cx);
         cx.spawn(async move |paper, cx| {
             let picked = picking.await;
             let _ = paper.update(cx, |paper, cx| match picked {

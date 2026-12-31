@@ -11,6 +11,19 @@ export async function pick(side) {
   return file && shrink(file, side)
 }
 
+/** 画像を受け取れる資料だけで扱う。ほかの欄での貼り付けはそのまま通す。 */
+export function listen(receive) {
+  const accept = (event) => {
+    const data = event.clipboardData ?? event.dataTransfer
+    const file = Array.from(data?.files ?? []).find((file) => file.type.startsWith('image/'))
+    if (!file || !receive((side) => shrink(file, side), event.clientX, event.clientY)) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  }
+  addEventListener('paste', accept, true)
+  addEventListener('drop', accept, true)
+}
+
 function choose() {
   const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*' })
   input.hidden = true

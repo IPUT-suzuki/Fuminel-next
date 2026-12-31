@@ -29,11 +29,11 @@ use web_time::Instant;
 
 use crate::{
     cloud::{self, Cloud, Unsent},
-    host::{self, Written},
+    host::{self, Picked, Request, Written},
 };
 
 /// 縮めたあとの、長い辺の画素。
-const SIDE: u32 = 2048;
+pub(crate) const SIDE: u32 = 2048;
 /// 画像を残す名前の頭。後ろに番号を付ける。
 pub(crate) const PLACE: &str = "image/";
 /// まだクラウドに送っていない印を残す名前の頭。後ろに番号を付ける。クラウドを使っていなくても残し、あとで使い
@@ -182,14 +182,14 @@ fn unsent(name: &str) -> Option<Image> {
 /// ことがある。
 pub(crate) fn pick(
     document: Id,
-    _window: &mut Window,
+    incoming: Option<Request<Option<Picked>>>,
     cx: &mut App,
 ) -> Task<Result<Option<String>, SharedString>> {
     let refusal = |size: u64, cx: &App| cloud::get(cx)?.read(cx).refuses_image(size);
     if let Some(refusal) = refusal(0, cx) {
         return Task::ready(Err(refusal.into()));
     }
-    let picking = host::get(cx).pick_image(SIDE);
+    let picking = incoming.unwrap_or_else(|| host::get(cx).pick_image(SIDE));
     cx.spawn(async move |cx| {
         let picked = picking
             .await
@@ -233,39 +233,57 @@ pub(crate) fn pick(
 
 // --- 描く ---
 
-/// 挿入メニューと、選ぶ前・読み込み中・読み込んだ後の枠を同じ寸法にする。
-/// 空の枠では表示方法の印だけを残し、画像を入れたら番号と実寸の後ろに印を付ける。
+const DEFAULT_PERCENT: u8 = 75;
+
+/// テンプレートの空枠。通常の資料では印のない枠を入れる。
 pub(crate) const SIZES: &[ImageSize] = &[
     ImageSize {
-        label: "半幅",
+        suffix: "#p25",
+        percent: 25,
+    },
+    ImageSize {
+        suffix: "#p50",
+        percent: 50,
+    },
+    ImageSize {
         suffix: "",
-        width: 360,
-        height: 240,
+        percent: DEFAULT_PERCENT,
     },
     ImageSize {
-        label: "正方形",
-        suffix: "#square",
-        width: 280,
-        height: 280,
-    },
-    ImageSize {
-        label: "横長",
-        suffix: "#wide",
-        width: 512,
-        height: 288,
-    },
-    ImageSize {
-        label: "全幅",
-        suffix: "#full",
-        width: 720,
-        height: 480,
+        suffix: "#p100",
+        percent: 100,
     },
 ];
 
-fn picture(text: &str) -> Option<(Key, ImageSize)> {
+/// 番号の後ろの印は、その画像を置いた欄に対する幅の割合。
+fn picture(text: &str) -> Option<(Key, u8)> {
     let (id, suffix) = text.split_at(text.find('#').unwrap_or(text.len()));
-    let layout = SIZES.iter().find(|frame| frame.suffix == suffix)?;
-    Some((Key::parse(id)?, *layout))
+    let percent = match suffix {
+        "" => DEFAULT_PERCENT,
+        _ => suffix.strip_prefix("#p")?.parse().ok()?,
+    };
+    if !(20..=100).contains(&percent) {
+        return None;
+    }
+    Some((Key::parse(id)?, percent))
+}
+
+pub(crate) fn percent(text: &str) -> Option<u8> {
+    picture(text).map(|(_, percent)| percent)
+}
+
+pub(crate) fn resized(text: &str, percent: Option<u8>) -> String {
+    let id = text.split('#').next().unwrap_or(text);
+    match percent {
+        Some(p) if p != DEFAULT_PERCENT => format!("{id}#p{p}"),
+        _ => id.to_owned(),
+    }
+}
+
+fn inline(room: Pixels, percent: u8, ratio: f32) -> Size<Pixels> {
+    // 極端に縦長でも、1枚が画面を何十枚も占めないようにする。
+    let width = room * (f32::from(percent) / 100.);
+    fit(size(width, room * 3.), ratio)
 }
 
 fn fit(room: Size<Pixels>, ratio: f32) -> Size<Pixels> {
@@ -303,17 +321,16 @@ pub(crate) fn draw(
             .text_color(muted)
             .children(text)
     };
-    let Some((key, layout)) = picture(text) else {
+    let Some((key, percent)) = picture(text) else {
         let text = frame(Some("画像の番号が正しくありません"));
         return PageImage {
             width: width.unwrap_or(px(240.)),
             content: div().w_full().h(px(80.)).child(text).into_any_element(),
-            layouts: Vec::new(),
         };
     };
     let ratio = key.width as f32 / key.height as f32;
     let dimensions = match width {
-        Some(width) => layout.frame(width),
+        Some(width) => inline(width, percent, ratio),
         None => fit(
             window
                 .viewport_size()
@@ -321,7 +338,6 @@ pub(crate) fn draw(
             ratio,
         ),
     };
-    let crop = width.is_some();
     let (image, view) = (key.image, window.current_view());
     note_use(document, image, cx);
     let shown = cx.global_mut::<Images>().shown.get_mut(&image);
@@ -352,12 +368,7 @@ pub(crate) fn draw(
         move |bounds, (), window, _| {
             if let Some(image) = ready {
                 // 描けないのは、画面が無くなったときだけ。
-                let mode = if crop {
-                    ObjectFit::Cover
-                } else {
-                    ObjectFit::Contain
-                };
-                let picture = mode.get_bounds(bounds, image.size(0));
+                let picture = ObjectFit::Contain.get_bounds(bounds, image.size(0));
                 let _ = window.paint_image(bounds, picture, Corners::all(px(6.)), image, 0, false);
             }
         },
@@ -372,10 +383,6 @@ pub(crate) fn draw(
     PageImage {
         width: dimensions.width,
         content,
-        layouts: SIZES
-            .iter()
-            .map(|layout| (layout.label.into(), format!("{key}{}", layout.suffix)))
-            .collect(),
     }
 }
 
@@ -761,29 +768,31 @@ mod tests {
     ];
 
     #[test]
-    fn picture_layouts_keep_the_original_and_fit_the_page() {
+    fn picture_percentages_follow_the_column_and_keep_the_original() {
         let key = Key {
             image: IMAGES[1],
-            width: 1200,
-            height: 600,
+            width: 960,
+            height: 480,
         };
-        for &layout in SIZES {
-            let text = format!("{key}{}", layout.suffix);
-            assert_eq!(picture(&text), Some((key, layout)));
-            for id in [layout.suffix, &text] {
+        let base = key.to_string();
+        for preset in SIZES {
+            let text = format!("{base}{}", preset.suffix);
+            assert_eq!(picture(&text), Some((key, preset.percent)));
+            for id in [preset.suffix, &text] {
                 let line = format!("!({id}) 港町");
                 assert_eq!(crate::page::write(&crate::page::read(&line)), line);
             }
-            assert_eq!(
-                layout.frame(px(940.)),
-                size(px(f32::from(layout.width)), px(f32::from(layout.height)))
-            );
-            let small = layout.frame(px(184.));
-            assert_eq!(small.width, px(184.));
-            let aspect = f32::from(layout.width) / f32::from(layout.height);
-            assert!((small.width / small.height - aspect).abs() < 0.001);
         }
-        assert_eq!(picture(&format!("{key}#invalid")), None);
+        let text = resized(&base, Some(50));
+        assert_eq!(picture(&text), Some((key, 50)));
+        assert_eq!(resized(&text, None), base);
+        assert_eq!(percent(&base), Some(75));
+        assert_eq!(inline(px(720.), 50, 2.), size(px(360.), px(180.)));
+        assert_eq!(inline(px(320.), 50, 2.), size(px(160.), px(80.)));
+        assert_eq!(inline(px(320.), 75, 0.5), size(px(240.), px(480.)));
+        for invalid in ["#invalid", "#p0", "#p101", "#p-1"] {
+            assert_eq!(picture(&format!("{base}{invalid}")), None);
+        }
         assert_eq!(fit(size(px(320.), px(600.)), 2.), size(px(320.), px(160.)));
     }
 

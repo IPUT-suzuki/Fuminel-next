@@ -309,6 +309,13 @@ fn head(line: &str) -> (BlockKind, usize) {
         if length < rest.len() {
             let end = 2 + length + 1;
             let space = usize::from(line[end..].starts_with(' '));
+            // 以前の固定枠を含む資料も、元の画像全体が見える割合で開く。
+            let key = match key.rsplit_once('#') {
+                Some((id, "half" | "square")) => format!("{id}#p50"),
+                Some((id, "wide")) => id.to_owned(),
+                Some((id, "full")) => format!("{id}#p100"),
+                _ => key,
+            };
             return (BlockKind::Image { key }, end + space);
         }
     }
@@ -496,6 +503,14 @@ mod tests {
         });
         again(&images);
         again(&[Block::text("!() 説明")]);
+    }
+
+    #[test]
+    fn old_picture_frames_keep_the_image_and_caption() {
+        let old = "!(#square) 立ち絵\n!(abc#wide) 港\n!(def#full) 地図";
+        let updated = "!(#p50) 立ち絵\n!(abc) 港\n!(def#p100) 地図";
+        assert_eq!(write(&read(old)), updated);
+        assert_eq!(write(&read(updated)), updated);
     }
 
     #[test]

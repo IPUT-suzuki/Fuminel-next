@@ -13,7 +13,7 @@ import { mkdir } from 'node:fs/promises'
 import jsqr from 'jsqr'
 import { chromium } from 'playwright'
 import * as cloud from './cloud.js'
-import { ARGS, begin, insertHarbor, kept, logIn, ready, root, serve, servers, shortcut, type, until } from './page.js'
+import { ARGS, begin, insertHarbor, resizeHarbor, kept, logIn, ready, root, serve, servers, shortcut, type, until } from './page.js'
 
 const folder = `${root}docs/screens/`
 const wanted = process.argv.slice(2)
@@ -279,6 +279,15 @@ const scenes = {
     await type('## 次に調べること')
     await key('Enter')
     await shoot(page, 'material-template')
+    if (wants('material-image-sizes')) {
+      await type('/')
+      for (let i = 0; i < 4; i++) await key('ArrowDown')
+      await key('ArrowRight')
+      await shoot(page, 'material-image-sizes')
+      await key('Escape')
+      await key('Escape')
+      await key('Backspace')
+    }
     await press(page, ADD.material)
     await shoot(page, 'material-new', null)
     await press(page, [280, 150])
@@ -309,8 +318,6 @@ const scenes = {
     await escape(page)
     await type('/')
     for (let i = 0; i < 4; i++) await key('ArrowDown')
-    await key('ArrowRight')
-    await shoot(page, 'material-image-sizes')
     await key('Enter')
     await shoot(page, 'material-image')
     await key('Enter')
@@ -351,21 +358,18 @@ const scenes = {
   async picture(url) {
     const page = await open(url)
     await insertHarbor(page)
-    await type(page, 409, 342, '夜明け前の港')
+    await type(page, 409, 372, '夜明け前の港')
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('> 灯りが消えたら、北へ向かえ。')
     await page.keyboard.press('Enter')
     await page.keyboard.press('Enter')
     await page.keyboard.insertText('詳しくは [[港町]] の記録を参照。')
     await shoot(page, 'picture-quote')
-    await page.mouse.move(648, 104)
-    await pause(400)
-    await press(page, [648, 104])
+    await page.mouse.move(937, 200)
     await shoot(page, 'picture-size', null)
-    await press(page, [700, 154])
-    await until('正方形に切り替える', () => kept(page, '-960x480#square)'))
-    await shoot(page, 'picture-square')
-    await press(page, [414, 209])
+    await resizeHarbor(page)
+    await shoot(page, 'picture-resized')
+    await press(page, [680, 180])
     await shoot(page, 'picture-preview')
     await escape(page)
   },

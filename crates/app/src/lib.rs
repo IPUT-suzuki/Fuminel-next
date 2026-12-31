@@ -54,6 +54,7 @@ use status::Online;
 
 pub use assets::Assets;
 pub use host::{FontRequest, Host, Line, Picked, ReadRequest, Request, WriteRequest, Written};
+pub use paper::receive_image;
 
 /// 同梱するプラグイン。足すときはここに並べる。
 fn plugins() -> Vec<Rc<dyn Plugin>> {
