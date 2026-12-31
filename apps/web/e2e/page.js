@@ -98,3 +98,61 @@ export async function logIn(page, address, nth) {
   await page.keyboard.press('Enter')
   await page.waitForTimeout(3000)
 }
+
+/** 横長の見本。正方形では左右の岸が切れ、拡大すると両方が見える。 */
+export async function insertHarbor(page) {
+  await begin(page)
+  await page.mouse.click(19, 97)
+  await page.waitForTimeout(500)
+  await type(page, 238, 98, '灯台')
+  const key = async (name) => {
+    await page.keyboard.press(name)
+    await page.waitForTimeout(200)
+  }
+  await key('Enter')
+  await page.keyboard.insertText('/')
+  for (let i = 0; i < 4; i++) await key('ArrowDown')
+  await key('Enter')
+  await until('空の画像枠', () => kept(page, '!() '))
+  await page.mouse.move(457, 129)
+  await page.waitForTimeout(500)
+  const png = await page.evaluate(() => {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 960, height: 480 })
+    const pen = canvas.getContext('2d')
+    const sky = pen.createLinearGradient(0, 0, 0, 480)
+    sky.addColorStop(0, '#7baabc')
+    sky.addColorStop(0.56, '#ffdcad')
+    sky.addColorStop(0.57, '#819fa7')
+    sky.addColorStop(1, '#325973')
+    pen.fillStyle = sky
+    pen.fillRect(0, 0, 960, 480)
+    pen.fillStyle = '#fff5d4'
+    pen.beginPath()
+    pen.arc(580, 200, 63, 0, 2 * Math.PI)
+    pen.fill()
+    for (let i = 0; i < 27; i++) {
+      const w = 55 + 50 * Math.sin(i * 13)
+      pen.fillRect(585 - w / 2 + 14 * Math.sin(i), 280 + i * 6, w, 2)
+    }
+    pen.fillStyle = '#617788'
+    pen.fill(new Path2D('M0 150L80 124L180 192L220 170L440 272H0Z M650 272L830 138L885 156L960 108V272Z'))
+    pen.fillStyle = '#274359'
+    pen.fill(new Path2D('M0 164L170 249L295 265L440 319H0Z M960 177L860 268L751 298L668 338H960Z'))
+    pen.fillStyle = '#fff0d6'
+    pen.fill(new Path2D('M301 275L314 128H345L358 284Z'))
+    pen.fillStyle = '#b6543f'
+    pen.fill(new Path2D('M301 130L330 103L359 130Z M310 165H349L352 198H307Z'))
+    pen.fillStyle = '#233749'
+    pen.fill(new Path2D('M310 130H349V157H310Z M0 244L185 290L292 261L397 285L495 365H0Z M960 252L872 340L746 366L630 480H960Z'))
+    pen.fillStyle = '#ffda91'
+    pen.fillRect(318, 134, 23, 19)
+    return canvas.toDataURL().split(',')[1]
+  })
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser', { timeout: 8000 }),
+    page.mouse.click(457, 129, { delay: 100 }),
+  ])
+  await chooser.setFiles({ name: 'harbor.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+  await until('画像の番号と実寸を保存', () => kept(page, '-960x480)'))
+  await page.waitForTimeout(600)
+}

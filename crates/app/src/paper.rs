@@ -40,7 +40,9 @@ pub(crate) fn editor(
         .line_height(relative(LINE_HEIGHT))
         .max_width(px(WIDTH))
         .padding(px(top), px(120.))
-        .image(move |key, window, cx| images::draw(document, key, window, cx))
+        .interactive_image(move |key, width, window, cx| {
+            images::draw(document, key, width, window, cx)
+        })
 }
 
 /// リンク先を選んでいる窓。

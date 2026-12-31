@@ -167,6 +167,10 @@ flowchart LR
     slash -->|見出し・リスト・装飾| choices[種類を選ぶ]
     choices -->|選択| page
     slash -->|引用・表・区切り線・画像枠| page
+    page -->|画像の表示方法| layout[半幅・正方形・横長・全幅]
+    layout -->|選択・閉じる| page
+    page -->|画像を押す| preview[画像の拡大表示]
+    preview -->|画像・背景・×・Esc| page
     slash -->|リンク| destination[リンク先を選ぶ]
     destination -->|選択・閉じる| page
     page -->|資料へのリンク| page
@@ -235,6 +239,10 @@ flowchart LR
 | <img src="screens/material-heading.png" width="420" alt="中見出しの行頭でシャープを2つ編集している様子"> | **見出しを編集する**（`material-heading`）<br>コード：egpui の `PageEditor`<br><br>行頭で `#`、`##`、`###` に続けて空白を打つと見出しになる。編集中の行では、行頭の `#` を直接増減して大きさを変えられる。記号と空白を消すと本文に戻る。別の行へ移ると記号は隠れる。 |
 | <img src="screens/material-link.png" width="420" alt="資料の名前かアドレスでリンク先を選ぶ"> | **リンク先を選ぶ**（`material-link`）<br>コード：`paper.rs` の `link_dialog`<br><br>挿入メニューの「リンク」から、ほかの資料かウェブのアドレスを選べる。本文に `[[港町]]` と直接書いた場合は、押したときに同名の資料を探して開く。 |
 | <img src="screens/material-image.png" width="420" alt="画像を選ぶ前の枠と説明欄"> | **画像の挿入**（`material-image`）<br>コード：`paper.rs` の `pick_image`・`images.rs`<br><br>「画像」を選ぶと空の枠が入る。「ここに画像を挿入」を押すと画像を選べる。枠の下には説明を書ける。 |
+| <img src="screens/picture-quote.png" width="420" alt="半幅の写真と引用符のある文、下線付きリンク"> | **写真と引用のある資料**（`picture-quote`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>画像は初めは半幅。「/」から引用を選ぶか、行頭に `>` または `＞` と空白を打つと、薄い縦線と引用符が付く。リンクは青みを抑えた文字と下線で示す。 |
+| <img src="screens/picture-size.png" width="420" alt="半幅にチェックが付いた画像のメニュー"> | **画像の表示方法**（`picture-size`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>画像にポインターを置くと、右上に今の表示方法が出る。小さな画像では余白があれば横に出る。押すと半幅・正方形・横長・全幅から選べる。半幅と全幅では縦横の比を保ち、縦長の画像には高さの上限がある。 |
+| <img src="screens/picture-square.png" width="420" alt="同じ写真の中央を正方形で表示"> | **画像の切り抜き**（`picture-square`）<br>コード：`images.rs`<br><br>正方形と横長（16対9）は中央を切り抜いて見せる。元の画像はそのまま残り、表示方法は貼った場所ごとに保存する。 |
+| <img src="screens/picture-preview.png" width="420" alt="正方形で表示した写真を拡大し、両端まで見せたところ"> | **画像の拡大表示**（`picture-preview`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>画像を押すか、説明欄で Alt（Mac は Option）と Enter を押すと、元の比率で全体が見える。画像・背景・右上の×を押すか、Esc で閉じる。 |
 | <img src="screens/material-cells.png" width="420" alt="資料の本文中で表を編集する"> | **資料に入れた表**（`material-cells`）<br>コード：egpui の `PageEditor`<br><br>「表」で3行3列の表が入る。Tab で隣のマスに移動する。左のつまみを押すと行や列を増減できる。 |
 | <img src="screens/material-mention.png" width="420" alt="本文から資料を開く"> | **本文から資料を開く**（`material-mention`）<br>コード：`editor.rs` `mentioned`<br><br>本文の中の、資料と同じ名前を右クリックすると、その資料を開ける。本文は変わらない。 |
 | <img src="screens/material-table.png" width="420" alt="フォルダの一覧表"> | **フォルダの一覧表**（`material-table`）<br>コード：`table.rs`<br><br>フォルダの中の資料を、その中のフォルダの分も1つの表に並べる。資料名を表示し、保存済みの項目があれば列に加える。見出しを押すと並べ替え、行を押すとその資料が開く。見せるだけで、表の中では書き換えられない。 |

@@ -14,13 +14,13 @@ use std::{
 };
 
 use async_channel::{Receiver, Sender};
-use egpui::ActiveTheme;
+use egpui::{ActiveTheme, page_editor::PageImage};
 use fuminel_core::{Id, State, new_id};
 use fuminel_protocol::{Doc, IMAGE, Image, ImageAnswer, ToServer};
 use gpui::{
-    AnyElement, App, AsyncApp, Corners, Entity, EntityId, FutureExt, Global, ImageFrame,
-    IntoElement, ParentElement, RenderImage, SharedString, Styled, Task, Window, canvas, div,
-    prelude::FluentBuilder, px,
+    App, AsyncApp, Corners, Entity, EntityId, FutureExt, Global, ImageFrame, IntoElement,
+    ObjectFit, ParentElement, Pixels, RenderImage, SharedString, Size, Styled, Task, Window,
+    canvas, div, prelude::FluentBuilder, px, size,
 };
 use web_time::Instant;
 
@@ -230,10 +230,62 @@ pub(crate) fn pick(
 
 // --- 描く ---
 
-/// 画像を描く。横幅は入れ物いっぱいまで、縦横の比は保つ。画面に出たときに読み、読めるまでは枠と文を出す。
-///
-/// `document` は、描いている文書の番号。画像を初めに入れた文書と違えば、その文書でも使っていると控える。
-pub(crate) fn draw(document: Id, key: &str, window: &mut Window, cx: &mut App) -> AnyElement {
+/// 資料内の表示だけを変える。画像の番号と実寸は共通で、同じ画像を別の形でも載せられる。
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Layout {
+    Half,
+    Square,
+    Wide,
+    Full,
+}
+
+impl Layout {
+    const OPTIONS: [(Self, &'static str, &'static str); 4] = [
+        (Self::Half, "半幅", ""),
+        (Self::Square, "正方形", "#square"),
+        (Self::Wide, "横長", "#wide"),
+        (Self::Full, "全幅", "#full"),
+    ];
+
+    fn read(text: &str) -> Option<(Key, Self)> {
+        Self::OPTIONS.iter().find_map(|&(layout, _, suffix)| {
+            Some((Key::parse(text.strip_suffix(suffix)?)?, layout))
+        })
+    }
+
+    /// 正方形と横長は中央を切り抜く。半幅と全幅は、縦長の写真でも次の文が遠くならないようにする。
+    fn frame(self, width: Pixels, ratio: f32) -> Size<Pixels> {
+        let width = width.max(px(1.));
+        match self {
+            Self::Half => fit(size(width * 0.5, px(300.)), ratio),
+            Self::Full => fit(size(width, px(480.)), ratio),
+            Self::Square => size(width.min(px(280.)), width.min(px(280.))),
+            Self::Wide => {
+                let w = width.min(px(512.));
+                size(w, w * 9. / 16.)
+            }
+        }
+    }
+}
+
+fn fit(room: Size<Pixels>, ratio: f32) -> Size<Pixels> {
+    let width = room.width.min(room.height * ratio);
+    // 極端に細長い画像でも押せる広さを確保する。画像自体は Contain で枠内に収める。
+    size(
+        width.max(px(44.)).min(room.width),
+        (width / ratio).max(px(44.)).min(room.height),
+    )
+}
+
+/// 画面に出たときに読み、読めるまでは枠と文を出す。拡大時は画面に画像全体を収める。
+/// 初めに入れた文書と違えば、その文書でも使っていると控える。
+pub(crate) fn draw(
+    document: Id,
+    text: &str,
+    width: Option<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> PageImage {
     let theme = cx.theme();
     let (border, back, muted) = (theme.border, theme.surface_raised, theme.text_muted);
     let frame = |text: Option<&'static str>| {
@@ -251,10 +303,25 @@ pub(crate) fn draw(document: Id, key: &str, window: &mut Window, cx: &mut App) -
             .text_color(muted)
             .children(text)
     };
-    let Some(key) = Key::parse(key) else {
+    let Some((key, layout)) = Layout::read(text) else {
         let text = frame(Some("画像の番号が正しくありません"));
-        return div().w_full().h(px(80.)).child(text).into_any_element();
+        return PageImage {
+            width: width.unwrap_or(px(240.)),
+            content: div().w_full().h(px(80.)).child(text).into_any_element(),
+            layouts: Vec::new(),
+        };
     };
+    let ratio = key.width as f32 / key.height as f32;
+    let dimensions = match width {
+        Some(width) => layout.frame(width, ratio),
+        None => fit(
+            window
+                .viewport_size()
+                .map(|side| (side - px(48.)).max(px(1.))),
+            ratio,
+        ),
+    };
+    let crop = width.is_some() && matches!(layout, Layout::Square | Layout::Wide);
     let (image, view) = (key.image, window.current_view());
     note_use(document, image, cx);
     let shown = cx.global_mut::<Images>().shown.get_mut(&image);
@@ -285,18 +352,31 @@ pub(crate) fn draw(document: Id, key: &str, window: &mut Window, cx: &mut App) -
         move |bounds, (), window, _| {
             if let Some(image) = ready {
                 // 描けないのは、画面が無くなったときだけ。
-                let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
+                let mode = if crop {
+                    ObjectFit::Cover
+                } else {
+                    ObjectFit::Contain
+                };
+                let picture = mode.get_bounds(bounds, image.size(0));
+                let _ = window.paint_image(bounds, picture, Corners::all(px(6.)), image, 0, false);
             }
         },
     );
-    div()
+    let content = div()
         .relative()
-        .w_full()
-        .max_w(px(key.width as f32))
-        .aspect_ratio(key.width as f32 / key.height as f32)
+        .w(dimensions.width)
+        .h(dimensions.height)
         .when(missing, |place| place.child(frame(text)))
         .child(picture.absolute().inset_0().size_full())
-        .into_any_element()
+        .into_any_element();
+    PageImage {
+        width: dimensions.width,
+        content,
+        layouts: Layout::OPTIONS
+            .into_iter()
+            .map(|(_, label, suffix)| (label.into(), format!("{key}{suffix}")))
+            .collect(),
+    }
 }
 
 /// 画面に出た。まだなら読む。
@@ -679,6 +759,33 @@ mod tests {
             id: u64::MAX,
         },
     ];
+
+    #[test]
+    fn picture_layouts_keep_the_original_and_fit_the_page() {
+        let key = Key {
+            image: IMAGES[1],
+            width: 1200,
+            height: 600,
+        };
+        for (layout, _, suffix) in Layout::OPTIONS {
+            let text = format!("{key}{suffix}");
+            assert_eq!(Layout::read(&text), Some((key, layout)));
+            let line = format!("!({text}) 港町");
+            assert_eq!(crate::page::write(&crate::page::read(&line)), line);
+            assert!(layout.frame(px(184.), 2.).width <= px(184.));
+        }
+        assert_eq!(Layout::Half.frame(px(720.), 2.), size(px(360.), px(180.)));
+        assert_eq!(Layout::Half.frame(px(720.), 0.5), size(px(150.), px(300.)));
+        assert_eq!(Layout::Half.frame(px(720.), 2048.), size(px(360.), px(44.)));
+        assert_eq!(
+            Layout::Half.frame(px(720.), 1. / 2048.),
+            size(px(44.), px(300.))
+        );
+        assert_eq!(Layout::Square.frame(px(720.), 2.), size(px(280.), px(280.)));
+        assert_eq!(Layout::Wide.frame(px(720.), 0.5), size(px(512.), px(288.)));
+        assert_eq!(Layout::Full.frame(px(720.), 2.), size(px(720.), px(360.)));
+        assert_eq!(fit(size(px(320.), px(600.)), 2.), size(px(320.), px(160.)));
+    }
 
     #[test]
     fn a_key_is_read_back() {

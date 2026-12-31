@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import * as playwright from 'playwright'
 import * as cloud from './cloud.js'
-import { ARGS, begin, kept, logIn, ready, root, serve, servers, shortcut, type, until } from './page.js'
+import { ARGS, begin, insertHarbor, kept, logIn, ready, root, serve, servers, shortcut, type, until } from './page.js'
 
 const shots = `${root}target/e2e/`
 
@@ -137,6 +137,46 @@ const tests = {
     const template = await shown(page)
     assert(template.includes('# 特徴') && !template.includes('北を指す'), template)
     assert.equal(await page.locator('#status').count(), 0)
+  },
+
+  async '資料の画像を正方形に変えて開き直し、拡大しても説明と引用が残る'({ page, shot }) {
+    await insertHarbor(page)
+    await type(page, 409, 282, '夜明け前の港')
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('＞　灯りが消えたら、北へ向かえ。')
+    await until('全角で入力した引用を保存', () => kept(page, '> 灯りが消えたら'))
+    await page.mouse.move(648, 104)
+    await page.waitForTimeout(400)
+    await page.mouse.click(648, 104)
+    await page.waitForTimeout(500)
+    await page.mouse.click(700, 154)
+    await until('写真の説明と表示方法を保存', () => kept(page, '-960x480#square) 夜明け前の港'))
+    await page.reload()
+    await ready(page)
+    await resume(page)
+    await page.mouse.click(19, 97)
+    await page.waitForTimeout(600)
+    await page.mouse.click(130, 138)
+    await page.waitForTimeout(1000)
+    // 拡大したときだけ右岸が見える。同じ場所を押したときとキーで開いたときで比べる。
+    const shore = () => page.screenshot({ clip: { x: 930, y: 410, width: 24, height: 24 } })
+    const closed = await shore()
+    await page.mouse.click(410, 214, { delay: 100 })
+    await page.waitForTimeout(500)
+    await shot('image-preview')
+    const open = await shore()
+    assert(!open.equals(closed))
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(500)
+    assert((await shore()).equals(closed))
+    await page.mouse.click(382, 382)
+    await page.waitForTimeout(300)
+    await page.keyboard.press('Alt+Enter')
+    await page.waitForTimeout(500)
+    assert((await shore()).equals(open))
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(500)
+    assert.match(await shown(page), /!\[夜明け前の港\]\(\w+-960x480#square\)\n> 灯りが消えたら、北へ向かえ。/)
   },
 
   async '分割した資料に触れた後の入力は隣の原稿に入らない'({ page }) {
