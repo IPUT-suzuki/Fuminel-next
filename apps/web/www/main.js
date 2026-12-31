@@ -103,12 +103,11 @@ try {
   })
   loading.catch(() => {})
   const disk = new Disk()
-  const { start, flush, is_failed, set_visible, setting_changed, written, receive_image } = await loading
+  const { start, flush, is_failed, set_visible, setting_changed, written } = await loading
   disk.listen(written, () => flush().finally(() => location.reload()))
   addEventListener('storage', ({ key }) => key && setting_changed(key))
   start(fonts, gothic, disk, new Keys(), net, image, (error) => {
     if (error !== undefined) return fail(error)
-    image.listen(receive_image)
     opened = true
     if (status.className === 'failed') return
     status.remove()

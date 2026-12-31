@@ -20,7 +20,7 @@
 | 右のサイドバーの空のときの文 | `shell.rs` `right` | 対応済み | `PanelNote` |
 | サイドバーの幅を変える境目 | `shell.rs` `handles` | 対応済み | `ResizeHandle` |
 | 保存状態の札と、鼓動する丸 | `status.rs` `badge` | 対応済み | `Badge`・`StatusDot` |
-| 左下に浮かべるお知らせの札（承認の頼み、オフライン、オンラインのほうが進んでいた、作品が消された、ロック、ログイン切れ、容量、画像を追加できない理由、知らない端末、話や付箋を消した直後の「元に戻す」など） | `notices.rs` `floating` | 対応済み | `Alert`・`Button` |
+| 左下に浮かべるお知らせの札（承認の頼み、オフライン、オンラインのほうが進んでいた、作品が消された、ロック、ログイン切れ、容量、知らない端末、話や付箋を消した直後の「元に戻す」など） | `notices.rs` `floating` | 対応済み | `Alert`・`Button` |
 | 帯のベルに重ねる丸 | `notices.rs` `dot` | 対応済み | `StatusDot` |
 | お知らせの一覧の見出し、ボタン、空のときの文 | `notices.rs` `panel` | 対応済み | `PanelHeading`・`Button`・`PanelNote` |
 | お知らせの一覧の、1件ずつの並べ方 | `notices.rs` `panel` | 対象外 | このアプリだけの配置。`NotificationStack` と `NotificationBell` は、件ごとのボタンを置けない |
@@ -90,7 +90,7 @@
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
 | 検索欄 | `render` | 対応済み | `SearchField` |
-| 章と話の行、資料と共通の字下げと丸い線、行のボタン | `chapter_row`・`episode_row`・`tree.rs` | 対応済み | `ListRow`・`ListRow::tree_line`・`IconButton` |
+| 章と話の行、行のボタン | `chapter_row`・`episode_row` | 対応済み | `ListRow`・`IconButton` |
 | 行の「・・・」と右クリックのメニュー | `menu_button`・`menu` | 対応済み | `IconButton`・`PopupMenu`。話の行では、選んでいる話と狭い窓のほかは `ListRow` の `trailing_on_hover` で出す。右クリックは `ListRow` の `on_menu`、「分割して移動」の左右は `PopupMenuItem` の `submenu` |
 | ピン留め・ロックの印 | `marks` | 対応済み | `IconButton`（`IconButtonSize::Sm`） |
 | 「ピン留め済み」の見出しと行 | `render`・`pinned_rows` | 対応済み | `PanelHeading`・`ListRow` |
@@ -103,14 +103,14 @@
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
 | 検索欄 | `render` | 対応済み | `SearchField` |
-| 「資料」の見出し、フォルダ・資料を足すボタン、自作テンプレートがあるときだけ空の資料かテンプレートを選ぶメニュー | `render`・`menu` | 対応済み | `PanelHeading`・`IconButton`・`PopupMenu` |
-| フォルダと資料の行、目次と共通の字下げと丸い線、行のボタン | `row`・`tree.rs` | 対応済み | `ListRow`・`ListRow::tree_line`・`IconButton` |
+| 「新しい資料」「新しいフォルダ」 | `render` | 対応済み | `ListRow` |
+| フォルダと資料の行、行のボタン | `row` | 対応済み | `ListRow`・`IconButton` |
 | 行の「・・・」と右クリックのメニュー | `row`・`menu` | 対応済み | `IconButton`・`PopupMenu` |
 | つかんだものを、離すと入る所の枠 | `with_field`・`render` | 対応済み | `DropHighlight` |
 | 名前を入力する欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
 | 資料が無いとき・当たりが無いときの文 | `render` | 対応済み | `PanelNote` |
-| 「テンプレート」の見出し、白紙を足すボタン、行 | `render`・`templates` | 対応済み | `PanelHeading`・`IconButton`・`ListRow` |
-| ページの画像の描画、縦横比を保った表示、切り抜き範囲の描画、読めるまでの枠と文 | `images.rs` `draw` | 対象外 | 画像は `canvas` に描く。見えた所だけを読むため |
+| 「テンプレート」の見出し、足すボタン、行 | `render`・`templates` | 対応済み | `PanelHeading`・`IconButton`・`ListRow` |
+| ページの画像と、読めるまでの枠と文 | `images.rs` `draw` | 対象外 | 画像は `canvas` に描く。見えた所だけを読むため |
 
 ## バージョン（`crates/app/src/versions.rs`）
 
@@ -122,7 +122,7 @@
 | 行の下の、残したわけ | `version_row` | 対象外 | このアプリだけの配置 |
 | 中の章・話・資料の行 | `inside` | 対応済み | `ListRow` |
 | 話や資料を読む面の、「閉じる」「この話だけ戻す」のボタン | `reader` | 対応済み | `Button` |
-| 読む面の、資料の中身 | `read`・`reader`・`paper.rs` の `editor` | 対応済み | `PageEditor`（読むだけ） |
+| 読む面の、資料の中身 | `read`・`reader` | 対応済み | `PageEditor`（読むだけ） |
 | 話や資料を読む面の配置と、話の文 | `reader` | 対象外 | このアプリだけの配置 |
 
 ## 執筆面（`crates/app`）
@@ -140,13 +140,9 @@
 | タブが無いときの文 | `desk.rs` `render` | 対応済み | `PanelEmpty` |
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
 | 本文の右クリックのメニューの「資料「…」を開く」 | `editor.rs` `mentioned` | 対応済み | `TextInput` の `menu_items`・`text_menu` |
-| 資料とテンプレートの編集面、見出しの行頭で直接編集できる記号、引用符と縦線、リンクの色と下線、選択中の装飾、画像枠と説明、表とチェックリスト | `desk.rs`・`editor.rs`・`paper.rs` | 対応済み | `PageEditor::live_markdown`・`PageWords` |
-| 「/」「／」の挿入メニューと、見出し・リスト・装飾・画像幅の選択肢（資料とテンプレート共通） | `paper.rs`・`images.rs` | 対応済み | `PageEditor::image_slots`・`PageEditor::image_sizes`・`ImageSize`・`MarkdownLabels`・`PopupMenuItem` |
-| 画像の空枠、貼り付け・ドロップ、空枠と画像の本文幅に対する割合の調整、拡大表示と閉じる操作 | `paper.rs`・`images.rs` | 対応済み | `PageEditor::interactive_image`・`PageEditor::receive_image`・`PageEditor::image_resizing`・`PageImage`・`PictureView`・`Dialog` |
-| 画像の差し替えボタンと説明欄からのキー操作 | `paper.rs`・`images.rs` | 対応済み | `PageEditor`・`PageEditorEvent::FillImage`・`PageWords`・`IconButton` |
-| 画像のはさみ、切り抜き範囲の移動と四隅の調整、比率の選択、元に戻す、キャンセルと確定 | `paper.rs`・`images.rs` | 対応済み | `PageEditor::image_cropping`・`CropArea`・`IconButton`・`Dialog`・`Button` |
-| 資料のリンク先を選ぶ窓 | `paper.rs` の `link_dialog` | 対応済み | `Dialog`・`form::Input`・`ListRow`・`PanelNote` |
-| フォルダの一覧表 | `table.rs` | 対応済み | `DataTable` |
+| 資料のページ（行の種類、「/」の一覧、行のメニュー、飾りの帯） | `paper.rs` | 対応済み | `PageEditor` |
+| 資料のリンク先を選ぶ窓 | `paper.rs` `link_dialog` | 対応済み | `Dialog`・`form::Input`・`ListRow`・`PanelNote` |
+| フォルダの一覧表 | `table.rs` | 対応済み | `DataTable`・`PanelNote` |
 | 縦書きの書体を読み込んでいる間と、読み込めなかったときの文 | `vertical.rs` `render` | 対応済み | `PanelNote` |
 | 縦書きの本文 | `vertical.rs` `VerticalText` | 対象外 | 非公開の fuminel-jlreq に依存する。スクロールバーは `Scrollbar`、「元に戻す」は `TextHistory` |
 

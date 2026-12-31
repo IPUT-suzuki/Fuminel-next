@@ -6,14 +6,12 @@
 //! ```text
 //! # 見出し          - 箇条書き      1. 番号      [x] チェック   > 引用   ---
 //! 年齢:: 17歳       |#名前|年齢|    |ハル|17|    !(番号) 画像の説明
-//! @c7,1,40|年齢:: 17歳 （段組み7の右列。左列が40%）
-//! @2|年齢:: 17歳    （幅が4分の2のパーツ）
 //! **太字** ~~取り消し線~~ ==red|色== [[番号|リンク]] %%薄い案内
 //! ```
 
 use std::mem::discriminant;
 
-use egpui::{Block, BlockKind, Line, LineColor, LineStyle, PageColumn};
+use egpui::{Block, BlockKind, Line, LineColor, LineStyle};
 use gpui::SharedString;
 
 const COLORS: [(LineColor, &str); 6] = [
@@ -39,13 +37,9 @@ const DOUBLED: &str = "*~=[]%:";
 pub(crate) fn write(blocks: &[Block]) -> String {
     let mut lines = Vec::new();
     for block in blocks {
-        let prefix = block
-            .column
-            .map(|c| format!("@c{},{},{}|", c.group, u8::from(c.right), c.split));
         if let BlockKind::Table { rows } = &block.kind {
             for (at, row) in rows.iter().enumerate() {
-                let mut line = prefix.clone().unwrap_or_default();
-                line.push_str(if at == 0 { "|#" } else { "|" });
+                let mut line = String::from(if at == 0 { "|#" } else { "|" });
                 for cell in row {
                     write_line(&mut line, cell);
                     line.push('|');
@@ -53,41 +47,10 @@ pub(crate) fn write(blocks: &[Block]) -> String {
                 lines.push(line);
             }
         } else {
-            let line = write_block(block);
-            // 普通の文の | は必ずエスケープされる。幅だけを行頭に添え、各行を独立した段落に保つ。
-            if let Some(prefix) = prefix {
-                lines.push(prefix + &line);
-            } else if (1..=4).contains(&block.span) && block.kind != BlockKind::Divider {
-                lines.push(format!("@{}|{line}", block.span));
-            } else {
-                lines.push(line);
-            }
+            lines.push(write_block(block));
         }
     }
     lines.join("\n")
-}
-
-/// 以前の版で自動追加した自由記入欄を見分ける。自分で書いた同名の見出しは残す。
-const NOTES_HINT: &str = "この資料だけの自由記入";
-
-fn notes_start(blocks: &[Block]) -> Option<usize> {
-    let at = blocks.iter().position(|block| {
-        matches!(block.kind, BlockKind::Heading(_)) && block.hint == NOTES_HINT
-    })?;
-    Some(if at > 0 && blocks[at - 1].kind == BlockKind::Divider {
-        at - 1
-    } else {
-        at
-    })
-}
-
-/// 資料からテンプレートを作り直すとき、自由記入は元の資料にだけ残す。
-pub(crate) fn to_template(text: &str) -> String {
-    let blocks = read(text);
-    match notes_start(&blocks) {
-        Some(at) => write(&blocks[..at]),
-        None => text.to_owned(),
-    }
 }
 
 /// 文にある項目の、名前と中身。同じ名前がいくつもあれば、初めのものだけ。中身は、書いていなければ空。
@@ -211,35 +174,10 @@ fn write_line(out: &mut String, line: &Line) {
     }
 }
 
-/// 片方の列だけ同期されても残りの行を読めるよう、段組みの情報は各行に添える。
-fn column(line: &str) -> Option<(PageColumn, &str)> {
-    let (prefix, text) = line.strip_prefix("@c")?.split_once('|')?;
-    let mut fields = prefix.split(',');
-    let group = fields.next()?.parse().ok()?;
-    let right = match fields.next()? {
-        "0" => false,
-        "1" => true,
-        _ => return None,
-    };
-    let split = fields.next()?.parse().ok()?;
-    if fields.next().is_some() || !(1..100).contains(&split) {
-        return None;
-    }
-    Some((
-        PageColumn {
-            group,
-            right,
-            split,
-        },
-        text,
-    ))
-}
-
 /// 残した文を、ページにする。どんな文も読める。
 pub(crate) fn read(text: &str) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
     for line in text.split('\n') {
-        let (column, line) = column(line).map_or((None, line), |(c, rest)| (Some(c), rest));
         if let Some(cells) = line.strip_prefix('|') {
             let (heading, cells) = match cells.strip_prefix('#') {
                 Some(cells) => (true, cells),
@@ -247,22 +185,15 @@ pub(crate) fn read(text: &str) -> Vec<Block> {
             };
             let row = read_cells(cells);
             // 頭の並びがほかの端末で消えていたら、残った初めの並びを頭にする。
-            match blocks
-                .last_mut()
-                .filter(|b| b.column == column)
-                .map(|block| &mut block.kind)
-            {
+            match blocks.last_mut().map(|block| &mut block.kind) {
                 Some(BlockKind::Table { rows }) if !heading => rows.push(row),
                 _ => blocks.push(Block {
                     kind: BlockKind::Table { rows: vec![row] },
-                    column,
                     ..Block::default()
                 }),
             }
         } else {
-            let mut block = read_block(line);
-            block.column = column;
-            blocks.push(block);
+            blocks.push(read_block(line));
         }
     }
     for block in &mut blocks {
@@ -309,13 +240,6 @@ fn head(line: &str) -> (BlockKind, usize) {
         if length < rest.len() {
             let end = 2 + length + 1;
             let space = usize::from(line[end..].starts_with(' '));
-            // 以前の固定枠を含む資料も、元の画像全体が見える割合で開く。
-            let key = match key.rsplit_once('#') {
-                Some((id, "half" | "square")) => format!("{id}#p50"),
-                Some((id, "wide")) => id.to_owned(),
-                Some((id, "full")) => format!("{id}#p100"),
-                _ => key,
-            };
             return (BlockKind::Image { key }, end + space);
         }
     }
@@ -329,14 +253,9 @@ fn head(line: &str) -> (BlockKind, usize) {
 }
 
 fn read_block(line: &str) -> Block {
-    let (span, line) = match line.as_bytes() {
-        [b'@', n @ b'1'..=b'4', b'|', ..] => (n - b'0', &line[3..]),
-        _ => (0, line),
-    };
     let (kind, start) = head(line);
     let depth = line.len() - line.trim_start_matches('\t').len();
     let mut block = Block {
-        span: if kind == BlockKind::Divider { 0 } else { span },
         depth: if kind.is_list() {
             depth.min(u8::MAX.into()) as u8
         } else {
@@ -462,78 +381,9 @@ fn read_line(text: &str, cell: bool) -> (Line, usize) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn copy_skips_only_the_old_automatic_free_section() {
-        let layout = "@c1,0,35|!() 地図\n@c1,1,35|舞台:: %%場所";
-        let written = format!("{layout}\n---\n## 考察%%この資料だけの自由記入\n一つ目だけの文");
-        assert_eq!(to_template(&written), layout);
-        assert_eq!(to_template(layout), layout);
-        assert_eq!(to_template("## 自由記入\n残す"), "## 自由記入\n残す");
-        assert_eq!(to_template(""), "");
-    }
-
     fn again(blocks: &[Block]) {
         let text = write(blocks);
         assert_eq!(read(&text), blocks, "{text}");
-    }
-
-    #[test]
-    fn columns_keep_images_fields_and_tables_in_reading_order() {
-        let text = "@c7,0,42|!() 立ち絵\n@c7,1,42|年齢:: 17歳\n@c7,1,42|仕事:: 灯台守\n@c7,1,42||#A|B|\n@c7,1,42||1|2|\n本文";
-        let blocks = read(text);
-        assert_eq!(blocks.len(), 5);
-        assert_eq!(write(&blocks), text);
-        assert_eq!(
-            blocks[2].column,
-            Some(PageColumn {
-                group: 7,
-                right: true,
-                split: 42
-            })
-        );
-        assert_eq!(items(text).len(), 2);
-        again(&[Block::text("@c7,0,42|説明"), Block::text("@c0,1,99|")]);
-    }
-
-    #[test]
-    fn an_empty_image_in_a_template_keeps_its_width_and_caption() {
-        let images = ["", "立ち絵"].map(|caption| Block {
-            span: 2,
-            ..Block::new(BlockKind::Image { key: String::new() }, caption)
-        });
-        again(&images);
-        again(&[Block::text("!() 説明")]);
-    }
-
-    #[test]
-    fn old_picture_frames_keep_the_image_and_caption() {
-        let old = "!(#square) 立ち絵\n!(abc#wide) 港\n!(def#full) 地図";
-        let updated = "!(#p50) 立ち絵\n!(abc) 港\n!(def#p100) 地図";
-        assert_eq!(write(&read(old)), updated);
-        assert_eq!(write(&read(updated)), updated);
-    }
-
-    #[test]
-    fn parts_keep_their_width_labels_and_marks() {
-        let text = "@1|年齢:: 17歳\n@3|仕事:: **灯台守**\n@2|!(a1) 港\n@4|## 経歴\n普通の文";
-        let blocks = read(text);
-        assert_eq!(
-            blocks.iter().map(|b| b.span).collect::<Vec<_>>(),
-            [1, 3, 2, 4, 0]
-        );
-        assert_eq!(write(&blocks), text);
-        assert_eq!(
-            items(text),
-            [
-                ("年齢".into(), "17歳".into()),
-                ("仕事".into(), "灯台守".into())
-            ]
-        );
-        again(&[Block::text("@2|見たまま"), Block::text("@3|")]);
-        again(&[Block {
-            span: 2,
-            ..Block::text("@4|文字")
-        }]);
     }
 
     #[test]

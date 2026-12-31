@@ -1,4 +1,4 @@
-//! 資料のサイドバー。作品の資料とフォルダ、全作品共通のテンプレートを並べる。
+//! 資料：自由に書けるものの一覧。フォルダでまとめられる。中身は作品の文書に持ち、執筆面のタブに開く。
 
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
@@ -21,15 +21,18 @@ use crate::{
     outline::{Carried, Grabbed, Outline, Sent, grab_by_touch, row_name},
     rename::Rename,
     scroll::stop_at_ends,
-    tree,
 };
+
+/// 1つ中に入るごとの字下げと、字下げを増やすのをやめる深さ。
+pub(crate) const STEP: f32 = 18.;
+pub(crate) const DEEPEST: usize = 6;
 
 /// 開いているメニュー。
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
     /// 資料かフォルダかテンプレート。
     Item(Id),
-    /// 「資料を追加」。何から始めるかを選ぶ。
+    /// 「新しい資料」。何から始めるかを選ぶ。
     New,
 }
 
@@ -38,12 +41,14 @@ enum Menu {
 enum New {
     Material {
         within: Option<Id>,
+        /// 写すテンプレート。
         from: Option<Id>,
     },
     Folder {
         within: Option<Id>,
     },
     Template {
+        /// 写す資料。
         from: Option<Id>,
     },
 }
@@ -131,7 +136,7 @@ impl Materials {
         }
     }
 
-    /// 一覧に足して名前を付ける。資料とテンプレートはタブでも開く。
+    /// 資料を足して開くか、フォルダを足し、名前を付けられるようにする。資料は、名前を決めると本文を書き始められる。
     fn add(&mut self, new: New, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |search, cx| search.clear(cx));
         let (within, folder) = match new {
@@ -146,16 +151,15 @@ impl Materials {
         self.folded = shut.collect();
         let id = self.outline.update(cx, |outline, cx| {
             let id = match new {
-                New::Folder { .. } => outline.add_material(within, true, cx),
-                New::Material { from, .. } => {
-                    let id = outline.add_material(within, false, cx);
-                    if let Some(source) = from {
-                        outline.copy_page(source, id, cx);
-                    }
-                    id
-                }
                 New::Template { from } => outline.add_template(from, cx),
+                _ => outline.add_material(within, folder, cx),
             };
+            if let New::Material {
+                from: Some(from), ..
+            } = new
+            {
+                outline.copy_text(from, id, cx);
+            }
             if !folder {
                 outline.select(id, true, cx);
             }
@@ -241,16 +245,18 @@ impl Materials {
                     materials.update(cx, |materials, cx| materials.add(new, window, cx))
                 })
         };
+        // 空の資料と、テンプレート。
         let starts = |within: Option<Id>| {
-            let new = |from| New::Material { within, from };
-            let mut items = vec![add("空の資料".into(), Icon::path(NOTEBOOK), new(None))];
-            items.extend(
-                contents
-                    .templates
-                    .iter()
-                    .map(|each| add(each.name(), Icon::path(TEMPLATE), new(Some(each.entry.id)))),
-            );
-            items
+            let start = |label, from: Option<Id>| {
+                let icon = if from.is_some() { TEMPLATE } else { NOTEBOOK };
+                add(label, Icon::path(icon), New::Material { within, from })
+            };
+            let templates = contents.templates.iter();
+            let templates = templates.map(|each| (each.name(), Some(each.entry.id)));
+            let starts = std::iter::once(("空の資料".into(), None)).chain(templates);
+            starts
+                .map(|(label, from)| start(label, from))
+                .collect::<Vec<_>>()
         };
         let close = {
             let materials = materials.clone();
@@ -258,27 +264,31 @@ impl Materials {
                 materials.update(cx, |materials, cx| materials.close_menu(cx))
             }
         };
-        let popup = PopupMenu::new("materials-menu", at);
+        let mut popup = PopupMenu::new("materials-menu", at);
         let id = match menu {
             Menu::Item(id) => id,
-            Menu::New => return Some(popup.items(starts(None)).on_close(close)),
+            Menu::New => {
+                for start in starts(None) {
+                    popup = popup.item(start);
+                }
+                return Some(popup.on_close(close));
+            }
         };
         let material = contents.material(id)?;
         let template = contents.is_template(id);
         let mut menu = popup;
         if material.folder {
             let within = Some(id);
-            let icon = Icon::new(IconName::Plus);
-            let new = if contents.templates.is_empty() {
-                add(
+            let plus = Icon::new(IconName::Plus);
+            let new = match contents.templates.is_empty() {
+                true => add(
                     "資料を追加".into(),
-                    icon,
+                    plus,
                     New::Material { within, from: None },
-                )
-            } else {
-                PopupMenuItem::new("資料を追加")
-                    .icon(icon)
-                    .submenu(starts(within))
+                ),
+                false => PopupMenuItem::new("資料を追加")
+                    .icon(plus)
+                    .submenu(starts(within)),
             };
             let icon = Icon::new(IconName::FolderPlus);
             let table = self.outline.clone();
@@ -379,7 +389,6 @@ impl Materials {
         &self,
         material: &Material,
         folded: Option<bool>,
-        more: &[bool],
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -392,6 +401,9 @@ impl Materials {
             },
         );
         let selected = self.outline.read(cx).selected() == Some(id);
+        // 資料の印は、フォルダの矢印の分だけ右に置き、フォルダの印とそろえる。
+        let arrow_width = if material.folder { 0. } else { STEP };
+        let left = 6. + arrow_width + STEP * material.depth.min(DEEPEST) as f32;
         let spots = self.spots.clone();
         let arrow = folded.map(|folded| {
             let arrow = match folded {
@@ -401,9 +413,9 @@ impl Materials {
             Icon::new(arrow).size(px(14.)).color(theme.text_muted)
         });
         let icon = icon(id, self.outline.read(cx));
-        let row = ListRow::new(("material", id));
-        let row = tree::row(row, more)
+        let row = ListRow::new(("material", id))
             .selected(selected)
+            .pl(px(left))
             .when(material.folder, |row| {
                 row.gap(px(4.))
                     .font_weight(FontWeight::MEDIUM)
@@ -513,21 +525,11 @@ impl Materials {
             ids.position(|at| all[*at].entry.id == id)
         });
         let shown: Vec<Material> = ids.iter().map(|at| all[*at].clone()).collect();
-        let mut lines = tree::Branches::default();
-        let mut rows = Vec::with_capacity(shown.len());
-        for material in shown.iter().rev() {
+        let rows = shown.iter().map(|material| {
             let folded = self.folded.contains(&material.entry.id) && query.is_empty();
-            let more = lines.above(material.depth);
-            rows.push(self.row(
-                material,
-                material.folder.then_some(folded),
-                more,
-                compact,
-                cx,
-            ));
-        }
-        rows.reverse();
-        (rows, new)
+            self.row(material, material.folder.then_some(folded), compact, cx)
+        });
+        (rows.collect(), new)
     }
 
     /// 検索に当たるテンプレートの行。
@@ -538,7 +540,7 @@ impl Materials {
             .cloned()
             .collect();
         let rows = shown.iter();
-        rows.map(|template| self.row(template, None, &[], compact, cx))
+        rows.map(|template| self.row(template, None, compact, cx))
             .collect()
     }
 }
@@ -553,36 +555,40 @@ impl Render for Materials {
         let templates = self.templates(&query, compact, cx);
         let empty = (rows.is_empty() && (query.is_empty() || templates.is_empty())).then_some(());
         let empty = empty.map(|()| match typed.trim() {
-            "" => "資料はまだありません。".to_owned(),
+            "" => "人物や場所、用語など、何でも自由に書けます。".to_owned(),
             typed => format!("「{typed}」に当たる資料はありません。"),
         });
         self.reveal = None;
         if let Some(new) = new {
             self.scroll.scroll_to_item(new);
         }
-        let folder = IconButton::new(
-            "new-folder",
-            Icon::new(IconName::FolderPlus),
-            "フォルダを追加",
-        )
-        .on_click(cx.listener(|materials, _, window, cx| {
-            materials.add(New::Folder { within: None }, window, cx)
-        }));
-        let material = IconButton::new("new-material", Icon::new(IconName::FilePlus), "資料を追加")
-            .on_click(cx.listener(|materials, event: &ClickEvent, window, cx| {
-                if materials.outline.read(cx).contents().templates.is_empty() {
-                    materials.add(
-                        New::Material {
+        let theme = cx.theme().clone();
+        let add = |id: &'static str, icon: IconName, label: &'static str| {
+            ListRow::new(id)
+                .text_color(theme.text_primary)
+                .child(Icon::new(icon).size(px(14.)).color(theme.text_muted))
+                .child(label)
+        };
+        let material = add("new-material", IconName::Plus, "新しい資料").on_click(cx.listener(
+            |materials, event: &ClickEvent, window, cx| {
+                let outline = materials.outline.read(cx);
+                match outline.contents().templates.is_empty() {
+                    true => {
+                        let new = New::Material {
                             within: None,
                             from: None,
-                        },
-                        window,
-                        cx,
-                    );
-                } else {
-                    materials.open_menu(Menu::New, event.position(), cx);
+                        };
+                        materials.add(new, window, cx)
+                    }
+                    false => materials.open_menu(Menu::New, event.position(), cx),
                 }
-            }));
+            },
+        ));
+        let folder =
+            add("new-folder", IconName::FolderPlus, "新しいフォルダ").on_click(cx.listener(
+                |materials, _, window, cx| materials.add(New::Folder { within: None }, window, cx),
+            ));
+        let add = div().flex().flex_col().child(material).child(folder);
         // 検索している間は、当たったときだけ出す。
         let shelf = (query.is_empty() || !templates.is_empty()).then(|| {
             let new = Icon::new(IconName::Plus);
@@ -611,11 +617,7 @@ impl Render for Materials {
             .gap(px(8.))
             .text_size(px(13.))
             .child(SearchField::new(&self.search).clear_label("検索をやめる"))
-            .child(
-                PanelHeading::new("資料")
-                    .trailing(folder)
-                    .trailing(material),
-            )
+            .child(add)
             .child(
                 div().relative().flex_1().min_h_0().children(top).child(
                     div()

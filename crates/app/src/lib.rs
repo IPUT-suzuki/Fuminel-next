@@ -38,7 +38,6 @@ mod shell;
 mod shortcuts;
 mod status;
 mod table;
-mod tree;
 mod typeset;
 mod versions;
 mod vertical;
@@ -54,7 +53,6 @@ use status::Online;
 
 pub use assets::Assets;
 pub use host::{FontRequest, Host, Line, Picked, ReadRequest, Request, WriteRequest, Written};
-pub use paper::receive_image;
 
 /// 同梱するプラグイン。足すときはここに並べる。
 fn plugins() -> Vec<Rc<dyn Plugin>> {
@@ -153,37 +151,18 @@ pub fn open(host: impl Host + 'static, cx: &mut App) -> Task<gpui::Result<()>> {
         font: Some(rare::full_font(display::Face::Gothic, cx)),
     });
     cx.set_global(egpui::PageWords {
-        text: "文章".into(),
-        show_more: "もっと見る".into(),
-        heading: "見出し".into(),
-        heading_1: "見出し（大）".into(),
-        heading_2: "見出し（中）".into(),
-        heading_3: "見出し（小）".into(),
+        text: "文".into(),
+        heading_1: "見出し1".into(),
+        heading_2: "見出し2".into(),
+        heading_3: "見出し3".into(),
         bullet: "箇条書き".into(),
         numbered: "番号つき".into(),
         todo: "チェック".into(),
         quote: "引用".into(),
         divider: "区切り線".into(),
         property: "項目（名前と中身）".into(),
-        add_column: "右に列を追加".into(),
-        flatten: "縦に並べる".into(),
-        below_columns: "段組みの下に追加".into(),
-        move_before: "前へ移動".into(),
-        move_after: "後ろへ移動".into(),
-        add_property: "項目".into(),
-        widths: ["幅  ¼", "幅  ½", "幅  ¾", "幅  全体"].map(Into::into),
-        part_name: "項目名".into(),
-        part_value: "ここに入力".into(),
         table: "表".into(),
         image: "画像".into(),
-        insert_image: "ここに画像を挿入".into(),
-        image_caption: "画像の説明".into(),
-        replace_image: "画像を変更".into(),
-        crop_image: "切り抜き".into(),
-        free_crop: "自由".into(),
-        reset_crop: "元に戻す".into(),
-        cancel_crop: "キャンセル".into(),
-        apply_crop: "確定".into(),
         turn_into: "種類を変える".into(),
         duplicate: "複製".into(),
         delete: "削除".into(),

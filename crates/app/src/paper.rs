@@ -9,12 +9,11 @@ use egpui::{
 use fuminel_core::Id;
 use fuminel_plugin::fold;
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Global, Pixels, Point,
-    SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, relative,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, SharedString,
+    Subscription, Window, div, prelude::*, px, relative,
 };
 
 use crate::{
-    Picked, Request,
     assets::NOTEBOOK,
     display::Face,
     frame::is_compact,
@@ -41,13 +40,8 @@ pub(crate) fn editor(
         .line_height(relative(LINE_HEIGHT))
         .max_width(px(WIDTH))
         .padding(px(top), px(120.))
-        .image_sizes(images::SIZES)
-        .image_slots(images::slot_percent)
-        .image_resizing(images::percent, images::resized)
-        .image_cropping(images::cropped)
-        .interactive_image(move |key, view, window, cx| {
-            images::draw(document, key, view, window, cx)
-        })
+        .placeholder("「/」で、見出しや表などを入れられます")
+        .image(move |key, window, cx| images::draw(document, key, window, cx))
 }
 
 /// リンク先を選んでいる窓。
@@ -68,40 +62,6 @@ pub(crate) struct Paper {
     _events: Subscription,
 }
 
-/// 貼り付けは入力中の資料、ドロップはその位置に見えている資料だけが受け取る。
-#[derive(Default)]
-struct Papers(Vec<WeakEntity<Paper>>);
-impl Global for Papers {}
-
-/// ファイルは受け取れる欄が決まってから読み始める。
-pub fn receive_image(
-    at: Option<Point<Pixels>>,
-    read: impl FnOnce(u32) -> Request<Option<Picked>>,
-    cx: &mut App,
-) -> bool {
-    let Some(window) = cx.windows().first().copied() else {
-        return false;
-    };
-    window
-        .update(cx, |_, window, cx| {
-            let papers = cx.default_global::<Papers>().0.clone();
-            for paper in papers.into_iter().filter_map(|p| p.upgrade()) {
-                let editor = paper.read(cx).editor.clone();
-                if let Some(request) =
-                    editor.update(cx, |editor, cx| editor.receive_image(at, window, cx))
-                {
-                    let incoming = read(images::SIDE);
-                    paper.update(cx, |paper, cx| {
-                        paper.pick_image(request, Some(incoming), cx)
-                    });
-                    return true;
-                }
-            }
-            false
-        })
-        .unwrap_or(false)
-}
-
 impl EventEmitter<Focused> for Paper {}
 
 impl Focusable for Paper {
@@ -118,29 +78,15 @@ impl Paper {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let template = outline.read(cx).contents().is_template(id);
         let document = outline.read(cx).document_of(id).read(cx).doc();
-        let weak = cx.weak_entity();
-        let papers = &mut cx.default_global::<Papers>().0;
-        papers.retain(|paper| paper.upgrade().is_some());
-        papers.push(weak);
-        let editor = cx.new(|cx| {
-            editor(document, window, cx)
-                .live_markdown(egpui::page_editor::MarkdownLabels {
-                    list: "リスト".into(),
-                    style: "装飾".into(),
-                    bold: "太字".into(),
-                    strike: "取り消し線".into(),
-                    link: "リンク".into(),
-                    back: "戻る".into(),
-                })
-                .placeholder("書き始めるか、/ で挿入")
-        });
+        let editor = cx.new(|cx| editor(document, window, cx).hint_editing(template));
         let events = cx.subscribe_in(&editor, window, |paper, _, event, window, cx| match event {
             PageEditorEvent::Change | PageEditorEvent::Blur => cx.notify(),
             PageEditorEvent::Focus => cx.emit(Focused),
             PageEditorEvent::OpenLink(target) => paper.follow(target, cx),
             PageEditorEvent::PickLink => paper.pick_link(window, cx),
-            PageEditorEvent::FillImage(request) => paper.pick_image(*request, None, cx),
+            PageEditorEvent::PickImage => paper.pick_image(window, cx),
             _ => {}
         });
         let mut paper = Self {
@@ -205,18 +151,7 @@ impl Paper {
     fn follow(&self, target: &str, cx: &mut Context<Self>) {
         if is_address(target) {
             cx.open_url(target);
-        } else {
-            let id = if let Some(name) = target.strip_prefix("wiki:") {
-                let contents = self.outline.read(cx).contents();
-                contents
-                    .materials
-                    .iter()
-                    .find(|m| !m.folder && m.name() == name)
-                    .map(|m| m.entry.id)
-            } else {
-                Id::from_str_radix(target, 16).ok()
-            };
-            let Some(id) = id else { return };
+        } else if let Ok(id) = Id::from_str_radix(target, 16) {
             self.outline.update(cx, |outline, cx| {
                 // もう消した資料は開けない。
                 if outline.has(id) {
@@ -226,22 +161,17 @@ impl Paper {
         }
     }
 
-    /// 画像を選んでもらい、押した枠に入れる。
-    fn pick_image(
-        &mut self,
-        request: u64,
-        incoming: Option<Request<Option<Picked>>>,
-        cx: &mut Context<Self>,
-    ) {
+    /// 画像を選んでもらい、書いている所に入れる。
+    fn pick_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.outline
             .update(cx, |outline, cx| outline.refuse_image(None, cx));
-        let picking = images::pick(self.document, incoming, cx);
+        let picking = images::pick(self.document, window, cx);
         cx.spawn(async move |paper, cx| {
             let picked = picking.await;
             let _ = paper.update(cx, |paper, cx| match picked {
                 Ok(Some(key)) => paper
                     .editor
-                    .update(cx, |editor, cx| editor.fill_image(request, key, cx)),
+                    .update(cx, |editor, cx| editor.insert_image(key, cx)),
                 Ok(None) => {}
                 Err(why) => paper
                     .outline
@@ -275,12 +205,8 @@ impl Paper {
     /// 選んでいる字を、`target` へのリンクにする。
     fn link(&mut self, target: &str, cx: &mut Context<Self>) {
         self.linking = None;
-        let label = Id::from_str_radix(target, 16)
-            .ok()
-            .map(|id| self.outline.read(cx).name(id))
-            .unwrap_or_else(|| target.to_owned().into());
         self.editor
-            .update(cx, |editor, cx| editor.insert_link(target, &label, cx));
+            .update(cx, |editor, cx| editor.set_link(target, cx));
         cx.notify();
     }
 
@@ -366,9 +292,7 @@ impl Render for Paper {
             .size_full()
             .font(rare::full_font(Face::Gothic, cx))
             .text_color(cx.theme().text_primary)
-            .flex()
-            .flex_col()
-            .child(div().min_h_0().flex_1().child(self.editor.clone()))
+            .child(self.editor.clone())
             .child(self.link_dialog(cx))
     }
 }

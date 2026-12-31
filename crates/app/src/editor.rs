@@ -209,10 +209,7 @@ impl Editor {
         self.composing = None;
         let written = match &self.body {
             Body::Page(paper, _) => paper.update(cx, |paper, cx| paper.written(cx)),
-            _ => {
-                let text = self.value(cx);
-                (text != self.mirror.text()).then(|| text.to_owned())
-            }
+            _ => Some(self.value(cx).to_owned()).filter(|text| text != self.mirror.text()),
         };
         if let Some(text) = written {
             // 元に戻した文とやり直した文は、書いたときに数えてある。

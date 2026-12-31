@@ -275,43 +275,6 @@ fn storage_key(key: &str) -> String {
     format!("{PREFIX}{key}")
 }
 
-/// 貼り付けかドロップで、資料が受け取れたときだけ通常のテキスト貼り付けを止める。
-#[wasm_bindgen]
-pub fn receive_image(read: js_sys::Function, x: Option<f32>, y: Option<f32>) -> bool {
-    let Some(app) = APP.with_borrow(Clone::clone) else {
-        return false;
-    };
-    let at = x.zip(y).map(|(x, y)| gpui::point(gpui::px(x), gpui::px(y)));
-    app.try_update(|cx| {
-        fuminel_app::receive_image(
-            at,
-            |side| match read.call1(&JsValue::NULL, &side.into()) {
-                Ok(value) => picked(Promise::resolve(&value)),
-                Err(err) => Box::pin(async move { Err(message(err)) }),
-            },
-            cx,
-        )
-    })
-    .unwrap_or(false)
-}
-
-fn picked(promise: Promise) -> Request<Option<Picked>> {
-    let picking = JsFuture::from(promise);
-    Box::pin(async move {
-        let picked = picking.await.map_err(message)?;
-        if picked.is_undefined() {
-            return Ok(None);
-        }
-        let picked = js_sys::Array::from(&picked);
-        let side = |at| picked.get(at).as_f64().unwrap_or_default() as u32;
-        Ok(Some(Picked {
-            bytes: bytes(picked.get(0)).unwrap_or_default(),
-            width: side(1),
-            height: side(2),
-        }))
-    })
-}
-
 impl Host for Browser {
     fn read(&self, prefix: &str) -> ReadRequest {
         parts(self.disk.read(prefix))
@@ -438,7 +401,20 @@ impl Host for Browser {
     }
 
     fn pick_image(&self, side: u32) -> Request<Option<Picked>> {
-        picked(self.image.pick(side))
+        let picking = JsFuture::from(self.image.pick(side));
+        Box::pin(async move {
+            let picked = picking.await.map_err(message)?;
+            if picked.is_undefined() {
+                return Ok(None);
+            }
+            let picked = js_sys::Array::from(&picked);
+            let side = |at| picked.get(at).as_f64().unwrap_or_default() as u32;
+            Ok(Some(Picked {
+                bytes: bytes(picked.get(0)).unwrap_or_default(),
+                width: side(1),
+                height: side(2),
+            }))
+        })
     }
 
     fn decode_image(&self, image: Vec<u8>) -> Request<BgraImage> {

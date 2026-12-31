@@ -21,10 +21,8 @@ use crate::{
     display::Display,
     document::Document,
     frame::is_compact,
-    page,
     rename::Rename,
     scroll::stop_at_ends,
-    tree,
 };
 
 /// 章と話に付ける印。
@@ -405,18 +403,14 @@ impl Outline {
         if let Some(from) = from {
             let title = self.contents.entry(from).map(|entry| entry.title.clone());
             self.set_title(id, title.unwrap_or_default().into(), cx);
-            self.copy_page(from, id, cx);
+            self.copy_text(from, id, cx);
         }
         id
     }
 
-    /// 自作テンプレートと資料の間で、保存済みの文だけを写す。
-    pub fn copy_page(&mut self, from: Id, to: Id, cx: &mut Context<Self>) {
+    /// 資料かテンプレートの文を写す。写したあとは、別々に書ける。
+    pub fn copy_text(&mut self, from: Id, to: Id, cx: &mut Context<Self>) {
         let text = self.document_of(from).read(cx).replica().text(from);
-        let text = page::to_template(&text);
-        if text.is_empty() {
-            return;
-        }
         let document = self.document_of(to).clone();
         self.change_in(document, cx, |document, cx| {
             let mut mirror = Mirror::new(to, document.replica());
@@ -776,22 +770,22 @@ impl Outline {
         self.with_field(id, place, row)
     }
 
-    /// `more` は章の中に並べるとき、その下にまだ話があるか。話だけをピン留めしたときは `None`。
+    /// `indent` は、章の中に並べるときの字下げ。
     fn episode_row(
         &self,
         episode: &Episode,
         place: Place,
         name: SharedString,
-        more: Option<bool>,
+        indent: bool,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().text_muted;
         let id = episode.entry.id;
         let selected = self.selected == Some(id);
-        let row = ListRow::new(("episode", id));
-        let mut row = tree::row(row, more.as_slice())
+        let mut row = ListRow::new(("episode", id))
             .selected(selected && self.chapter.is_none())
+            .pl(px(if indent { 24. } else { 6. }))
             .on_click(cx.listener(move |outline, event: &ClickEvent, window, cx| {
                 if event.click_count() == 2 {
                     outline.start_rename(id, place, window, cx);
@@ -860,13 +854,11 @@ impl Outline {
             }
             rows.push(self.chapter_row(chapter, Place::Contents, name, folded, cx));
             if !folded {
-                let mut episodes = episodes.into_iter();
-                while let Some((episode, name)) = episodes.next() {
+                for (episode, name) in episodes {
                     if self.reveal == Some(episode.entry.id) {
                         new = Some(rows.len());
                     }
-                    let more = Some(episodes.len() > 0);
-                    rows.push(self.episode_row(episode, Place::Contents, name, more, compact, cx));
+                    rows.push(self.episode_row(episode, Place::Contents, name, true, compact, cx));
                 }
             }
         }
@@ -884,12 +876,11 @@ impl Outline {
                 let name = chapter_name(index, chapter);
                 rows.push(self.chapter_row(chapter, place, name, !open, cx));
             }
-            for (index, episode) in chapter.episodes.iter().enumerate() {
+            for episode in &chapter.episodes {
                 // 開いた章の中に出した話は、二重に出さない。
                 if open || episode.entry.pinned {
                     let name = episode_name(number, episode);
-                    let more = open.then_some(index + 1 < chapter.episodes.len());
-                    rows.push(self.episode_row(episode, place, name, more, compact, cx));
+                    rows.push(self.episode_row(episode, place, name, open, compact, cx));
                 }
                 number += 1;
             }
