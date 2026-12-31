@@ -143,6 +143,7 @@
 | 資料とテンプレートの編集面、見出しの行頭で直接編集できる記号、引用符と縦線、リンクの色と下線、選択中の装飾、画像枠と説明、表とチェックリスト | `desk.rs`・`editor.rs`・`paper.rs` | 対応済み | `PageEditor::live_markdown`・`PageWords` |
 | 「/」「／」の挿入メニューと、見出し・リスト・装飾・画像幅の選択肢（資料とテンプレート共通） | `paper.rs`・`images.rs` | 対応済み | `PageEditor::image_slots`・`PageEditor::image_sizes`・`ImageSize`・`MarkdownLabels`・`PopupMenuItem` |
 | 画像の空枠、貼り付け・ドロップ、空枠と画像の本文幅に対する割合の調整、拡大表示と閉じる操作 | `paper.rs`・`images.rs` | 対応済み | `PageEditor::interactive_image`・`PageEditor::receive_image`・`PageEditor::image_resizing`・`PageImage`・`PictureView`・`Dialog` |
+| 画像の差し替えボタンと説明欄からのキー操作 | `paper.rs`・`images.rs` | 対応済み | `PageEditor`・`PageEditorEvent::FillImage`・`PageWords`・`IconButton` |
 | 画像のはさみ、切り抜き範囲の移動と四隅の調整、比率の選択、元に戻す、キャンセルと確定 | `paper.rs`・`images.rs` | 対応済み | `PageEditor::image_cropping`・`CropArea`・`IconButton`・`Dialog`・`Button` |
 | 資料のリンク先を選ぶ窓 | `paper.rs` の `link_dialog` | 対応済み | `Dialog`・`form::Input`・`ListRow`・`PanelNote` |
 | フォルダの一覧表 | `table.rs` | 対応済み | `DataTable` |

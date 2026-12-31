@@ -178,6 +178,7 @@ pub fn open(host: impl Host + 'static, cx: &mut App) -> Task<gpui::Result<()>> {
         image: "画像".into(),
         insert_image: "ここに画像を挿入".into(),
         image_caption: "画像の説明".into(),
+        replace_image: "画像を変更".into(),
         crop_image: "切り抜き".into(),
         free_crop: "自由".into(),
         reset_crop: "元に戻す".into(),

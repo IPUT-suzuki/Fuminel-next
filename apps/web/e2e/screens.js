@@ -363,6 +363,10 @@ const scenes = {
     await shoot(page, 'picture-quote')
     await page.mouse.move(937, 200)
     await shoot(page, 'picture-size', null)
+    if (wants('picture-replace')) {
+      await page.mouse.move(885, 105)
+      await shoot(page, 'picture-replace', null)
+    }
     await resizeHarbor(page)
     await shoot(page, 'picture-resized')
     await press(page, [680, 180])

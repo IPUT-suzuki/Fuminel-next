@@ -173,6 +173,8 @@ flowchart LR
     slot -->|そのまま保存・画像を選ぶ・貼り付け・ドロップ| page
     page -->|画像を貼り付け・ドロップ| page
     page -->|画像の左右をドラッグ・キーで幅を調整| page
+    page -->|画像を変更・説明欄でAlt＋Shift＋Enter| replaceImage[画像ファイルを選ぶ]
+    replaceImage -->|選択して差し替え・キャンセル| page
     page -->|画像の右上のはさみ| crop[切り抜き]
     crop -->|比率を選ぶ・四隅や枠をドラッグ・元に戻す| crop
     crop -->|確定・キャンセル・Esc| page
@@ -248,7 +250,8 @@ flowchart LR
 | <img src="screens/material-image-sizes.png" width="420" alt="本文の幅に対する画像の割合を選ぶ"> | **画像枠の幅を選ぶ**（`material-image-sizes`）<br>コード：`images.rs`・egpui の `PageEditor`<br><br>資料でもテンプレートでも「画像」の右にある「›」から、本文の幅の25%、50%、75%、100%を選べる。テンプレートから作った資料にも空枠と幅が引き継がれる。 |
 | <img src="screens/material-image.png" width="420" alt="空の画像枠と説明欄"> | **画像の挿入**（`material-image`）<br>コード：`paper.rs` の `pick_image`・`receive_image`、`images.rs`<br><br>幅を選ぶと空枠が入る。画像を入れる前でも左右のつまみやキーで幅を変えて保存できる。画像を入れても指定した幅が引き継がれる。「ここに画像を挿入」を押すか、説明欄で Alt＋Enter を押すと画像を選べる。画像を貼り付けたりドロップしたりすると、その行の空枠に入る。空枠がない行にも挿入できる。 |
 | <img src="screens/picture-quote.png" width="420" alt="写真と引用符のある文、下線付きリンク"> | **写真と引用のある資料**（`picture-quote`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>画像は元の縦横比で表示する。空枠を使わずに貼り付けると、幅は本文の75%になる。「/」から引用を選ぶか、行頭に `>` または `＞` と空白を打つと、薄い縦線と引用符が付く。リンクは青みを抑えた文字と下線で示す。 |
-| <img src="screens/picture-size.png" width="420" alt="画像の左右のつまみと本文幅に対する割合"> | **画像の幅を調整する**（`picture-size`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>空枠や画像にポインターを置くと、左右のつまみと現在の割合が見える。画像には右上に切り抜き用のはさみも出る。左右どちらからでもドラッグできる。説明欄では Alt（Mac は Option）と ＋ または － で調整し、Alt＋0 で75%に戻す。20〜100%の範囲で5%ずつ変わる。 |
+| <img src="screens/picture-size.png" width="420" alt="画像の左右のつまみと本文幅に対する割合"> | **画像の幅を調整する**（`picture-size`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>空枠や画像にポインターを置くと、左右のつまみと現在の割合が見える。画像の右上には「画像を変更」と「切り抜き」も出る。左右どちらからでもドラッグできる。説明欄では Alt（Mac は Option）と ＋ または － で調整し、Alt＋0 で75%に戻す。20〜100%の範囲で5%ずつ変わる。 |
+| <img src="screens/picture-replace.png" width="420" alt="はさみの左にある画像を変更ボタン"> | **画像を変更する**（`picture-replace`）<br>コード：egpui の `PageEditor`・`paper.rs` の `pick_image`<br><br>画像にポインターを置き、はさみの左の丸い矢印を押す。説明欄で Alt＋Shift＋Enter（Mac は Option＋Shift＋Enter）を押しても選べる。幅と説明はそのままで、新しい画像の全体が入る。選択をやめると元の画像が残る。差し替えを取り消すと、切り抜き範囲も元に戻る。 |
 | <img src="screens/picture-resized.png" width="420" alt="同じ写真を本文の半分の幅で表示"> | **幅を変えた画像**（`picture-resized`）<br>コード：`images.rs`<br><br>元の画像はそのまま残り、幅の割合は貼った場所ごとに保存する。本文の幅が変わると、画像も同じ割合で大きさが変わる。極端に縦長の画像は本文幅の3倍の高さまでに収める。 |
 | <img src="screens/picture-crop.png" width="420" alt="正方形の枠を灯台に合わせる"> | **切り抜き**（`picture-crop`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>画像の右上のはさみで開く。比率は自由、1:1、4:3、16:9から選べる。四隅を引くと大きさが変わり、枠の中を引くと位置が変わる。「確定」で反映し、「キャンセル」か Esc で変更を破棄する。 |
 | <img src="screens/picture-cropped.png" width="420" alt="灯台を中心に正方形に切り抜いた写真"> | **切り抜いた画像**（`picture-cropped`）<br>コード：`images.rs`<br><br>本文には選んだ範囲だけを表示する。表示範囲は貼った場所ごとに保存する。もう一度はさみを押して「元に戻す」→「確定」で元画像の全体に戻る。 |

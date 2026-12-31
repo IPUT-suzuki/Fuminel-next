@@ -143,6 +143,47 @@ const tests = {
     assert.equal(await page.locator('#status').count(), 0)
   },
 
+  async '資料の画像を変更しても幅と説明が残り、取り消すと切り抜きも戻る'({ page }) {
+    await insertHarbor(page)
+    await type(page, 409, 372, '港の風景')
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('航路')
+    await resizeHarbor(page)
+    await cropHarbor(page)
+    await page.mouse.click(882, 558)
+    await until('切り抜き済みの画像', () => kept(page, '#p50#c2000,1000,6500,10000) 港の風景'))
+    const original = await shown(page, 340)
+    const choose = async (press) => {
+      const [picker] = await Promise.all([page.waitForEvent('filechooser', { timeout: 8000 }), press()])
+      return picker
+    }
+    // 説明欄から選択を始めてやめても、元の写真が残る。
+    await page.mouse.click(375, 460)
+    await page.waitForTimeout(300)
+    const cancel = await choose(() => page.keyboard.press('Alt+Shift+Enter'))
+    await cancel.setFiles([])
+    await page.waitForTimeout(500)
+    assert.equal(await shown(page, 340), original)
+    await page.keyboard.press('ArrowRight')
+    const png = await page.evaluate(() => {
+      const canvas = Object.assign(document.createElement('canvas'), { width: 480, height: 360 })
+      const pen = canvas.getContext('2d')
+      pen.fillStyle = '#356b8e'
+      pen.fillRect(0, 0, 480, 360)
+      return canvas.toDataURL().split(',')[1]
+    })
+    await page.mouse.move(795, 105)
+    await page.waitForTimeout(500)
+    const picker = await choose(() => page.mouse.click(795, 105, { delay: 100 }))
+    await picker.setFiles({ name: 'sea.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+    await until('新しい画像の幅と説明', () => kept(page, '-480x360#p50) 港の風景'))
+    const changed = await shown(page, 340)
+    assert.match(changed, /^!\[港の風景\]\(\w+-480x360#p50\)\n航路$/)
+    await shortcut(page, 'z')
+    await page.waitForTimeout(500)
+    assert.equal(await shown(page, 340), original)
+  },
+
   async '資料の画像の幅を変えて開き直し、拡大しても説明と引用が残る'({ page, shot }) {
     await insertHarbor(page)
     await type(page, 409, 372, '夜明け前の港')
