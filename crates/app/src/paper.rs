@@ -42,9 +42,11 @@ pub(crate) fn editor(
         .max_width(px(WIDTH))
         .padding(px(top), px(120.))
         .image_sizes(images::SIZES)
+        .image_slots(images::slot_percent)
         .image_resizing(images::percent, images::resized)
-        .interactive_image(move |key, width, window, cx| {
-            images::draw(document, key, width, window, cx)
+        .image_cropping(images::cropped)
+        .interactive_image(move |key, view, window, cx| {
+            images::draw(document, key, view, window, cx)
         })
 }
 
@@ -122,13 +124,7 @@ impl Paper {
         papers.retain(|paper| paper.upgrade().is_some());
         papers.push(weak);
         let editor = cx.new(|cx| {
-            let editor = editor(document, window, cx);
-            let editor = if document == fuminel_sync::LIBRARY {
-                editor
-            } else {
-                editor.simple_image_slot()
-            };
-            editor
+            editor(document, window, cx)
                 .live_markdown(egpui::page_editor::MarkdownLabels {
                     list: "リスト".into(),
                     style: "装飾".into(),

@@ -110,7 +110,7 @@
 | 名前を入力する欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
 | 資料が無いとき・当たりが無いときの文 | `render` | 対応済み | `PanelNote` |
 | 「テンプレート」の見出し、白紙を足すボタン、行 | `render`・`templates` | 対応済み | `PanelHeading`・`IconButton`・`ListRow` |
-| ページの画像の描画、縦横比を保った表示、読めるまでの枠と文 | `images.rs` `draw` | 対象外 | 画像は `canvas` に描く。見えた所だけを読むため |
+| ページの画像の描画、縦横比を保った表示、切り抜き範囲の描画、読めるまでの枠と文 | `images.rs` `draw` | 対象外 | 画像は `canvas` に描く。見えた所だけを読むため |
 
 ## バージョン（`crates/app/src/versions.rs`）
 
@@ -141,8 +141,9 @@
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
 | 本文の右クリックのメニューの「資料「…」を開く」 | `editor.rs` `mentioned` | 対応済み | `TextInput` の `menu_items`・`text_menu` |
 | 資料とテンプレートの編集面、見出しの行頭で直接編集できる記号、引用符と縦線、リンクの色と下線、選択中の装飾、画像枠と説明、表とチェックリスト | `desk.rs`・`editor.rs`・`paper.rs` | 対応済み | `PageEditor::live_markdown`・`PageWords` |
-| 「/」「／」の挿入メニューと、見出し・リスト・装飾・テンプレートの画像幅の選択肢 | `paper.rs`・`images.rs` | 対応済み | `PageEditor::simple_image_slot`・`PageEditor::image_sizes`・`ImageSize`・`MarkdownLabels`・`PopupMenuItem` |
-| 画像の空枠、貼り付け・ドロップ、本文幅に対する割合の調整、拡大表示と閉じる操作 | `paper.rs`・`images.rs` | 対応済み | `PageEditor::interactive_image`・`PageEditor::receive_image`・`PageEditor::image_resizing`・`PageImage`・`Dialog` |
+| 「/」「／」の挿入メニューと、見出し・リスト・装飾・画像幅の選択肢（資料とテンプレート共通） | `paper.rs`・`images.rs` | 対応済み | `PageEditor::image_slots`・`PageEditor::image_sizes`・`ImageSize`・`MarkdownLabels`・`PopupMenuItem` |
+| 画像の空枠、貼り付け・ドロップ、空枠と画像の本文幅に対する割合の調整、拡大表示と閉じる操作 | `paper.rs`・`images.rs` | 対応済み | `PageEditor::interactive_image`・`PageEditor::receive_image`・`PageEditor::image_resizing`・`PageImage`・`PictureView`・`Dialog` |
+| 画像のはさみ、切り抜き範囲の移動と四隅の調整、比率の選択、元に戻す、キャンセルと確定 | `paper.rs`・`images.rs` | 対応済み | `PageEditor::image_cropping`・`CropArea`・`IconButton`・`Dialog`・`Button` |
 | 資料のリンク先を選ぶ窓 | `paper.rs` の `link_dialog` | 対応済み | `Dialog`・`form::Input`・`ListRow`・`PanelNote` |
 | フォルダの一覧表 | `table.rs` | 対応済み | `DataTable` |
 | 縦書きの書体を読み込んでいる間と、読み込めなかったときの文 | `vertical.rs` `render` | 対応済み | `PanelNote` |

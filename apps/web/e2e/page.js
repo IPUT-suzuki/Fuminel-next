@@ -112,6 +112,9 @@ export async function insertHarbor(page) {
   await key('Enter')
   await page.keyboard.insertText('/')
   for (let i = 0; i < 4; i++) await key('ArrowDown')
+  await key('ArrowRight')
+  await key('ArrowDown')
+  await key('ArrowDown')
   let opened = 0
   page.on('filechooser', () => opened++)
   await key('Enter')
@@ -130,6 +133,28 @@ export async function resizeHarbor(page) {
   await page.mouse.move(847, 200, { steps: 10 })
   await page.mouse.up()
   await until('縦横比を保って本文幅の50%で保存', () => kept(page, '-960x480#p50)'))
+}
+
+/** 本文幅の半分にした写真の右上から、切り抜きを開く。 */
+export async function openCrop(page) {
+  await page.mouse.move(823, 105)
+  await page.waitForTimeout(300)
+  await page.mouse.click(823, 105, { delay: 100 })
+  await page.waitForTimeout(500)
+}
+
+/** 正方形の左上を縮めてから、枠を灯台の方へ移す。 */
+export async function cropHarbor(page) {
+  await openCrop(page)
+  await page.mouse.click(262, 559)
+  await page.waitForTimeout(400)
+  for (const [x, y, dx, dy] of [[375, 175, 35, 35], [550, 340, -70, 0]]) {
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + dx, y + dy, { steps: 10 })
+    await page.mouse.up()
+    await page.waitForTimeout(300)
+  }
 }
 
 /** 用意した画像枠に、実際のファイル選択を通して横長の見本を入れる。 */

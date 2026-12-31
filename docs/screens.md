@@ -167,13 +167,16 @@ flowchart LR
     slash -->|見出し・リスト・装飾| choices[種類を選ぶ]
     choices -->|選択| page
     slash -->|引用・表・区切り線| page
-    slash -->|資料の画像| slot[画像の空枠]
-    slash -->|テンプレートの画像| frames[本文幅に対する割合を選ぶ]
-    frames -->|割合を指定| slot
+    slash -->|画像| frames[本文幅に対する割合を選ぶ]
+    frames -->|割合を指定| slot[画像の空枠]
+    slot -->|左右をドラッグ・キーで幅を調整| slot
     slot -->|そのまま保存・画像を選ぶ・貼り付け・ドロップ| page
     page -->|画像を貼り付け・ドロップ| page
     page -->|画像の左右をドラッグ・キーで幅を調整| page
-    page -->|画像を押す| preview[画像の拡大表示]
+    page -->|画像の右上のはさみ| crop[切り抜き]
+    crop -->|比率を選ぶ・四隅や枠をドラッグ・元に戻す| crop
+    crop -->|確定・キャンセル・Esc| page
+    page -->|画像を押す| preview[元画像の拡大表示]
     preview -->|画像・背景・×・Esc| page
     slash -->|リンク| destination[リンク先を選ぶ]
     destination -->|選択・閉じる| page
@@ -238,16 +241,18 @@ flowchart LR
 | <img src="screens/material-new.png" width="420" alt="空の資料と自作テンプレート"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` の `menu`<br><br>テンプレートがあるときは「空の資料」と自分で作ったテンプレートから選べる。 |
 | <img src="screens/material-template.png" width="420" alt="見出しを用意したテンプレート"> | **テンプレートのタブ**（`material-template`）<br>コード：`materials.rs`・`paper.rs`<br><br>「テンプレート」の＋で白紙が開く。名前を付け、見出しや画像枠などを用意する。テンプレートから作った資料は、元のテンプレートと別々に編集できる。 |
 | <img src="screens/material-page.png" width="420" alt="見出しと本文、チェックリストのある資料"> | **資料のタブ**（`material-page`）<br>コード：`editor.rs`・`paper.rs`・`page.rs`<br><br>白紙にそのまま書き始める。Markdown の記号を打つと、見出しや太字などをその場で表示する。チェックボックスは押すと切り替わる。表示の設定にかかわらず横書き。 |
-| <img src="screens/material-slash.png" width="420" alt="スラッシュで開いた挿入メニュー"> | **挿入メニュー**（`material-slash`）<br>コード：`paper.rs`・egpui の `PageEditor`<br><br>「/」「／」で開く。見出し、リスト、装飾は右の「›」から種類を選べる。引用、表、区切り線、画像の空枠はその場で入る。テンプレートでは画像の幅も選べる。Esc で閉じるとスラッシュを文字として残す。 |
+| <img src="screens/material-slash.png" width="420" alt="スラッシュで開いた挿入メニュー"> | **挿入メニュー**（`material-slash`）<br>コード：`paper.rs`・egpui の `PageEditor`<br><br>「/」「／」で開く。見出し、リスト、装飾、画像は右の「›」から種類や幅を選べる。引用、表、区切り線はその場で入る。Esc で閉じるとスラッシュを文字として残す。 |
 | <img src="screens/material-headings.png" width="420" alt="見出しの大きさを選ぶ"> | **種類を選ぶ**（`material-headings`）<br>コード：egpui の `PageEditor`<br><br>ポインターを置くか押すと、記号を添えた選択肢が開く。上下キーで選び、右キーで次へ、左キーで前へ、Enter で決定。狭い窓では「戻る」で前の一覧へ戻れる。 |
 | <img src="screens/material-heading.png" width="420" alt="中見出しの行頭でシャープを2つ編集している様子"> | **見出しを編集する**（`material-heading`）<br>コード：egpui の `PageEditor`<br><br>行頭で `#`、`##`、`###` に続けて空白を打つと見出しになる。編集中の行では、行頭の `#` を直接増減して大きさを変えられる。記号と空白を消すと本文に戻る。別の行へ移ると記号は隠れる。 |
 | <img src="screens/material-link.png" width="420" alt="資料の名前かアドレスでリンク先を選ぶ"> | **リンク先を選ぶ**（`material-link`）<br>コード：`paper.rs` の `link_dialog`<br><br>挿入メニューの「リンク」から、ほかの資料かウェブのアドレスを選べる。本文に `[[港町]]` と直接書いた場合は、押したときに同名の資料を探して開く。 |
-| <img src="screens/material-image-sizes.png" width="420" alt="テンプレートの画像の幅を選ぶ"> | **テンプレートの画像枠**（`material-image-sizes`）<br>コード：`images.rs`・egpui の `PageEditor`<br><br>テンプレートでは「画像」の右にある「›」から、本文の幅に対する割合を選べる。テンプレートから作った資料にも空枠と幅が引き継がれる。 |
-| <img src="screens/material-image.png" width="420" alt="空の画像枠と説明欄"> | **画像の挿入**（`material-image`）<br>コード：`paper.rs` の `pick_image`・`receive_image`、`images.rs`<br><br>「/」で「画像」を選ぶか「/画像」と入力して Enter を押すと、空枠が入る。そのまま保存できる。「ここに画像を挿入」を押すか、説明欄で Alt＋Enter を押すと画像を選べる。画像を貼り付けたりドロップしたりすると、その行の空枠に入る。空枠がない行にも挿入できる。 |
-| <img src="screens/picture-quote.png" width="420" alt="写真と引用符のある文、下線付きリンク"> | **写真と引用のある資料**（`picture-quote`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>画像は元の縦横比で、初めは本文幅の75%で表示する。「/」から引用を選ぶか、行頭に `>` または `＞` と空白を打つと、薄い縦線と引用符が付く。リンクは青みを抑えた文字と下線で示す。 |
-| <img src="screens/picture-size.png" width="420" alt="画像の左右のつまみと本文幅に対する割合"> | **画像の幅を調整する**（`picture-size`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>画像にポインターを置くと、左右のつまみと現在の割合が見える。左右どちらからでもドラッグできる。説明欄では Alt（Mac は Option）と ＋ または － で調整し、Alt＋0 で75%に戻す。20〜100%の範囲で5%ずつ変わる。 |
+| <img src="screens/material-image-sizes.png" width="420" alt="本文の幅に対する画像の割合を選ぶ"> | **画像枠の幅を選ぶ**（`material-image-sizes`）<br>コード：`images.rs`・egpui の `PageEditor`<br><br>資料でもテンプレートでも「画像」の右にある「›」から、本文の幅の25%、50%、75%、100%を選べる。テンプレートから作った資料にも空枠と幅が引き継がれる。 |
+| <img src="screens/material-image.png" width="420" alt="空の画像枠と説明欄"> | **画像の挿入**（`material-image`）<br>コード：`paper.rs` の `pick_image`・`receive_image`、`images.rs`<br><br>幅を選ぶと空枠が入る。画像を入れる前でも左右のつまみやキーで幅を変えて保存できる。画像を入れても指定した幅が引き継がれる。「ここに画像を挿入」を押すか、説明欄で Alt＋Enter を押すと画像を選べる。画像を貼り付けたりドロップしたりすると、その行の空枠に入る。空枠がない行にも挿入できる。 |
+| <img src="screens/picture-quote.png" width="420" alt="写真と引用符のある文、下線付きリンク"> | **写真と引用のある資料**（`picture-quote`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>画像は元の縦横比で表示する。空枠を使わずに貼り付けると、幅は本文の75%になる。「/」から引用を選ぶか、行頭に `>` または `＞` と空白を打つと、薄い縦線と引用符が付く。リンクは青みを抑えた文字と下線で示す。 |
+| <img src="screens/picture-size.png" width="420" alt="画像の左右のつまみと本文幅に対する割合"> | **画像の幅を調整する**（`picture-size`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>空枠や画像にポインターを置くと、左右のつまみと現在の割合が見える。画像には右上に切り抜き用のはさみも出る。左右どちらからでもドラッグできる。説明欄では Alt（Mac は Option）と ＋ または － で調整し、Alt＋0 で75%に戻す。20〜100%の範囲で5%ずつ変わる。 |
 | <img src="screens/picture-resized.png" width="420" alt="同じ写真を本文の半分の幅で表示"> | **幅を変えた画像**（`picture-resized`）<br>コード：`images.rs`<br><br>元の画像はそのまま残り、幅の割合は貼った場所ごとに保存する。本文の幅が変わると、画像も同じ割合で大きさが変わる。極端に縦長の画像は本文幅の3倍の高さまでに収める。 |
-| <img src="screens/picture-preview.png" width="420" alt="写真を拡大して表示"> | **画像の拡大表示**（`picture-preview`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>画像を押すか、説明欄で Alt（Mac は Option）と Enter を押すと、元の比率で全体が見える。画像・背景・右上の×を押すか、Esc で閉じる。 |
+| <img src="screens/picture-crop.png" width="420" alt="正方形の枠を灯台に合わせる"> | **切り抜き**（`picture-crop`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>画像の右上のはさみで開く。比率は自由、1:1、4:3、16:9から選べる。四隅を引くと大きさが変わり、枠の中を引くと位置が変わる。「確定」で反映し、「キャンセル」か Esc で変更を破棄する。 |
+| <img src="screens/picture-cropped.png" width="420" alt="灯台を中心に正方形に切り抜いた写真"> | **切り抜いた画像**（`picture-cropped`）<br>コード：`images.rs`<br><br>本文には選んだ範囲だけを表示する。表示範囲は貼った場所ごとに保存する。もう一度はさみを押して「元に戻す」→「確定」で元画像の全体に戻る。 |
+| <img src="screens/picture-preview.png" width="420" alt="写真を拡大して表示"> | **画像の拡大表示**（`picture-preview`）<br>コード：egpui の `PageEditor`・`images.rs`<br><br>画像を押すか、説明欄で Alt（Mac は Option）と Enter を押すと、切り抜いた後でも元画像の全体が見える。画像・背景・右上の×を押すか、Esc で閉じる。 |
 | <img src="screens/material-cells.png" width="420" alt="資料の本文中で表を編集する"> | **資料に入れた表**（`material-cells`）<br>コード：egpui の `PageEditor`<br><br>「表」で3行3列の表が入る。Tab で隣のマスに移動する。左のつまみを押すと行や列を増減できる。 |
 | <img src="screens/material-mention.png" width="420" alt="本文から資料を開く"> | **本文から資料を開く**（`material-mention`）<br>コード：`editor.rs` `mentioned`<br><br>本文の中の、資料と同じ名前を右クリックすると、その資料を開ける。本文は変わらない。 |
 | <img src="screens/material-table.png" width="420" alt="フォルダの一覧表"> | **フォルダの一覧表**（`material-table`）<br>コード：`table.rs`<br><br>フォルダの中の資料を、その中のフォルダの分も1つの表に並べる。資料名を表示し、保存済みの項目があれば列に加える。見出しを押すと並べ替え、行を押すとその資料が開く。見せるだけで、表の中では書き換えられない。 |

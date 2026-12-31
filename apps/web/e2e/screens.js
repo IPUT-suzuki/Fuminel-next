@@ -13,7 +13,7 @@ import { mkdir } from 'node:fs/promises'
 import jsqr from 'jsqr'
 import { chromium } from 'playwright'
 import * as cloud from './cloud.js'
-import { ARGS, begin, insertHarbor, resizeHarbor, kept, logIn, ready, root, serve, servers, shortcut, type, until } from './page.js'
+import { ARGS, begin, cropHarbor, insertHarbor, resizeHarbor, kept, logIn, ready, root, serve, servers, shortcut, type, until } from './page.js'
 
 const folder = `${root}docs/screens/`
 const wanted = process.argv.slice(2)
@@ -279,15 +279,6 @@ const scenes = {
     await type('## 次に調べること')
     await key('Enter')
     await shoot(page, 'material-template')
-    if (wants('material-image-sizes')) {
-      await type('/')
-      for (let i = 0; i < 4; i++) await key('ArrowDown')
-      await key('ArrowRight')
-      await shoot(page, 'material-image-sizes')
-      await key('Escape')
-      await key('Escape')
-      await key('Backspace')
-    }
     await press(page, ADD.material)
     await shoot(page, 'material-new', null)
     await press(page, [280, 150])
@@ -318,8 +309,13 @@ const scenes = {
     await escape(page)
     await type('/')
     for (let i = 0; i < 4; i++) await key('ArrowDown')
+    await key('ArrowRight')
+    await shoot(page, 'material-image-sizes')
+    await key('ArrowDown')
+    await key('ArrowDown')
     await key('Enter')
-    await shoot(page, 'material-image')
+    await page.mouse.move(936, 374)
+    await shoot(page, 'material-image', null)
     await key('Enter')
     await type('/')
     for (let i = 0; i < 5; i++) await key('ArrowDown')
@@ -372,6 +368,11 @@ const scenes = {
     await press(page, [680, 180])
     await shoot(page, 'picture-preview')
     await escape(page)
+    await cropHarbor(page)
+    await shoot(page, 'picture-crop', null)
+    await press(page, [882, 558])
+    await until('切り抜いた範囲', () => kept(page, '#p50#c2000,1000,6500,10000)'))
+    await shoot(page, 'picture-cropped')
   },
 
   async narrow(url) {

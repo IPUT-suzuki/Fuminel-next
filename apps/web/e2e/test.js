@@ -12,7 +12,7 @@ import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import * as playwright from 'playwright'
 import * as cloud from './cloud.js'
-import { ARGS, begin, fillHarbor, insertHarbor, resizeHarbor, kept, logIn, ready, root, serve, servers, shortcut, type, until } from './page.js'
+import { ARGS, begin, fillHarbor, cropHarbor, insertHarbor, openCrop, resizeHarbor, kept, logIn, ready, root, serve, servers, shortcut, type, until } from './page.js'
 
 const shots = `${root}target/e2e/`
 
@@ -179,6 +179,71 @@ const tests = {
     assert.match(await shown(page), /!\[夜明け前の港\]\(\w+-960x480#p50\)\n> 灯りが消えたら、北へ向かえ。/)
   },
 
+  async '資料の画像を25%の空枠で置き、端を引いて開き直してから画像を選べる'({ page }) {
+    await begin(page)
+    await page.mouse.click(19, 97)
+    await page.waitForTimeout(500)
+    await type(page, 238, 98, '写真')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(500)
+    let opened = 0
+    page.on('filechooser', () => opened++)
+    await page.keyboard.insertText('/画像')
+    await page.waitForTimeout(200)
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.press('Enter')
+    await until('本文幅の25%の空枠', () => kept(page, '!(#p25) '))
+    await page.mouse.move(757, 135)
+    await page.mouse.down()
+    await page.mouse.move(793, 135, { steps: 10 })
+    await page.mouse.up()
+    await until('端を引いて35%に変更', () => kept(page, '!(#p35) '))
+    assert.equal(opened, 0)
+    await page.reload()
+    await ready(page)
+    await resume(page)
+    await page.mouse.click(19, 97)
+    await page.waitForTimeout(600)
+    await page.mouse.click(130, 138)
+    await page.waitForTimeout(1000)
+    await fillHarbor(page, 680, 130)
+    await until('画像を選んでも35%のまま', () => kept(page, '-960x480#p35)'))
+    assert.equal(opened, 1)
+  },
+
+  async '資料の画像の切り抜きは確定時だけ反映され、元の写真に戻せる'({ page }) {
+    await insertHarbor(page)
+    await type(page, 409, 372, '夜明け前の港')
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText('航路')
+    await resizeHarbor(page)
+    const original = await shown(page, 340)
+    assert.match(original, /-960x480#p50\)\n航路$/)
+    await page.keyboard.press('ArrowRight')
+    const shore = () => page.screenshot({ clip: { x: 1040, y: 410, width: 24, height: 24 } })
+    const closed = await shore()
+    await cropHarbor(page)
+    await page.mouse.click(882, 558)
+    await until('枠を縮めて移した範囲', () => kept(page, '#p50#c2000,1000,6500,10000) 夜明け前の港'))
+    await page.waitForTimeout(500)
+    assert((await shore()).equals(closed), '切り抜きの下に拡大表示が残らない')
+    const cropped = original.replace('#p50', '#p50#c2000,1000,6500,10000')
+    assert.equal(await shown(page, 340), cropped)
+    await openCrop(page)
+    await page.mouse.click(858, 140)
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(500)
+    assert.equal(await shown(page, 340), cropped)
+    await openCrop(page)
+    await page.mouse.click(858, 140)
+    await page.mouse.click(882, 558)
+    await page.waitForTimeout(500)
+    assert.equal(await shown(page, 340), original)
+    await shortcut(page, 'z')
+    await page.waitForTimeout(500)
+    assert.equal(await shown(page, 340), cropped)
+  },
+
   async '資料の空枠へ貼り付け、キーで幅を調整し、次の枠にはドロップできる'({ page }) {
     await begin(page)
     await page.mouse.click(19, 97)
@@ -189,7 +254,7 @@ const tests = {
     const addSlot = async () => {
       await page.keyboard.insertText('/画像')
       await page.waitForTimeout(200)
-      await page.keyboard.press('Enter')
+      for (const key of ['ArrowRight', 'ArrowDown', 'ArrowDown', 'Enter']) await page.keyboard.press(key)
       await page.waitForTimeout(500)
     }
     const send = (drop) => page.evaluate(async (drop) => {
@@ -525,7 +590,7 @@ const chromiumTests = {
     await page.keyboard.press('End')
     await page.keyboard.press('Enter')
     await commit('/画像')
-    await page.keyboard.press('Enter')
+    for (const key of ['ArrowRight', 'ArrowDown', 'ArrowDown', 'Enter']) await page.keyboard.press(key)
     await page.waitForTimeout(400)
     await compose('か', '空枠の画像の説明', within(310, 340, 250, 306))
     await commit('港の地図')

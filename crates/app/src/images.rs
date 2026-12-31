@@ -16,14 +16,14 @@ use std::{
 use async_channel::{Receiver, Sender};
 use egpui::{
     ActiveTheme,
-    page_editor::{ImageSize, PageImage},
+    page_editor::{CropArea, ImageSize, PageImage, PictureView},
 };
 use fuminel_core::{Id, State, new_id};
 use fuminel_protocol::{Doc, IMAGE, Image, ImageAnswer, ToServer};
 use gpui::{
-    App, AsyncApp, Corners, Entity, EntityId, FutureExt, Global, ImageFrame, IntoElement,
+    App, AsyncApp, Bounds, Corners, Entity, EntityId, FutureExt, Global, ImageFrame, IntoElement,
     ObjectFit, ParentElement, Pixels, RenderImage, SharedString, Size, Styled, Task, Window,
-    canvas, div, prelude::FluentBuilder, px, size,
+    canvas, div, point, prelude::FluentBuilder, px, size,
 };
 use web_time::Instant;
 
@@ -235,7 +235,7 @@ pub(crate) fn pick(
 
 const DEFAULT_PERCENT: u8 = 75;
 
-/// テンプレートの空枠。通常の資料では印のない枠を入れる。
+/// 資料とテンプレートに共通の空枠。75%のときだけ印を省く。
 pub(crate) const SIZES: &[ImageSize] = &[
     ImageSize {
         suffix: "#p25",
@@ -255,29 +255,87 @@ pub(crate) const SIZES: &[ImageSize] = &[
     },
 ];
 
-/// 番号の後ろの印は、その画像を置いた欄に対する幅の割合。
-fn picture(text: &str) -> Option<(Key, u8)> {
-    let (id, suffix) = text.split_at(text.find('#').unwrap_or(text.len()));
-    let percent = match suffix {
-        "" => DEFAULT_PERCENT,
-        _ => suffix.strip_prefix("#p")?.parse().ok()?,
-    };
-    if !(20..=100).contains(&percent) {
-        return None;
+/// 画像の後ろの印は、その画像を置いた欄に対する幅の割合。空枠にも同じ印を使う。
+pub(crate) fn slot_percent(suffix: &str) -> Option<u8> {
+    if suffix.is_empty() {
+        return Some(DEFAULT_PERCENT);
     }
-    Some((Key::parse(id)?, percent))
+    let width = suffix.strip_prefix("#p")?.parse().ok()?;
+    (20..=100).contains(&width).then_some(width)
+}
+
+fn picture(text: &str) -> Option<(Key, u8)> {
+    let text = text.split_once("#c").map_or(text, |(base, _)| base);
+    let (id, suffix) = text.split_at(text.find('#').unwrap_or(text.len()));
+    Some((Key::parse(id)?, slot_percent(suffix)?))
 }
 
 pub(crate) fn percent(text: &str) -> Option<u8> {
-    picture(text).map(|(_, percent)| percent)
+    slot_percent(text).or_else(|| picture(text).map(|(_, percent)| percent))
 }
 
 pub(crate) fn resized(text: &str, percent: Option<u8>) -> String {
     let id = text.split('#').next().unwrap_or(text);
+    let crop = text.find("#c").map_or("", |at| &text[at..]);
     match percent {
-        Some(p) if p != DEFAULT_PERCENT => format!("{id}#p{p}"),
-        _ => id.to_owned(),
+        Some(p) if p != DEFAULT_PERCENT => format!("{id}#p{p}{crop}"),
+        _ => format!("{id}{crop}"),
     }
+}
+
+/// 元画像の各辺を1万分の1まで記録する。画像そのものとほかの貼り付け先には触れない。
+pub(crate) fn cropped(text: &str, area: CropArea) -> String {
+    let base = text.split_once("#c").map_or(text, |(base, _)| base);
+    let [l, t, r, b] = [area.left, area.top, area.right, area.bottom]
+        .map(|x| (x.clamp(0., 1.) * 10000.).round() as u16);
+    if (l, t, r, b) == (0, 0, 10000, 10000) || l >= r || t >= b {
+        return base.to_owned();
+    }
+    format!("{base}#c{l},{t},{r},{b}")
+}
+
+fn crop_area(text: &str) -> Option<CropArea> {
+    let (_, coords) = text.split_once("#c")?;
+    let mut parts = coords.split(',');
+    let mut edge = || {
+        parts
+            .next()?
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n <= 10000)
+            .map(|n| f32::from(n) / 10000.)
+    };
+    let area = CropArea {
+        left: edge()?,
+        top: edge()?,
+        right: edge()?,
+        bottom: edge()?,
+    };
+    (parts.next().is_none() && area.left < area.right && area.top < area.bottom).then_some(area)
+}
+
+/// 表示する範囲に合わせて元画像を動かし、枠からはみ出した分だけを隠す。
+fn crop_bounds(
+    bounds: Bounds<Pixels>,
+    area: CropArea,
+    ratio: f32,
+) -> (Bounds<Pixels>, Bounds<Pixels>) {
+    let width = bounds.size.width.min(bounds.size.height * ratio);
+    let height = width / ratio;
+    let visible = Bounds::new(
+        bounds.origin
+            + point(
+                (bounds.size.width - width) / 2.,
+                (bounds.size.height - height) / 2.,
+            ),
+        size(width, height),
+    );
+    let full = size(
+        width / (area.right - area.left),
+        height / (area.bottom - area.top),
+    );
+    let origin = visible.origin - point(full.width * area.left, full.height * area.top);
+    (visible, Bounds::new(origin, full))
 }
 
 fn inline(room: Pixels, percent: u8, ratio: f32) -> Size<Pixels> {
@@ -300,7 +358,7 @@ fn fit(room: Size<Pixels>, ratio: f32) -> Size<Pixels> {
 pub(crate) fn draw(
     document: Id,
     text: &str,
-    width: Option<Pixels>,
+    mode: PictureView,
     window: &mut Window,
     cx: &mut App,
 ) -> PageImage {
@@ -324,19 +382,30 @@ pub(crate) fn draw(
     let Some((key, percent)) = picture(text) else {
         let text = frame(Some("画像の番号が正しくありません"));
         return PageImage {
-            width: width.unwrap_or(px(240.)),
+            width: match mode {
+                PictureView::Inline(width) => width,
+                _ => px(240.),
+            },
+            height: px(80.),
+            crop: None,
             content: div().w_full().h(px(80.)).child(text).into_any_element(),
         };
     };
-    let ratio = key.width as f32 / key.height as f32;
-    let dimensions = match width {
-        Some(width) => inline(width, percent, ratio),
-        None => fit(
+    let area = crop_area(text).unwrap_or(CropArea::FULL);
+    let original = key.width as f32 / key.height as f32;
+    let ratio = original * (area.right - area.left) / (area.bottom - area.top);
+    let dimensions = match mode {
+        PictureView::Inline(width) => inline(width, percent, ratio),
+        PictureView::Preview => fit(
             window
                 .viewport_size()
                 .map(|side| (side - px(48.)).max(px(1.))),
-            ratio,
+            original,
         ),
+        PictureView::Crop(room) => {
+            let width = room.width.min(room.height * original);
+            size(width, width / original)
+        }
     };
     let (image, view) = (key.image, window.current_view());
     note_use(document, image, cx);
@@ -368,7 +437,12 @@ pub(crate) fn draw(
         move |bounds, (), window, _| {
             if let Some(image) = ready {
                 // 描けないのは、画面が無くなったときだけ。
-                let picture = ObjectFit::Contain.get_bounds(bounds, image.size(0));
+                let (bounds, picture) =
+                    if matches!(mode, PictureView::Inline(_)) && area != CropArea::FULL {
+                        crop_bounds(bounds, area, ratio)
+                    } else {
+                        (bounds, ObjectFit::Contain.get_bounds(bounds, image.size(0)))
+                    };
                 let _ = window.paint_image(bounds, picture, Corners::all(px(6.)), image, 0, false);
             }
         },
@@ -382,6 +456,8 @@ pub(crate) fn draw(
         .into_any_element();
     PageImage {
         width: dimensions.width,
+        height: dimensions.height,
+        crop: (!missing).then_some(area),
         content,
     }
 }
@@ -794,6 +870,43 @@ mod tests {
             assert_eq!(picture(&format!("{base}{invalid}")), None);
         }
         assert_eq!(fit(size(px(320.), px(600.)), 2.), size(px(320.), px(160.)));
+    }
+
+    #[test]
+    fn cropping_and_resizing_keep_the_source_and_each_other() {
+        let key = Key {
+            image: IMAGES[0],
+            width: 960,
+            height: 480,
+        };
+        let base = key.to_string();
+        let area = CropArea {
+            left: 0.125,
+            top: 0.,
+            right: 0.625,
+            bottom: 1.,
+        };
+        let text = cropped(&resized(&base, Some(35)), area);
+        assert_eq!(text, format!("{base}#p35#c1250,0,6250,10000"));
+        assert_eq!(picture(&text), Some((key, 35)));
+        assert_eq!(crop_area(&resized(&text, None)), Some(area));
+        assert_eq!(cropped(&text, CropArea::FULL), format!("{base}#p35"));
+        let line = format!("!({text}) 港");
+        assert_eq!(crate::page::write(&crate::page::read(&line)), line);
+        let frame = Bounds::new(point(px(80.), px(50.)), size(px(200.), px(200.)));
+        let (visible, source) = crop_bounds(frame, area, 1.);
+        assert_eq!(visible, frame);
+        assert_eq!(source.origin, point(px(30.), px(50.)));
+        assert_eq!(source.size, size(px(400.), px(200.)));
+        for bad in [
+            "#c0,0,0,2",
+            "#c4,1,3,7",
+            "#c0,0,10001,200",
+            "#c1,2",
+            "#c1,2,3,4,5",
+        ] {
+            assert_eq!(crop_area(bad), None);
+        }
     }
 
     #[test]
