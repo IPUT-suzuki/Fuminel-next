@@ -14,7 +14,7 @@ use gpui::{
 };
 
 use crate::{
-    assets::NOTEBOOK,
+    assets::MATERIAL,
     contents::Material,
     display::Display,
     frame::is_compact,
@@ -99,7 +99,7 @@ impl Editor {
         editor
     }
 
-    /// 目次でロックを掛けた話は、読むだけにする。
+    /// 一覧でロックを掛けた話と資料は、読むだけにする。
     fn follow_lock(&self, cx: &mut Context<Self>) {
         let locked = self.outline.read(cx).locked(self.id);
         match &self.body {
@@ -110,8 +110,9 @@ impl Editor {
             Body::Vertical(input, _) => {
                 input.update(cx, |input, cx| input.set_read_only(locked, cx));
             }
-            // 資料には、ロックを掛けられない。
-            Body::Page(..) => {}
+            Body::Page(paper, _) => {
+                paper.update(cx, |paper, cx| paper.set_read_only(locked, cx));
+            }
         }
     }
 
@@ -487,7 +488,7 @@ fn mentioned(
     let items = found.iter().take(MENTIONED).map(|material| {
         let (id, outline) = (material.entry.id, outline.clone());
         PopupMenuItem::new(format!("資料「{}」を開く", material.name()))
-            .icon(Icon::path(NOTEBOOK))
+            .icon(Icon::path(MATERIAL))
             .on_select(move |_, cx| outline.update(cx, |outline, cx| outline.select(id, false, cx)))
     });
     items.collect()

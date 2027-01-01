@@ -22,7 +22,7 @@ mod text;
 pub use batch::{Batch, Op};
 pub use draft::Draft;
 pub use order::Order;
-pub use replica::{Deleted, Gap, MARK, Part, Replica, Unreadable};
+pub use replica::{Deleted, Gap, MARK, Part, Replica, Spot, Unreadable};
 pub use snapshot::{Snapshot, Why};
 pub use state::{Field, Paragraph, Parent, State, Value};
 pub use text::{Edit, Line, Mirror, edits};

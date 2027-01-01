@@ -21,7 +21,7 @@ pub enum Field {
     /// どこの何番目にあるか。これがあるものだけを、一覧に出す。
     Place,
     Title,
-    /// 本文を書き換えられない。章に掛けると、中の話すべてに効く。
+    /// 本文を書き換えられない。章かフォルダに掛けると、中のものすべてに効く。
     Locked,
     Hidden,
     Pinned,
@@ -41,6 +41,8 @@ pub enum Field {
     Erased,
     /// 資料を入れるフォルダ。
     Folder,
+    /// 章の外に置いた話。作品のいちばん上にあるもののうち、これが無いものは章。
+    Episode,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,7 +56,7 @@ pub enum Value {
 /// 何の中にあるか。
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Parent {
-    /// 文書のいちばん上。本棚では作品、作品では章。
+    /// 文書のいちばん上。本棚では作品、作品では章と、章の外の話。
     Root,
     /// 章の中の話。
     Node(Id),
@@ -212,13 +214,22 @@ impl State {
             })
     }
 
-    /// 話そのものか、その章がロックされている。
+    /// 入っている章かフォルダを、内側から順に。
+    pub(crate) fn holders(&self, id: Id) -> Vec<Id> {
+        let mut found = vec![id];
+        let up = |id: &Id| self.place(*id)?.0.holder();
+        // 2台が互いの中に移すと、輪になる。
+        while let Some(holder) = found.last().and_then(up).filter(|id| !found.contains(id)) {
+            found.push(holder);
+        }
+        found.remove(0);
+        found
+    }
+
+    /// 話や資料そのものか、入っている章かフォルダがロックされている。
     pub fn locked(&self, id: Id) -> bool {
-        let chapter = match self.place(id) {
-            Some((Parent::Node(chapter), _)) => self.flag(*chapter, Field::Locked),
-            _ => false,
-        };
-        chapter || self.flag(id, Field::Locked)
+        let mut each = std::iter::once(id).chain(self.holders(id));
+        each.any(|id| self.flag(id, Field::Locked))
     }
 
     pub fn paragraph(&self, id: Id) -> Option<&Paragraph> {

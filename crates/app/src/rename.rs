@@ -1,12 +1,12 @@
-//! 名前を変える欄。目次の章と話、本棚の作品で使う。
+//! 名前を変える欄。目次の章と話、資料、本棚の作品で、名前のあった所に出す。
 
-use egpui::{TextInput, TextInputEvent};
-use gpui::{Context, Entity, FocusHandle, SharedString, Subscription, Window, prelude::*, px};
+use egpui::{InlineField, TextInput, TextInputEvent};
+use gpui::{Context, Entity, FocusHandle, SharedString, Subscription, Window, div, prelude::*, px};
 
 pub(crate) struct Rename<K> {
     /// 名前を変えているもの。
     pub target: K,
-    pub input: Entity<TextInput>,
+    input: Entity<TextInput>,
     /// 欄を開く前に焦点があった所。
     before: Option<FocusHandle>,
     _events: Subscription,
@@ -52,9 +52,25 @@ impl<K> Rename<K> {
         }
     }
 
+    /// 名前の代わりに出す欄。枠の分だけ左に出し、字の位置を名前とそろえる。
+    pub fn field(&self) -> impl IntoElement + use<K> {
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .ml(px(-5.))
+            .mr(px(5.))
+            .child(InlineField::new(&self.input))
+    }
+
     /// 書いた名前。
     pub fn title<V>(&self, cx: &Context<V>) -> String {
         self.input.read(cx).value().trim().to_owned()
+    }
+
+    /// 欄を閉じたあと、開く前の所へ焦点を戻さない。
+    pub fn forget_before(&mut self) {
+        self.before = None;
     }
 
     /// 焦点を、欄を開く前の所へ戻す。

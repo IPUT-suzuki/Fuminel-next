@@ -13,7 +13,7 @@ use gpui::SharedString;
 pub(crate) struct Entry {
     pub id: Id,
     pub title: SharedString,
-    /// 本文を書き換えられない。章に掛けると、中の話すべてに効く。
+    /// 本文を書き換えられない。章かフォルダに掛けると、中のものすべてに効く。
     pub locked: bool,
     pub pinned: bool,
 }
@@ -28,16 +28,34 @@ impl Entry {
             pinned: state.flag(id, Field::Pinned),
         }
     }
+
+    /// 一覧に出す名前。付けていなければ、`kind` を付けて「無題の話」のように呼ぶ。
+    fn name(&self, kind: &str) -> SharedString {
+        match self.title.is_empty() {
+            true => format!("無題の{kind}").into(),
+            false => self.title.clone(),
+        }
+    }
 }
 
-pub(crate) struct Chapter {
-    pub entry: Entry,
-    pub episodes: Vec<Episode>,
+/// 章と、その中の話。章の外の話は、章の無い、1話だけのものにする。
+struct Group {
+    chapter: Option<Entry>,
+    episodes: Vec<Episode>,
 }
 
-pub(crate) struct Episode {
-    pub entry: Entry,
-    pub text: SharedString,
+/// 目次に並べる、章か話。
+pub(crate) struct Line<'a> {
+    pub entry: &'a Entry,
+    pub name: SharedString,
+    pub chapter: bool,
+    /// 話が入っている章。章の外の話と、章には無い。
+    pub within: Option<Id>,
+}
+
+struct Episode {
+    entry: Entry,
+    text: SharedString,
     /// 本文が変わったかを見分ける番号。
     revision: u64,
     /// 字数。使うときに数え、本文が変わるまで使い回す。
@@ -64,36 +82,20 @@ pub(crate) struct Material {
 
 impl Material {
     pub fn name(&self) -> SharedString {
-        match (self.entry.title.is_empty(), self.folder) {
-            (true, true) => "無題のフォルダ".into(),
-            (true, false) => "無題の資料".into(),
-            _ => self.entry.title.clone(),
-        }
-    }
-}
-
-/// 名前を付けていなければ、並び順の番号で呼ぶ。
-pub(crate) fn chapter_name(index: usize, chapter: &Chapter) -> SharedString {
-    name(&chapter.entry.title, index, "章")
-}
-
-/// 話の番号は、章をまたいで続ける。
-pub(crate) fn episode_name(index: usize, episode: &Episode) -> SharedString {
-    name(&episode.entry.title, index, "話")
-}
-
-fn name(title: &SharedString, index: usize, unit: &str) -> SharedString {
-    if title.is_empty() {
-        format!("第{}{unit}", index + 1).into()
-    } else {
-        title.clone()
+        let kind = if self.folder {
+            "フォルダ"
+        } else {
+            "資料"
+        };
+        self.entry.name(kind)
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Contents {
-    pub chapters: Vec<Chapter>,
-    /// 資料とフォルダ。フォルダのすぐ後ろに、その中のものを並べる。同じ所では、フォルダを先に、足した順に並べる。
+    /// 章と、章の外の話を、並び順に。
+    groups: Vec<Group>,
+    /// 資料とフォルダ。フォルダのすぐ後ろに、その中のものを並べる。
     pub materials: Vec<Material>,
     /// 資料のテンプレート。どの作品でも同じもので、本棚の文書に持つ。
     pub templates: Vec<Material>,
@@ -127,15 +129,16 @@ impl Contents {
     /// 並びか名前か印が変わったら `true`。本文だけなら `false`。
     pub fn update(&mut self, replica: &Replica) -> bool {
         let state = replica.state();
-        let before = std::mem::take(&mut self.chapters);
+        let before = std::mem::take(&mut self.groups);
         let mut texts: HashMap<Id, (SharedString, u64, OnceCell<usize>)> = HashMap::new();
         let mut entries = Vec::new();
-        for chapter in before {
-            entries.push(chapter.entry);
-            for episode in chapter.episodes {
+        for group in before {
+            let chapter = group.chapter.as_ref().map(|chapter| chapter.id);
+            entries.extend(group.chapter.map(|entry| (true, None, entry)));
+            for episode in group.episodes {
                 let kept = (episode.text, episode.revision, episode.count);
                 texts.insert(episode.entry.id, kept);
-                entries.push(episode.entry);
+                entries.push((false, chapter, episode.entry));
             }
         }
         let episode = |id| {
@@ -152,7 +155,10 @@ impl Contents {
         };
         let before = std::mem::take(&mut self.materials);
         self.fill(state, episode);
-        !self.entries().eq(&entries) || self.materials != before
+        let entries = entries
+            .iter()
+            .map(|(chapter, within, entry)| (*chapter, *within, entry));
+        !self.entries().eq(entries) || self.materials != before
     }
 
     /// 本棚の文書の、テンプレートに合わせる。変わったら `true`。
@@ -171,10 +177,16 @@ impl Contents {
     fn fill(&mut self, state: &State, mut episode: impl FnMut(Id) -> Episode) {
         let children = state.children();
         let of = |parent| children.get(&parent).into_iter().flatten().copied();
-        self.chapters = of(Parent::Root)
-            .map(|id| Chapter {
-                entry: Entry::new(id, state),
-                episodes: of(Parent::Node(id)).map(&mut episode).collect(),
+        self.groups = of(Parent::Root)
+            .map(|id| match state.flag(id, Field::Episode) {
+                true => Group {
+                    chapter: None,
+                    episodes: vec![episode(id)],
+                },
+                false => Group {
+                    chapter: Some(Entry::new(id, state)),
+                    episodes: of(Parent::Node(id)).map(&mut episode).collect(),
+                },
             })
             .collect();
         let shelf = |within: Option<Id>, depth: usize| {
@@ -187,7 +199,6 @@ impl Contents {
                     depth,
                 })
                 .collect();
-            found.sort_by_key(|material| !material.folder);
             found.reverse();
             found
         };
@@ -221,21 +232,50 @@ impl Contents {
         }
     }
 
-    /// すべての章と話を、上から順に。
-    fn entries(&self) -> impl Iterator<Item = &Entry> {
-        self.chapters.iter().flat_map(|chapter| {
-            let episodes = chapter.episodes.iter().map(|episode| &episode.entry);
-            std::iter::once(&chapter.entry).chain(episodes)
+    /// すべての章と話を、上から順に。章かどうかと、入っている章を付ける。
+    fn entries(&self) -> impl Iterator<Item = (bool, Option<Id>, &Entry)> {
+        self.groups.iter().flat_map(|group| {
+            let chapter = group.chapter.as_ref();
+            let within = chapter.map(|chapter| chapter.id);
+            let episodes = group.episodes.iter();
+            let episodes = episodes.map(move |episode| (false, within, &episode.entry));
+            chapter
+                .map(|entry| (true, None, entry))
+                .into_iter()
+                .chain(episodes)
+        })
+    }
+
+    /// 目次に並べる章と話を、上から順に。
+    pub fn lines(&self) -> impl Iterator<Item = Line<'_>> {
+        self.entries().map(|(chapter, within, entry)| Line {
+            entry,
+            name: entry.name(if chapter { "章" } else { "話" }),
+            chapter,
+            within,
         })
     }
 
     /// 話の、名前と本文。
     pub fn episodes(&self) -> impl Iterator<Item = (Id, SharedString, &SharedString)> {
-        let episodes = self.chapters.iter().flat_map(|c| &c.episodes).enumerate();
-        episodes.map(|(index, episode)| {
-            let name = episode_name(index, episode);
-            (episode.entry.id, name, &episode.text)
+        let episodes = self.groups.iter().flat_map(|group| &group.episodes);
+        episodes.map(|episode| {
+            let entry = &episode.entry;
+            (entry.id, entry.name("話"), &episode.text)
         })
+    }
+
+    /// 章の、id と深さと名前。
+    pub fn chapters(&self) -> Vec<(Id, usize, SharedString)> {
+        let chapters = self.lines().filter(|line| line.chapter);
+        chapters.map(|line| (line.entry.id, 0, line.name)).collect()
+    }
+
+    /// フォルダの、id と深さと名前。
+    pub fn folders(&self) -> Vec<(Id, usize, SharedString)> {
+        let folders = self.materials.iter().filter(|material| material.folder);
+        let folders = folders.map(|folder| (folder.entry.id, folder.depth, folder.name()));
+        folders.collect()
     }
 
     /// 話と資料の文を、名前を付けて1つにつなげる。
@@ -250,15 +290,14 @@ impl Contents {
 
     /// 話の字数の合計。空白は数えない。
     pub fn count(&self) -> usize {
-        let episodes = self.chapters.iter().flat_map(|c| &c.episodes);
+        let episodes = self.groups.iter().flat_map(|group| &group.episodes);
         episodes.map(Episode::count).sum()
     }
 
     pub fn entry(&self, id: Id) -> Option<&Entry> {
         let material = || Some(&self.material(id)?.entry);
-        self.entries()
-            .find(|entry| entry.id == id)
-            .or_else(material)
+        let mut entries = self.entries().map(|(.., entry)| entry);
+        entries.find(|entry| entry.id == id).or_else(material)
     }
 
     /// 資料かフォルダかテンプレート。
@@ -286,32 +325,44 @@ impl Contents {
         std::iter::successors(Some(id), up).any(|id| id == folder)
     }
 
+    /// 入っている章かフォルダ。いちばん上にあれば `None`。
+    pub fn parent(&self, id: Id) -> Option<Id> {
+        let mut entries = self.entries();
+        match entries.find(|(.., entry)| entry.id == id) {
+            Some((_, within, _)) => within,
+            None => self.material(id)?.within,
+        }
+    }
+
+    /// 章かフォルダなら、それ自身。話か資料なら、入っている章かフォルダ。
+    pub fn holder(&self, id: Id) -> Option<Id> {
+        match self.is_chapter(id) || self.is_folder(id) {
+            true => Some(id),
+            false => self.parent(id),
+        }
+    }
+
     /// 一覧に出す名前。
     pub fn name(&self, id: Id) -> SharedString {
-        let chapter = self
-            .chapters
-            .iter()
-            .enumerate()
-            .find(|(_, chapter)| chapter.entry.id == id)
-            .map(|(index, chapter)| chapter_name(index, chapter));
-        let episode = || {
-            self.episodes()
-                .find(|(episode, ..)| *episode == id)
-                .map(|(_, name, _)| name)
-        };
-        let material = || self.material(id).map(Material::name);
-        chapter
-            .or_else(episode)
-            .or_else(material)
+        let mut lines = self.lines();
+        let line = lines.find(|line| line.entry.id == id);
+        line.map(|line| line.name)
+            .or_else(|| self.material(id).map(Material::name))
             .unwrap_or_default()
     }
 
-    /// 話の本文を書き換えられない。
+    pub fn is_chapter(&self, id: Id) -> bool {
+        let mut chapters = self
+            .groups
+            .iter()
+            .filter_map(|group| group.chapter.as_ref());
+        chapters.any(|chapter| chapter.id == id)
+    }
+
+    /// 話か資料の本文を書き換えられない。
     pub fn locked(&self, id: Id) -> bool {
-        self.chapters.iter().any(|chapter| {
-            let mut episodes = chapter.episodes.iter();
-            episodes.any(|e| e.entry.id == id && (e.entry.locked || chapter.entry.locked))
-        })
+        let mut each = std::iter::successors(Some(id), |id| self.parent(*id));
+        each.any(|id| self.entry(id).is_some_and(|entry| entry.locked))
     }
 
     /// 話が一覧にある。
@@ -348,7 +399,7 @@ mod tests {
             let each = contents.materials.iter().map(|m| (m.entry.id, m.depth));
             each.collect()
         };
-        assert_eq!(look(&replica), [(2, 0), (4, 1), (5, 2), (3, 1), (1, 0)]);
+        assert_eq!(look(&replica), [(1, 0), (2, 0), (3, 1), (4, 1), (5, 2)]);
         let contents = Contents::new(&replica);
         assert!(contents.is_under(5, 2) && !contents.is_under(2, 4) && contents.has(2));
 
@@ -357,5 +408,38 @@ mod tests {
         let mut ids: Vec<Id> = look(&replica).iter().map(|(id, _)| *id).collect();
         ids.sort();
         assert_eq!(ids, [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn episodes_outside_chapters_keep_their_place() {
+        let mut replica = Replica::new(1);
+        replica.add(1, Parent::Root);
+        replica.add(11, Parent::Node(1));
+        replica.add(2, Parent::Root);
+        replica.set(2, Field::Episode, Some(Value::Flag(true)));
+        replica.add(3, Parent::Root);
+        replica.add(31, Parent::Node(3));
+        let mut contents = Contents::new(&replica);
+        let look = |contents: &Contents| -> Vec<(Id, String, Option<Id>)> {
+            let lines = contents.lines();
+            let lines = lines.map(|line| (line.entry.id, line.name.to_string(), line.within));
+            lines.collect()
+        };
+        let line = |id, name: &str, within| (id, name.to_owned(), within);
+        let before = [
+            line(1, "無題の章", None),
+            line(11, "無題の話", Some(1)),
+            line(2, "無題の話", None),
+            line(3, "無題の章", None),
+            line(31, "無題の話", Some(3)),
+        ];
+        assert_eq!(look(&contents), before);
+        assert!(contents.has_episode(2) && !contents.is_chapter(2));
+
+        // 章の終わりから、そのすぐ後ろの、章の外へ。並びは同じでも、変わったと分かる。
+        replica.set(11, Field::Episode, Some(Value::Flag(true)));
+        replica.put(11, Parent::Root, fuminel_core::Spot::After(1));
+        assert!(contents.update(&replica));
+        assert_eq!(look(&contents)[1], line(11, "無題の話", None));
     }
 }

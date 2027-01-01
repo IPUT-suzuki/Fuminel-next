@@ -14,17 +14,17 @@ use gpui::{
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 
 use crate::{
-    assets::NOTEBOOK,
+    assets::MATERIAL,
     cloud,
-    contents::{Contents, chapter_name},
+    contents::Contents,
     display::{Display, Face},
     frame::{is_compact, page_frame},
     library::date_label,
-    materials::{DEEPEST, STEP},
-    outline::{Outline, Revised, row_name},
+    outline::{Outline, Revised},
     page, paper, rare,
     recovery::{actions, note},
     scroll::stop_at_ends,
+    tree::{DEEPEST, STEP, row_name},
 };
 
 /// 話か資料を読む面を開いた。
@@ -266,16 +266,18 @@ impl Versions {
                 .into_any_element()
         };
         let mut rows = Vec::new();
-        for (index, chapter) in contents.chapters.iter().enumerate() {
-            let row = ListRow::new(("inside", chapter.entry.id))
-                .pl(px(24.))
-                .child(Icon::new(IconName::Folder).size(px(14.)).color(muted))
-                .child(row_name(chapter_name(index, chapter)));
-            rows.push(row.into_any_element());
-            for episode in &chapter.episodes {
-                let id = episode.entry.id;
+        for line in contents.lines() {
+            let id = line.entry.id;
+            if line.chapter {
+                let row = ListRow::new(("inside", id))
+                    .pl(px(24.))
+                    .child(Icon::new(IconName::Folder).size(px(14.)).color(muted))
+                    .child(row_name(line.name));
+                rows.push(row.into_any_element());
+            } else {
+                let left = if line.within.is_some() { 38. } else { 24. };
                 let icon = Icon::new(IconName::FileText);
-                rows.push(entry(id, 38., icon, contents.name(id), cx));
+                rows.push(entry(id, left, icon, line.name, cx));
             }
         }
         for material in &contents.materials {
@@ -288,11 +290,11 @@ impl Versions {
                     .child(row_name(name));
                 rows.push(row.into_any_element());
             } else {
-                rows.push(entry(id, left, Icon::path(NOTEBOOK), name, cx));
+                rows.push(entry(id, left, Icon::path(MATERIAL), name, cx));
             }
         }
         if rows.is_empty() {
-            rows.push(PanelNote::new("章も資料もありません。").into_any_element());
+            rows.push(PanelNote::new("章も話も資料もありません。").into_any_element());
         }
         rows
     }

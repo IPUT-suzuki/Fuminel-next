@@ -16,7 +16,7 @@ use gpui::{
 };
 
 use crate::{
-    assets::{NOTEBOOK, PANEL_RIGHT, REDO, TEMPLATE, TEXT_HORIZONTAL, TEXT_VERTICAL},
+    assets::{MATERIAL, PANEL_RIGHT, REDO, TEMPLATE, TEXT_HORIZONTAL, TEXT_VERTICAL},
     display::Display,
     editor::Editor,
     frame::{TOP_HEIGHT, is_compact},
@@ -40,17 +40,20 @@ enum Page {
     Table(Entity<Table>),
 }
 
-/// 話か資料かフォルダかテンプレートの印。
+/// 章か話か資料かフォルダかテンプレートの印。
 pub(crate) fn icon(id: Id, outline: &Outline) -> Icon {
     let contents = outline.contents();
     if contents.is_template(id) {
         return Icon::path(TEMPLATE);
     }
-    match (contents.is_material(id), contents.is_folder(id)) {
-        (true, _) => Icon::path(NOTEBOOK),
-        (_, true) => Icon::new(IconName::Folder),
-        _ => Icon::new(IconName::FileText),
+    if contents.is_material(id) {
+        return Icon::path(MATERIAL);
     }
+    // 章とフォルダは、中にものを入れるので、同じ印にする。
+    Icon::new(match contents.has_episode(id) {
+        true => IconName::FileText,
+        false => IconName::Folder,
+    })
 }
 
 impl Page {
@@ -712,11 +715,11 @@ impl Desk {
         self.activate(to, cx);
     }
 
-    /// 章に話を足して、この面に開く。
+    /// 章か、章の外に話を足して、この面に開く。
     fn add_episode(
         &mut self,
         pane: usize,
-        chapter: Id,
+        chapter: Option<Id>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -821,30 +824,26 @@ impl Desk {
         ))
     }
 
-    /// ＋ボタンのメニュー。話を入れる章を選ぶ。
+    /// ＋ボタンのメニュー。話を入れる所を選ぶ。
     fn add_menu(&self, pane: usize, at: Point<Pixels>, cx: &mut Context<Self>) -> PopupMenu {
         let desk = cx.entity();
-        let chapters = self.outline.read(cx).chapter_names();
-        let items = chapters.into_iter().map(|(chapter, name)| {
+        let item = |chapter: Option<Id>, name: SharedString| {
             let desk = desk.clone();
             PopupMenuItem::new(name).on_select(move |window, cx| {
                 desk.update(cx, |desk, cx| desk.add_episode(pane, chapter, window, cx))
             })
-        });
-        let menu = PopupMenu::new("add-menu", at)
-            .heading("新しい話を入れる章")
-            .items(items);
-        if !self.outline.read(cx).chapter_names().is_empty() {
-            return menu;
-        }
-        menu.item(PopupMenuItem::new("新しい章").on_select(move |window, cx| {
-            desk.update(cx, |desk, cx| {
-                let chapter = desk
-                    .outline
-                    .update(cx, |outline, cx| outline.add_chapter(cx));
-                desk.add_episode(pane, chapter, window, cx);
-            })
-        }))
+        };
+        let chapters = self.outline.read(cx).contents().chapters();
+        let chapters: Vec<_> = chapters
+            .into_iter()
+            .map(|(id, _, name)| item(Some(id), name))
+            .collect();
+        let menu = PopupMenu::new("add-menu", at).heading("新しい話を入れる所");
+        let menu = match chapters.is_empty() {
+            true => menu,
+            false => menu.items(chapters).separator(),
+        };
+        menu.item(item(None, "章の外".into()))
     }
 
     /// 画面に出す面。狭い窓では、最後に触った面だけを出す。

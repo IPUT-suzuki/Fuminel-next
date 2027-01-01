@@ -270,17 +270,6 @@ pub(super) fn page(fields: &Fields, compact: bool, cx: &Context<Settings>) -> An
                     |display, brightness| display.brightness = brightness,
                 )))
                 .row(
-                    SettingRow::new("左の帯を広げる")
-                        .description("カーソルを乗せると、ボタンの名前を出します。")
-                        .control(
-                            StretchSwitch::new("widens")
-                                .checked(display.widens)
-                                .on_change(|on: &bool, _, cx| {
-                                    display::change(cx, |display| display.widens = *on);
-                                }),
-                        ),
-                )
-                .row(
                     SettingRow::new("消す前に確かめる")
                         .description("章・話・資料を消す前に、消してよいかを聞きます。")
                         .control(

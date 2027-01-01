@@ -796,6 +796,39 @@ fn a_whole_version_is_restored_and_undone() {
     assert_eq!(a.state().children(), after);
 }
 
+/// フォルダのロックは、その中のフォルダの資料にも効き、作品ごと戻しても残る。
+#[test]
+fn a_locked_folder_keeps_everything_inside() {
+    let (mut server, mut a, mut b) = work();
+    let version = a.keep();
+    let lock = |replica: &mut Replica, on: bool| {
+        replica.set(20, Field::Locked, on.then_some(Value::Flag(true)))
+    };
+    for (id, parent) in [
+        (20, Parent::Materials),
+        (21, Parent::Folder(20)),
+        (22, Parent::Folder(21)),
+    ] {
+        a.add(id, parent);
+    }
+    a.edit(22, &[], "左利き");
+    lock(&mut a, true);
+    settle(&mut server, [&mut a, &mut b]);
+    assert!(b.state().locked(22));
+    let shown = b.lines(22);
+    b.edit(22, &shown, "右利き");
+    b.restore_version(version, None);
+    settle(&mut server, [&mut a, &mut b]);
+    assert_eq!((a.text(22), b.text(22)), ("左利き".into(), "左利き".into()));
+    assert_eq!(b.state().place(22).unwrap().0, &Parent::Folder(21));
+
+    lock(&mut b, false);
+    let shown = b.lines(22);
+    b.edit(22, &shown, "右利き");
+    settle(&mut server, [&mut a, &mut b]);
+    assert_eq!(a.text(22), "右利き");
+}
+
 /// 変わっていない話は、いくつものバージョンで使い回し、最後のバージョンを消したら残さない。
 #[test]
 fn unchanged_episodes_are_shared_and_forgotten() {

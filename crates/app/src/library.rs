@@ -7,9 +7,9 @@ mod work;
 use std::{cell::RefCell, cmp::Reverse};
 
 use egpui::{
-    ActiveTheme, AddTile, Button, ButtonSize, ButtonVariant, Icon, IconButton, IconName,
-    InlineField, ListRow, PanelHeading, PanelNote, PaperFolder, PaperFolderSwatch, PopupMenu,
-    PopupMenuItem, ResumeCard, SearchField, TextInput, TextInputEvent, TooltipSide,
+    ActiveTheme, AddTile, Button, ButtonSize, ButtonVariant, Icon, IconButton, IconName, ListRow,
+    PanelHeading, PanelNote, PaperFolder, PaperFolderSwatch, PopupMenu, PopupMenuItem, ResumeCard,
+    SearchField, TextInput, TextInputEvent, TooltipSide,
     scrollbar::{self, Scrollbar},
 };
 use fuminel_core::{Field, Id, Parent, Value};
@@ -801,17 +801,9 @@ impl Library {
         )
     }
 
-    /// 題名を変えている作品なら、その下に欄を出す。
-    fn with_field(&self, id: WorkId, element: impl IntoElement) -> AnyElement {
-        match &self.rename {
-            Some(rename) if rename.target == id => div()
-                .relative()
-                .flex_none()
-                .child(element)
-                .child(InlineField::new(&rename.input).floating())
-                .into_any_element(),
-            _ => element.into_any_element(),
-        }
+    /// 題名を変えている作品なら、その欄。
+    fn renaming(&self, id: WorkId) -> Option<&Rename<WorkId>> {
+        self.rename.as_ref().filter(|rename| rename.target == id)
     }
 
     fn folder(
@@ -827,23 +819,36 @@ impl Library {
         let date = date_label(&work.edited(), now);
         let folder = PaperFolder::new(("work", id), work.tone())
             .width(px(width))
-            .text(opening)
-            .on_click(
+            .text(opening);
+        let rename = self.renaming(id);
+        let folder = match rename {
+            // 欄を押しても、作品を開かない。
+            Some(_) => folder,
+            None => folder.on_click(
                 cx.listener(move |library, _, window, cx| library.open(id, false, window, cx)),
-            )
+            ),
+        };
+        let name = match rename {
+            Some(rename) => div()
+                .flex()
+                .text_color(cx.theme().text_primary)
+                .child(rename.field())
+                .into_any_element(),
+            None => div()
+                .line_clamp(2)
+                .text_ellipsis()
+                .text_size(px(if small { 14. } else { 17. }))
+                .line_height(px(if small { 19. } else { 24. }))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(work.name())
+                .into_any_element(),
+        };
+        folder
             .on_menu(cx.listener(move |library, event: &MouseDownEvent, _, cx| {
                 library.open_menu(Menu::Work(id, event.position), cx)
             }))
             .action(self.menu_button(id, cx).color(rgb(0xe6e6ea)))
-            .child(
-                div()
-                    .line_clamp(2)
-                    .text_ellipsis()
-                    .text_size(px(if small { 14. } else { 17. }))
-                    .line_height(px(if small { 19. } else { 24. }))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(work.name()),
-            )
+            .child(name)
             .child(
                 div()
                     .mt(px(3.))
@@ -857,8 +862,8 @@ impl Library {
                     .text_color(rgb(0xe6e6ea))
                     .child(count_label(count))
                     .when(!small, |line| line.child(date)),
-            );
-        self.with_field(id, folder)
+            )
+            .into_any_element()
     }
 
     fn row(
@@ -884,22 +889,26 @@ impl Library {
         let row = ListRow::new(("work", id))
             .text_color(theme.text_primary)
             .gap(px(10.))
-            .on_click(
-                cx.listener(move |library, _, window, cx| library.open(id, false, window, cx)),
-            )
-            .on_menu(cx.listener(move |library, event: &MouseDownEvent, _, cx| {
-                library.open_menu(Menu::Work(id, event.position), cx)
-            }))
-            .child(PaperFolderSwatch::new(work.tone()))
-            .child(div().flex_1().min_w_0().truncate().child(work.name()))
-            .child(column(76., count_label(count)))
-            .when(!compact, |row| {
-                let state = if work.done { "完結" } else { "執筆中" };
-                row.child(column(84., date))
-                    .child(column(48., state.into()))
-            })
-            .trailing(self.menu_button(id, cx));
-        self.with_field(id, row)
+            .child(PaperFolderSwatch::new(work.tone()));
+        let row = match self.renaming(id) {
+            Some(rename) => row.child(rename.field()),
+            None => row
+                .child(div().flex_1().min_w_0().truncate().child(work.name()))
+                .on_click(
+                    cx.listener(move |library, _, window, cx| library.open(id, false, window, cx)),
+                ),
+        };
+        row.on_menu(cx.listener(move |library, event: &MouseDownEvent, _, cx| {
+            library.open_menu(Menu::Work(id, event.position), cx)
+        }))
+        .child(column(76., count_label(count)))
+        .when(!compact, |row| {
+            let state = if work.done { "完結" } else { "執筆中" };
+            row.child(column(84., date))
+                .child(column(48., state.into()))
+        })
+        .trailing(self.menu_button(id, cx))
+        .into_any_element()
     }
 
     /// 見出しと、作品の数。

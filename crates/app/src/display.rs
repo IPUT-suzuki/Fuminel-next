@@ -68,8 +68,6 @@ pub(crate) struct Display {
     pub measure: f32,
     /// 作品を初めて開いたときに、縦書きで出す。
     pub vertical: bool,
-    /// カーソルを乗せると、左の帯を広げてボタンの名前を出す。
-    pub widens: bool,
     /// 章・話・資料を消す前に、消してよいか確かめる。
     pub confirms: bool,
     gothic: Loading,
@@ -87,7 +85,6 @@ impl Default for Display {
             leading: 190.,
             measure: 40.,
             vertical: false,
-            widens: true,
             confirms: true,
             gothic: Loading::NotYet,
             mincho: Loading::NotYet,
@@ -151,7 +148,6 @@ impl Display {
                 ("brightness", "dark") => display.brightness = Brightness::Dark,
                 ("font", "mincho") => display.chosen = Face::Mincho,
                 ("vertical", "true") => display.vertical = true,
-                ("widens", "false") => display.widens = false,
                 ("confirms", "false") => display.confirms = false,
                 ("size", value) => display.size = number(value, SIZE).unwrap_or(display.size),
                 ("leading", value) => {
@@ -174,8 +170,8 @@ impl Display {
         };
         let font = self.chosen.id();
         format!(
-            "brightness={brightness} size={} font={font} leading={} measure={} vertical={} widens={} confirms={}",
-            self.size, self.leading, self.measure, self.vertical, self.widens, self.confirms
+            "brightness={brightness} size={} font={font} leading={} measure={} vertical={} confirms={}",
+            self.size, self.leading, self.measure, self.vertical, self.confirms
         )
     }
 }
@@ -259,7 +255,7 @@ mod tests {
             leading: 217.,
             measure: 33.,
             vertical: true,
-            widens: false,
+            confirms: false,
             ..Display::default()
         };
         assert!(Display::read(&display.write()) == display);

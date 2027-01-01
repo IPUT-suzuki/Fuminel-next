@@ -68,6 +68,14 @@ pub struct Deleted {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Gap;
 
+/// 同じ親の中での、置く所。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Before(Id),
+    After(Id),
+    End,
+}
+
 /// 残した中身を読めない。壊れているか、新しい Fuminel が書いた。
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unreadable(pub String);
@@ -309,12 +317,32 @@ impl Replica {
 
     /// `parent` の中の終わりに、新しいものを足す。
     pub fn add(&mut self, id: Id, parent: Parent) {
+        self.put(id, parent, Spot::End);
+    }
+
+    /// `parent` の中の `spot` に置く。隣にするものがもう無ければ、終わりに置く。
+    pub fn put(&mut self, id: Id, parent: Parent, spot: Spot) {
         let children = self.view.children();
-        let last = children.get(&parent).and_then(|ids| ids.last());
-        let last = last
-            .and_then(|id| self.view.place(*id))
-            .map(|(_, order)| order);
-        let order = Order::between(last, None);
+        let before = children.get(&parent).map_or(&[][..], |ids| ids);
+        let ids: Vec<Id> = before
+            .iter()
+            .copied()
+            .filter(|other| *other != id)
+            .collect();
+        let find = |beside: Id| ids.iter().position(|other| *other == beside);
+        let at = match spot {
+            Spot::Before(beside) => find(beside),
+            Spot::After(beside) => find(beside).map(|at| at + 1),
+            Spot::End => None,
+        };
+        let at = at.unwrap_or(ids.len());
+        // もうそこにある。
+        if before.get(at) == Some(&id) {
+            return;
+        }
+        let order = |id: &Id| self.view.place(*id).map(|(_, order)| order);
+        let last = at.checked_sub(1).and_then(|at| order(&ids[at]));
+        let order = Order::between(last, ids.get(at).and_then(order));
         self.set(id, Field::Place, Some(Value::Place(parent, order)));
     }
 

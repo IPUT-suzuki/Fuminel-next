@@ -3,6 +3,7 @@
 //   ./services.sh down && ./services.sh   # login・account・notice を撮るときだけ。空のサーバーから始める
 //   npm run screens                       # 全部
 //   npm run screens -- desk shelf-delete   # 名前がこれで始まるものだけ
+//   npm run screens -- desk-sticky.png     # この1枚だけ
 //
 // 先に apps/web/build.sh と cargo build -p fuminel-server を済ませる。
 // 画面は1枚の絵なので、窓の大きさを 1100×700 に決め、押す所は座標で書く。部品を動かしたら、ここも直す。
@@ -16,7 +17,8 @@ import { ARGS, begin, kept, logIn, ready, root, serve, servers, shortcut, type, 
 
 const folder = `${root}docs/screens/`
 const wanted = process.argv.slice(2)
-const wants = (name) => !wanted.length || wanted.some((start) => name.startsWith(start))
+const wants = (name) =>
+  !wanted.length || wanted.some((start) => (start.endsWith('.png') ? start === `${name}.png` : name.startsWith(start)))
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 const errors = []
@@ -79,6 +81,7 @@ const RAIL = {
   shelf: [19, 618],
   settings: [19, 657],
 }
+const ADD = { folder: [210, 98], material: [238, 98] }
 /** いちばん下に浮かんだお知らせの、ボタン。 */
 const NOTICE = [130, 632]
 const SETTINGS = { account: [120, 124], plugins: [120, 158], display: [110, 224], shortcuts: [110, 258] }
@@ -161,7 +164,6 @@ const scenes = {
     const page = await open(url)
     await write(page)
     await shoot(page, 'desk-text')
-    await shoot(page, 'desk-rail', RAIL.materials)
     await shortcut(page, 'e')
     await shoot(page, 'desk-vertical')
     await shortcut(page, 'e')
@@ -210,12 +212,12 @@ const scenes = {
 
     // 話の隣に、フォルダに入れた資料を開く。
     await press(page, RAIL.materials)
-    await press(page, [120, 130])
+    await press(page, ADD.folder)
     await page.keyboard.insertText('人物')
     await page.keyboard.press('Enter')
     await pause(700)
-    await press(page, [150, 170], { button: 'right' })
-    await press(page, [215, 228])
+    await press(page, [150, 138], { button: 'right' })
+    await press(page, [215, 196])
     await page.keyboard.insertText('ハル')
     await page.keyboard.press('Enter')
     await pause(700)
@@ -224,8 +226,8 @@ const scenes = {
     await page.keyboard.insertText('左利き。')
     await pause(700)
     await shoot(page, 'desk-materials')
-    await press(page, [150, 204], { button: 'right' })
-    await page.mouse.move(200, 293)
+    await press(page, [150, 172], { button: 'right' })
+    await page.mouse.move(200, 261)
     await shoot(page, 'desk-material-menu', null)
     await escape(page)
     await escape(page)
@@ -233,7 +235,7 @@ const scenes = {
     await press(page, [150, 62])
     await press(page, RAIL.desk)
     await press(page, [150, 205], { button: 'right' })
-    await press(page, [215, 363])
+    await press(page, [215, 393])
     await shoot(page, 'desk-delete')
     await press(page, [703, 400])
     await shoot(page, 'desk-deleted')
@@ -271,12 +273,12 @@ const scenes = {
     await key('Enter')
     await type('　ハルは、灯りを消した。')
     await press(page, RAIL.materials)
-    await press(page, [120, 98])
+    await press(page, ADD.material)
     await type('港町')
     await key('Enter')
 
     // テンプレートを作り、それで資料を足す。
-    await press(page, [230, 216])
+    await press(page, [230, 184])
     await type('人物')
     await key('Enter')
     await choose('こうもく')
@@ -285,9 +287,9 @@ const scenes = {
     await key('Enter')
     await choose('こうもく')
     await type('仕事')
-    await press(page, [120, 98])
+    await press(page, ADD.material)
     await shoot(page, 'material-new', null)
-    await press(page, [150, 150])
+    await press(page, [280, 150])
     await type('ハル')
     await key('Enter')
     await press(page, [500, 90])
@@ -327,26 +329,27 @@ const scenes = {
     await escape(page)
 
     // もう1人を足し、2人をフォルダに入れて、一覧表で見る。
-    await press(page, [120, 98])
-    await press(page, [150, 150])
+    await press(page, ADD.material)
+    await press(page, [280, 150])
     await type('ミナ')
     await key('Enter')
     await press(page, [500, 90])
     await type('二十四歳')
     await press(page, [500, 120])
     await type('船乗り')
-    await press(page, [120, 130])
+    await press(page, ADD.folder)
     await type('登場人物')
     await key('Enter')
-    for (const y of [238, 272]) {
-      await page.mouse.move(150, y)
+    // 足したフォルダは終わりに並び、1人を入れるごとに1行上がる。
+    for (const y of [240, 206]) {
+      await page.mouse.move(150, 172)
       await page.mouse.down()
-      await page.mouse.move(150, 170, { steps: 10 })
+      await page.mouse.move(150, y, { steps: 10 })
       await page.mouse.up()
       await pause(700)
     }
-    await press(page, [150, 170], { button: 'right' })
-    await press(page, [215, 189])
+    await press(page, [150, 172], { button: 'right' })
+    await press(page, [215, 191])
     await shoot(page, 'material-table')
   },
 

@@ -25,7 +25,7 @@ use serde::{
 };
 
 /// 形を変えたら増やす。サーバーと違えば、画面を読み直してもらう。
-pub const VERSION: u16 = 10;
+pub const VERSION: u16 = 11;
 /// 端末から送る1つのかたまりの上限。これより大きいものは分けて送る。
 pub const CHUNK: usize = 64 << 10;
 /// 端末から送る1つの全体の上限。

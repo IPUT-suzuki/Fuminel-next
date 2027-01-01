@@ -14,7 +14,7 @@
 
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
-| 左の帯のボタンと、その名前（帯を広げている間は横に、ほかは吹き出しで出す） | `shell.rs` `rail`・`rail_button` | 対応済み | `IconButton` |
+| 左の帯のボタンと、吹き出しで出すその名前 | `shell.rs` `rail`・`rail_button` | 対応済み | `IconButton` |
 | 字を打つ所の、右クリックのメニュー（切り取り・コピー・貼り付け・すべて選択） | `lib.rs` `open`（項目の名前）、`editor.rs` `render`、`vertical.rs` `render_menu` | 対応済み | 入力欄は `InputFrame::input_frame` を付けた枠、横書きの本文は `TextInput::open_menu`、縦書きは `text_menu` |
 | 右のサイドバーを開く・閉じるボタン | `shell.rs` `right`、`desk.rs` `tabs` | 対応済み | `IconButton` |
 | 右のサイドバーの空のときの文 | `shell.rs` `right` | 対応済み | `PanelNote` |
@@ -72,7 +72,7 @@
 | 作品のフォルダ | `folder` | 対応済み | `PaperFolder`・`IconButton` |
 | 一覧の作品の行 | `row` | 対応済み | `ListRow`・`PaperFolderSwatch`・`IconButton` |
 | 作品のメニューと、並べ替えのメニュー | `work_menu`・`menu` | 対応済み | `PopupMenu` |
-| 題名を変える欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
+| 題名を変える欄 | `rename.rs` `Rename::field` | 対応済み | 名前のあった所に出す `InlineField`。中の入力は `TextInput` |
 | 検索欄、表示の切り替え、並べ替えのボタン | `tools` | 対応済み | `SearchField`・`IconButton`・`Button` |
 | 「続きから」の札 | `resume` | 対応済み | `ResumeCard` |
 | 書いた字数の、ヒートマップとグラフ、長さの切り替え | `activity.rs` `card` | 対応済み | `ActivityHeatmap`・`BarChart`・`chart::SegmentedControl` |
@@ -85,32 +85,23 @@
 | 隣の面の「新しい作品」・絞り込み・最近の作品 | `side` | 対応済み | `ListRow`・`PanelHeading`・`PaperFolderSwatch` |
 | 本棚の見出しと、フォルダの並べ方 | `heading`・`render` | 対象外 | このアプリだけの配置 |
 
-## 目次（`crates/app/src/outline.rs`）
+## 目次と資料の一覧（`crates/app/src/tree.rs`）
+
+見た目と操作は、どちらも `tree.rs` だけで決める。並べるものと、片方だけにあるメニューの項目は、目次が `outline.rs`、資料が `materials.rs` から渡す。
 
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
 | 検索欄 | `render` | 対応済み | `SearchField` |
-| 章と話の行、行のボタン | `chapter_row`・`episode_row` | 対応済み | `ListRow`・`IconButton` |
-| 行の「・・・」と右クリックのメニュー | `menu_button`・`menu` | 対応済み | `IconButton`・`PopupMenu`。話の行では、選んでいる話と狭い窓のほかは `ListRow` の `trailing_on_hover` で出す。右クリックは `ListRow` の `on_menu`、「分割して移動」の左右は `PopupMenuItem` の `submenu` |
+| 「目次」「資料」の見出しと、足すボタン | `render`。ボタンは `outline.rs`・`materials.rs` の `render` | 対応済み | `PanelHeading`・`IconButton` |
+| 章・話・フォルダ・資料の行、字下げと丸い線 | `item_row`・`lined` | 対応済み | `ListRow`・`ListRow::tree_line` |
+| 行の「・・・」と右クリックのメニュー | `item_row`・`item_menu`。片方だけの項目は `outline.rs`・`materials.rs` の `menu` | 対応済み | `IconButton`・`PopupMenu`。話と資料の行では、選んでいる行と狭い窓のほかは `ListRow` の `trailing_on_hover` で出す。右クリックは `ListRow` の `on_menu`、横に開く分は `PopupMenuItem` の `submenu` |
 | ピン留め・ロックの印 | `marks` | 対応済み | `IconButton`（`IconButtonSize::Sm`） |
-| 「ピン留め済み」の見出しと行 | `render`・`pinned_rows` | 対応済み | `PanelHeading`・`ListRow` |
-| 名前を変える欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
-| 「目次」の見出しと、章・話を足すボタン | `render` | 対応済み | `PanelHeading`・`IconButton` |
-| 当たりが無いとき・章が無いときの文 | `render` | 対応済み | `PanelNote` |
-
-## 資料（`crates/app/src/materials.rs`）
-
-| 場所 | コード | 状態 | egpui の部品・理由 |
-|---|---|---|---|
-| 検索欄 | `render` | 対応済み | `SearchField` |
-| 「新しい資料」「新しいフォルダ」 | `render` | 対応済み | `ListRow` |
-| フォルダと資料の行、行のボタン | `row` | 対応済み | `ListRow`・`IconButton` |
-| 行の「・・・」と右クリックのメニュー | `row`・`menu` | 対応済み | `IconButton`・`PopupMenu` |
-| つかんだものを、離すと入る所の枠 | `with_field`・`render` | 対応済み | `DropHighlight` |
-| 名前を入力する欄 | `with_field` | 対応済み | `InlineField` の `floating`。中の入力は `TextInput` |
-| 資料が無いとき・当たりが無いときの文 | `render` | 対応済み | `PanelNote` |
-| 「テンプレート」の見出し、足すボタン、行 | `render`・`templates` | 対応済み | `PanelHeading`・`IconButton`・`ListRow` |
-| ページの画像と、読めるまでの枠と文 | `images.rs` `draw` | 対象外 | 画像は `canvas` に描く。見えた所だけを読むため |
+| 「ピン留め済み」と「テンプレート」（資料だけ）の見出しと行 | `render`・`rows` | 対応済み | `PanelHeading`・`ListRow`・`IconButton` |
+| 名前を変える欄 | `rename.rs` `Rename::field` | 対応済み | 名前のあった所に出す `InlineField`。中の入力は `TextInput` |
+| つかんだものが中に入る、章とフォルダの枠 | `Sorting::wrap` | 対応済み | `DropHighlight` |
+| つかんだものが入る、行と行の間の線 | `line` | 仮実装 | 未作成 |
+| 何も無いとき・当たりが無いときの文 | `render` | 対応済み | `PanelNote` |
+| 資料のページの画像と、読めるまでの枠と文 | `images.rs` `draw` | 対象外 | 画像は `canvas` に描く。見えた所だけを読むため |
 
 ## バージョン（`crates/app/src/versions.rs`）
 

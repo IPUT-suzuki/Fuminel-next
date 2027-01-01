@@ -8,7 +8,7 @@ pub(crate) const HISTORY: &str = "fuminel/icons/history.svg";
 pub(crate) const KEYBOARD: &str = "fuminel/icons/keyboard.svg";
 pub(crate) const LOGO_CURSOR: &str = "fuminel/icons/logo-cursor.svg";
 pub(crate) const LOGO_LINES: &str = "fuminel/icons/logo-lines.svg";
-pub(crate) const NOTEBOOK: &str = "fuminel/icons/notebook.svg";
+pub(crate) const MATERIAL: &str = "fuminel/icons/material.svg";
 pub(crate) const PENCIL: &str = "fuminel/icons/pencil.svg";
 pub(crate) const PANEL_RIGHT: &str = "fuminel/icons/panel-right.svg";
 pub(crate) const PUZZLE: &str = "fuminel/icons/puzzle.svg";
@@ -35,8 +35,8 @@ impl AssetSource for Assets {
             LOGO_LINES => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/logo-lines.svg"
             )))),
-            NOTEBOOK => Ok(Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/notebook.svg"
+            MATERIAL => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/material.svg"
             )))),
             PENCIL => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/pencil.svg"

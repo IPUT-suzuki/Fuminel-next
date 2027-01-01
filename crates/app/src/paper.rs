@@ -14,13 +14,8 @@ use gpui::{
 };
 
 use crate::{
-    assets::NOTEBOOK,
-    display::Face,
-    frame::is_compact,
-    images, notices,
-    outline::{Outline, row_name},
-    page, rare,
-    vertical::Focused,
+    assets::MATERIAL, display::Face, frame::is_compact, images, notices, outline::Outline, page,
+    rare, tree::row_name, vertical::Focused,
 };
 
 /// 資料の字の大きさ、行の高さ（字の大きさの何倍か）、ページの幅。
@@ -118,6 +113,11 @@ impl Paper {
         let text = self.text(cx);
         let before = std::mem::replace(&mut self.shown, text);
         (self.shown != before).then(|| self.shown.clone())
+    }
+
+    pub fn set_read_only(&self, read_only: bool, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.set_read_only(read_only, cx));
     }
 
     pub fn is_composing(&self, cx: &App) -> bool {
@@ -237,7 +237,7 @@ impl Paper {
             .then(|| PanelNote::new("当たる資料はありません。"));
         let rows = places.into_iter().enumerate().map(|(at, (target, name))| {
             ListRow::new(("place", at))
-                .child(Icon::path(NOTEBOOK).size(px(14.)).color(muted))
+                .child(Icon::path(MATERIAL).size(px(14.)).color(muted))
                 .child(row_name(name))
                 .on_click(cx.listener(move |paper, _, _, cx| paper.link(&target, cx)))
         });

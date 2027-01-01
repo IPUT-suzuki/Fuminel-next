@@ -8,7 +8,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Field, Id, Order, Paragraph, Parent, State, Value,
+    Field, Id, Order, Paragraph, State, Value,
     replica::{hash, pack},
 };
 
@@ -263,16 +263,12 @@ impl State {
             }
             return;
         }
-        // ロックしたものと、それが入っている章は、いまのまま残す。
+        // ロックしたものと、それが入っている章とフォルダは、いまのまま残す。
         let ids: Vec<Id> = self.ids().filter(|id| self.place(*id).is_some()).collect();
         let mut stays: BTreeSet<Id> = ids.iter().copied().filter(|id| self.locked(*id)).collect();
-        let chapters = stays.iter().filter_map(|id| match self.place(*id) {
-            Some((Parent::Node(chapter), _)) => Some(*chapter),
-            _ => None,
-        });
-        let chapters: Vec<Id> = chapters.collect();
+        let holders: BTreeSet<Id> = stays.iter().flat_map(|id| self.holders(*id)).collect();
         for id in ids {
-            if !stays.contains(&id) && !chapters.contains(&id) && from.place(id).is_none() {
+            if !stays.contains(&id) && !holders.contains(&id) && from.place(id).is_none() {
                 self.erase(id);
             }
         }
