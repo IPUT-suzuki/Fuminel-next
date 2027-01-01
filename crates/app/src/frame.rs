@@ -17,12 +17,13 @@ pub(crate) fn is_compact(window: &Window) -> bool {
 }
 
 /// 本棚や設定を載せる、縁の付いた面。
+///
+/// 高さは決めず、横に並べる入れ物に合わせて伸ばす。`h_full` を付けると、上の余白の分だけ下の帯にはみ出す。
 pub(crate) fn page_frame(compact: bool, theme: &Theme) -> Div {
     div()
         .relative()
         .flex_1()
         .min_w_0()
-        .h_full()
         .border_l_1()
         .border_color(theme.border)
         .rounded(px(if compact { 0. } else { 8. }))
