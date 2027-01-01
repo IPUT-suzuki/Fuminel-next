@@ -1,6 +1,6 @@
 //! 本棚に出す作品と、その絞り込みと並べ方。
 
-use egpui::PaperFolderTone;
+use egpui::{PaperFolderTone, ruby};
 use fuminel_core::Id;
 use fuminel_plugin::WorkId;
 use gpui::{Entity, SharedString, Subscription};
@@ -42,13 +42,16 @@ impl Summary {
         let opening = contents
             .episodes()
             .find(|(_, _, text)| !text.trim().is_empty())
-            .map(|(_, _, text)| text.trim_end().chars().take(OPENING).collect::<String>())
+            .map(|(_, _, text)| {
+                let text = ruby::plain(text.trim_end());
+                text.chars().take(OPENING).collect::<String>()
+            })
             .unwrap_or_default();
         let last = contents
             .episodes()
             .find(|(id, ..)| Some(*id) == here)
             .or_else(|| contents.episodes().next())
-            .map(|(_, name, text)| (name, last_sentence(text).to_owned().into()))
+            .map(|(_, name, text)| (name, last_sentence(&ruby::plain(text)).to_owned().into()))
             .unwrap_or_default();
         Self {
             count: contents.count(),

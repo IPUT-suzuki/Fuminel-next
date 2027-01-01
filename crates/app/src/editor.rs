@@ -4,13 +4,13 @@ use std::{ops::Range, rc::Rc};
 
 use egpui::{
     ActiveTheme, Icon, PopupMenuItem, TextHistory, TextInput, TextInputEvent,
+    ruby::Shown,
     scrollbar::{self, Scrollbar},
 };
 use fuminel_core::{Id, Mirror};
 use gpui::{
-    AnyElement, App, Context, Entity, EntityInputHandler, EventEmitter, Focusable, MouseButton,
-    MouseDownEvent, Pixels, ScrollHandle, Size, Subscription, Window, canvas, div, point,
-    prelude::*, px,
+    AnyElement, App, Bounds, Context, Entity, EventEmitter, Focusable, MouseButton, MouseDownEvent,
+    Pixels, ScrollHandle, Size, Subscription, Window, canvas, div, point, prelude::*, px,
 };
 
 use crate::{
@@ -26,6 +26,8 @@ use crate::{
     vertical::{Focused, VerticalText},
 };
 
+mod marking;
+
 /// 右クリックのメニューに並べる資料の数。
 const MENTIONED: usize = 5;
 
@@ -39,6 +41,10 @@ pub(crate) struct Editor {
     title: Option<(Entity<Title>, [Subscription; 2])>,
     /// 変換の途中の間だけ持つ印。
     composing: Option<Rc<()>>,
+    /// ルビを書いている小さな窓。
+    reading: Option<marking::Reading>,
+    /// 選んだ字の場所。選び終えて、見えている間だけ。
+    selected: Option<Bounds<Pixels>>,
     _outline: Subscription,
     _display: Subscription,
 }
@@ -96,6 +102,8 @@ impl Editor {
             body,
             title: None,
             composing: None,
+            reading: None,
+            selected: None,
             _outline: changed,
             _display: cx.observe_global::<Display>(|editor, cx| editor.follow_display(cx)),
         };
@@ -171,6 +179,7 @@ impl Editor {
         let input = cx.new(|cx| {
             let mut input = TextInput::new(window, cx)
                 .multiline(true)
+                .ruby(true)
                 .default_value(text)
                 .placeholder("本文を書く")
                 .menu_items(move |input, cx| {
@@ -253,6 +262,9 @@ impl Editor {
             let text = self.mirror.text();
             paper.update(cx, |paper, cx| paper.set_text(text, cx));
         }
+        if !edits.is_empty() {
+            self.reading = None;
+        }
         for edit in edits {
             match &self.body {
                 Body::Horizontal(body) => body.input.update(cx, |input, cx| {
@@ -317,6 +329,7 @@ impl Editor {
         };
         let text = self.value(cx).to_owned();
         let history = self.history(cx).cloned().unwrap_or_default();
+        self.reading = None;
         self.body = if vertical {
             Self::vertical(&self.outline, &text, cursor, window, cx)
         } else {
@@ -370,8 +383,8 @@ impl Horizontal {
             return;
         }
         self.input.update(cx, |input, cx| {
-            let end = input.value().encode_utf16().count();
-            let last = input.bounds_for_range(end..end, Default::default(), window, cx);
+            let end = input.value().len();
+            let last = input.bounds_of(end..end, window);
             if last.is_some_and(|last| event.position.y > last.bottom()) {
                 input.move_to_end(cx);
             }
@@ -386,11 +399,9 @@ impl Horizontal {
     /// `TextInput` に任せると、写しただけの側も文の終わりへ動いてしまう。
     fn follow_cursor(&mut self, window: &mut Window, cx: &mut App) {
         let view = self.scroll.bounds();
-        let (cursor, line, focused) = self.input.update(cx, |input, cx| {
+        let (cursor, line, focused) = self.input.update(cx, |input, _| {
             let cursor = input.cursor();
-            // 画面の側には、UTF-16 で数えた場所で尋ねる。
-            let at = input.value()[..cursor].encode_utf16().count();
-            let line = input.bounds_for_range(at..at, view, window, cx);
+            let line = input.bounds_of(cursor..cursor, window);
             (cursor, line, input.is_focused(window))
         });
         let seen = (cursor, view.size);
@@ -502,6 +513,10 @@ fn mentioned(
     cx: &App,
 ) -> Vec<PopupMenuItem> {
     let contents = outline.read(cx).contents();
+    // ルビの記号をはさんだ名前も見つける。
+    let shown = Shown::new(text, None);
+    let selected = shown.to_shown(selected.start)..shown.to_shown(selected.end);
+    let text = shown.text();
     let mut found: Vec<&Material> = contents.materials.iter().collect();
     found.retain(|material| {
         let name = &*material.entry.title;
@@ -541,7 +556,7 @@ fn margins(window: &Window) -> (Pixels, Pixels) {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        match &self.body {
+        let body = match &self.body {
             Body::Horizontal(body) => {
                 let title = self.title.as_ref().map(|(title, _)| title.clone());
                 body.render(title, window, cx)
@@ -551,7 +566,14 @@ impl Render for Editor {
                 input.update(cx, |input, _| input.set_margin(before));
                 input.clone().into_any_element()
             }
-            Body::Page(paper, _) => paper.clone().into_any_element(),
-        }
+            Body::Page(paper, _) => return paper.clone().into_any_element(),
+        };
+        div()
+            .relative()
+            .size_full()
+            .child(body)
+            .child(self.watch_selected(cx))
+            .children(self.render_marking(window, cx))
+            .into_any_element()
     }
 }

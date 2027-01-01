@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 
 use egpui::{
     ActiveTheme, Button, ButtonSize, ButtonVariant, Icon, IconButton, IconName, ListRow,
-    PageEditor, PanelHeading, PanelNote, PopupMenu, PopupMenuItem,
+    PageEditor, PanelHeading, PanelNote, PopupMenu, PopupMenuItem, TextInput,
 };
 use fuminel_core::{Id, Snapshot, Why};
 use gpui::{
@@ -39,7 +39,7 @@ pub(crate) struct AskRestore(pub Id, pub Option<Id>);
 
 /// 読む面に出す中身。
 enum Inside {
-    Episode(Vec<SharedString>),
+    Episode(Entity<TextInput>),
     Material(Entity<PageEditor>),
 }
 
@@ -141,7 +141,14 @@ impl Versions {
         self.reading = inside.map(|inside| {
             let lines = inside.paragraphs(id).map(|(_, line)| line.text.clone());
             if !material {
-                return (id, Inside::Episode(lines.map(SharedString::from).collect()));
+                let text = lines.collect::<Vec<_>>().join("\n");
+                let input = cx.new(|cx| {
+                    let input = TextInput::new(window, cx).multiline(true).ruby(true);
+                    let mut input = input.default_value(text);
+                    input.set_read_only(true, cx);
+                    input
+                });
+                return (id, Inside::Episode(input));
             }
             let text = lines.collect::<Vec<_>>().join("\n");
             let page = cx.new(|cx| {
@@ -362,9 +369,7 @@ impl Versions {
                             })),
                     ),
             );
-        let body = |lines: &[SharedString]| {
-            let lines = lines.iter().cloned();
-            let lines = lines.map(|text| div().min_h(line).child(text));
+        let body = |text: &Entity<TextInput>| {
             div()
                 .id("version-text")
                 .flex_1()
@@ -385,11 +390,11 @@ impl Versions {
                         .font(rare::full_font(display.face(), cx))
                         .text_size(display.text_size())
                         .line_height(line)
-                        .children(lines),
+                        .child(text.clone()),
                 )
         };
         let body = match inside {
-            Inside::Episode(lines) => body(lines).into_any_element(),
+            Inside::Episode(text) => body(text).into_any_element(),
             Inside::Material(page) => div()
                 .flex_1()
                 .min_h_0()

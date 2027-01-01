@@ -137,6 +137,9 @@
 | フォルダの一覧表 | `table.rs` | 対応済み | `DataTable`・`PanelNote` |
 | 縦書きの書体を読み込んでいる間と、読み込めなかったときの文 | `vertical.rs` `render` | 対応済み | `PanelNote` |
 | 縦書きの本文 | `vertical.rs` `VerticalText` | 対象外 | 非公開の fuminel-jlreq に依存する。スクロールバーは `Scrollbar`、「元に戻す」は `TextHistory` |
+| 本文のルビと傍点 | `editor.rs` `horizontal`、`typeset.rs`、`vertical.rs` | 対応済み | 横書きは `TextInput::ruby`。縦書きは `ruby` で記号を読み、自分で描く |
+| 本文の字を選ぶと出る「ルビ」「傍点」 | `editor/marking.rs` `render_buttons` | 仮実装 | 未作成（`PageEditor` の帯と同じ見た目の、選んだ字に使うボタンの帯） |
+| ルビを書く小さな窓 | `editor/marking.rs` `render_reading` | 仮実装 | 枠は未作成。中は `form::Input`・`Button` |
 
 ## 付箋（`plugins/sticky-notes`）
 

@@ -1,6 +1,6 @@
 //! 目次：章と話の一覧。中身は作品の文書に持つ。資料を変える口も、ここにまとめる。見た目と操作は [`tree`] が決める。
 
-use egpui::{Icon, IconButton, IconName, PopupMenu, PopupMenuItem};
+use egpui::{Icon, IconButton, IconName, PopupMenu, PopupMenuItem, ruby};
 use fuminel_core::{Field, Id, Mirror, Parent, Spot, Value};
 use gpui::{
     App, ClickEvent, Context, Entity, EventEmitter, Pixels, Point, SharedString, Subscription,
@@ -295,7 +295,7 @@ impl Outline {
         }) && typed
             && !self.contents.is_material(id)
         {
-            let count = added(&before, text);
+            let count = added(&ruby::plain(&before), &ruby::plain(text));
             if count > 0 {
                 cx.emit(Wrote(count));
             }

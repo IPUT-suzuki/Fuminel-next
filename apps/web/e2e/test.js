@@ -250,6 +250,53 @@ const tests = {
     await until('続けて書いた文が残る', () => kept(page, '始めて人間'))
     assert(await kept(page, '吾輩はここで'))
   },
+
+  async '選んだ字に、ルビと傍点を付け外しできる'({ page, shot }) {
+    /** 本文の頭から `from` 字目の後ろの、`count` 字を選ぶ。 */
+    const select = async (from, count, [home, next]) => {
+      await page.keyboard.press(home)
+      for (let at = 0; at < from; at += 1) await page.keyboard.press(next)
+      for (let at = 0; at < count; at += 1) await page.keyboard.press(`Shift+${next}`)
+      await page.waitForTimeout(700)
+    }
+    const press = async (x, y) => {
+      await page.mouse.click(x, y)
+      await page.waitForTimeout(700)
+    }
+    await begin(page)
+    await page.keyboard.insertText('薔薇の香り')
+    const across = ['Home', 'ArrowRight']
+    await select(0, 2, across)
+    await press(365, 120)
+    await page.keyboard.insertText('ばら')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(300)
+    // 付けた字の、すぐ後ろから書ける。
+    await page.keyboard.insertText('園')
+    await select(3, 2, across)
+    await shot('ruby-buttons')
+    await press(470, 120)
+    await until('ルビと傍点が残る', () => kept(page, '｜薔薇《ばら》園《《の香》》り'))
+    await shot('ruby')
+
+    // 縦書きで、ルビを外し、字を消す。
+    await shortcut(page, 'e')
+    await page.waitForTimeout(900)
+    const down = ['Home', 'ArrowDown']
+    await select(0, 1, down)
+    await press(872, 78)
+    await shot('ruby-reading')
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('Enter')
+    await until('ルビが外れる', () => kept(page, '薔薇園《《の香》》り'))
+    await shortcut(page, 'z')
+    await until('元に戻る', () => kept(page, '｜薔薇《ばら》園《《の香》》り'))
+    await select(4, 0, down)
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('Backspace')
+    await page.keyboard.press('Backspace')
+    await until('記号が半分だけ残らない', () => kept(page, '｜薔《ばら》《《香》》り'))
+  },
 }
 
 /** Chromium でだけ動かせるもの。 */
@@ -308,6 +355,18 @@ const chromiumTests = {
     await commit('かきくけこ')
     await compose('さ', '横書きの続き', near({ x: first.x + 17 * 5, y: first.y }))
     await commit('さ')
+
+    // ルビの欄。本文の続きは、ルビの記号の分だけずれたりしない。
+    await page.keyboard.press('Shift+ArrowLeft')
+    await page.waitForTimeout(700)
+    await page.mouse.click(450, 120)
+    await page.waitForTimeout(700)
+    await compose('か', 'ルビの欄', within(420, 470, 40, 90))
+    await commit('か')
+    await page.keyboard.press('Enter')
+    await page.waitForTimeout(300)
+    await compose('し', 'ルビの後ろ', near({ x: first.x + 17 * 6, y: first.y }))
+    await commit('')
 
     // 本文の上の、話の名前。
     await page.mouse.click(700, 97)

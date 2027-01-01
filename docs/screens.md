@@ -139,6 +139,9 @@ flowchart LR
   end
   subgraph desk[執筆面]
     text[本文と目次] <-->|縦書きと横書き| vertical[縦書き]
+    text -->|字を選ぶ・長押し| marking[ルビと傍点のボタン]
+    marking -->|ルビ| ruby[ルビを書く窓]
+    ruby -->|付ける・外す・やめる| text
     text -->|目次の「章を追加」「話を追加」| text
     text <-->|左右に分割| split[分割]
     text -->|右クリック・…| menus[章・話・タブのメニュー]
@@ -204,6 +207,9 @@ flowchart LR
 |---|---|
 | <img src="screens/desk-text.png" width="420" alt="横書き"> | **横書き**（`desk-text`）<br>コード：`desk.rs`、`outline.rs`、`tree.rs`、`editor.rs`、`title.rs`<br><br>左が目次、右が本文。本文の一番上に話の名前が大きく出て、薄い線で本文と分かれる。名前は押すとそこで書き換えられ、目次とタブの名前も一緒に変わる。Enter か ↓ で本文へ移る。「目次」の右に「章を追加」「話を追加」が並ぶ。章を開くと、丸く曲がる線で章と各話がつながる。章と話は、行をつかんで並べ替えられる。話は、ほかの章にも、章の外にも移せる。<br><br>一覧の操作は資料（`desk-materials`）と同じ。話は、最後に押した章か、選んでいる話と同じ章の中に足す。一覧の下の空いた所を押してからなら、章の外に足す。一覧から足したときは、名前を付けてから本文を書く。付けなければ、「無題の章」「無題の話」と出る。 |
 | <img src="screens/desk-vertical.png" width="420" alt="縦書き"> | **縦書き**（`desk-vertical`）<br>コード：`vertical.rs`<br><br>右上のボタンか Ctrl + E で切り替える。話の名前は右端に縦に出て、縦の薄い線で本文と分かれる。Enter か、終わりの行の ← で本文へ移る。 |
+| <img src="screens/desk-marking.png" width="420" alt="字を選ぶ"> | **字を選ぶ**（`desk-marking`）<br>コード：`editor/marking.rs` `render_buttons`<br><br>本文の字を選ぶと、「ルビ」「傍点」が出る。指では、長押しすると漢字・ひらがな・カタカナの続きを選び、そのまま動かすと延びる。「ルビ」で `desk-ruby` へ。「傍点」は、もう付いていれば外す。いくつもの段落を選ぶと、ルビは付けられない。ロックした話では出ない。 |
+| <img src="screens/desk-ruby.png" width="420" alt="ルビを書く"> | **ルビを書く**（`desk-ruby`）<br>コード：`editor/marking.rs` `render_reading`<br><br>Enter か「付ける」で付き、本文に戻る。Esc か外を押すとやめる。もうルビがあれば、その字が入っていて、「外す」も出る。 |
+| <img src="screens/desk-marked.png" width="420" alt="ルビと傍点の付いた本文"> | **ルビと傍点の付いた本文**（`desk-marked`）<br>コード：fuminel-egpui `ruby`・`TextInput::ruby`、`typeset.rs`<br><br>本文には `｜朝《あさ》`・`《《港》》` の形で残し、画面では記号を出さない。この形で打つか貼り付けても付き、コピーするとこの形になる。字数には、記号とルビを数えない。 |
 | <img src="screens/desk-chapter-menu.png" width="420" alt="章のメニュー"> | **章のメニュー**（`desk-chapter-menu`）<br>コード：`outline.rs`<br><br>話を追加、名前を変更、ロック、ピン留め、削除。 |
 | <img src="screens/desk-episode-menu.png" width="420" alt="話のメニュー"> | **話のメニュー**（`desk-episode-menu`）<br>コード：`outline.rs`、`tree.rs` `item_menu`<br><br>分割して移動、名前を変更、章へ移動、ロック、ピン留め、削除。 |
 | <img src="screens/desk-tab-menu.png" width="420" alt="タブのメニュー"> | **タブのメニュー**（`desk-tab-menu`）<br>コード：`desk.rs`<br><br>右に分割して移動・コピー、閉じる。 |

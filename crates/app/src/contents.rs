@@ -5,6 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
+use egpui::ruby;
 use fuminel_core::{Field, Id, Parent, Replica, State};
 use gpui::SharedString;
 
@@ -58,13 +59,16 @@ struct Episode {
     text: SharedString,
     /// 本文が変わったかを見分ける番号。
     revision: u64,
-    /// 字数。使うときに数え、本文が変わるまで使い回す。
+    /// ルビを除いた字数。使うときに数え、本文が変わるまで使い回す。
     count: OnceCell<usize>,
 }
 
 impl Episode {
     fn count(&self) -> usize {
-        let count = || self.text.chars().filter(|c| !c.is_whitespace()).count();
+        let count = || {
+            let text = ruby::plain(&self.text);
+            text.chars().filter(|c| !c.is_whitespace()).count()
+        };
         *self.count.get_or_init(count)
     }
 }

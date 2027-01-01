@@ -7,16 +7,18 @@ use std::{f32::consts::FRAC_PI_2, ops::Range, time::Duration};
 
 use egpui::{
     ActiveTheme, PanelNote, PopupMenuItem, TextHistory, TextMenuAction,
+    ruby::{self, Shown},
     scrollbar::{self, Scrollbar},
+    text_input::script_run_at,
     text_menu,
 };
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ClipboardItem, ClipboardKind, ContentMask, Context,
     CursorStyle, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, GlyphId, Hitbox, HitboxBehavior, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource,
-    SharedString, Subscription, Task, TextAlign, TextRun, UTF16Selection, Window, canvas, div,
-    fill, font, point, prelude::*, px, radians, size,
+    Focusable, GlyphId, Hitbox, HitboxBehavior, Hsla, KeyDownEvent, LongPressEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ScrollHandle,
+    ScrollSource, SharedString, Subscription, Task, TextAlign, TextRun, TouchPhase, UTF16Selection,
+    Window, canvas, div, fill, font, point, prelude::*, px, radians, size,
 };
 use web_time::Instant;
 
@@ -36,14 +38,19 @@ const AFTER: f32 = 80.;
 const KEEP: f32 = 8.;
 /// 見えていない段落を、1コマに組む時間。
 const BUDGET: Duration = Duration::from_millis(6);
+/// 傍点の大きさと、行の升目の右端からの離れ。字の大きさに対する割合。
+const DOT: f32 = 0.2;
+const BESIDE: f32 = 0.22;
 const BLINK: Duration = Duration::from_millis(500);
 
 /// 本文の1段落。
 struct Slot {
     text: String,
+    /// ルビと傍点の記号を除いた文。
+    shown: Shown,
     /// 本文の中の始まり（バイト）。
     start: usize,
-    /// 本文の中の始まりと、長さ（UTF-16）。
+    /// 記号を除いた本文の中の始まりと、長さ（UTF-16）。
     units: usize,
     width: usize,
     /// 本文の中の、始まりの行の番号。
@@ -54,16 +61,35 @@ struct Slot {
 }
 
 impl Slot {
-    fn new(text: &str) -> Self {
+    /// `marked` は、この段落の中の、変換の途中の範囲。
+    fn new(text: &str, marked: Option<&Range<usize>>) -> Self {
+        let shown = Shown::new(text, marked);
         Self {
             text: text.to_owned(),
             start: 0,
             units: 0,
-            width: text.encode_utf16().count(),
+            width: shown.text().encode_utf16().count(),
+            shown,
             line: 0,
             lines: 1,
             laid: None,
         }
+    }
+
+    /// 1文字後ろ。段落の終わりでは、次の段落の始まり。
+    fn after(&self, at: usize) -> usize {
+        let (text, at) = (self.shown.text(), self.shown.to_shown(at));
+        match text[at..].chars().next() {
+            Some(c) => self.shown.to_text(at + c.len_utf8()),
+            None => self.text.len() + 1,
+        }
+    }
+
+    /// 1文字前。
+    fn before(&self, at: usize) -> usize {
+        let (text, at) = (self.shown.text(), self.shown.to_shown(at));
+        self.shown
+            .to_text(text.floor_char_boundary(at.saturating_sub(1)))
     }
 }
 
@@ -73,7 +99,7 @@ fn number(slots: &mut [Slot], columns: usize) {
     for slot in slots {
         slot.lines = match &slot.laid {
             Some(laid) => laid.lines.len(),
-            None => slot.text.chars().count().div_ceil(columns).max(1),
+            None => slot.shown.text().chars().count().div_ceil(columns).max(1),
         };
         (slot.start, slot.units, slot.line) = (start, units, line);
         start += slot.text.len() + 1;
@@ -82,22 +108,24 @@ fn number(slots: &mut [Slot], columns: usize) {
     }
 }
 
-/// UTF-16 の位置を、バイトの位置に直す。字の途中なら、その字の始まり。
+/// 記号を除いた UTF-16 の位置を、バイトの位置に直す。字の途中なら、その字の始まり。
 fn to_bytes(slots: &[Slot], at: usize) -> usize {
     let slot = &slots[slots.partition_point(|slot| slot.units <= at) - 1];
     let mut units = slot.units;
-    let mut chars = slot.text.char_indices();
+    let mut chars = slot.shown.text().char_indices();
     let found = chars.find(|(_, c)| {
         units += c.len_utf16();
         units > at
     });
-    slot.start + found.map_or(slot.text.len(), |(at, _)| at)
+    let at = found.map_or(slot.shown.text().len(), |(at, _)| at);
+    slot.start + slot.shown.to_text(at)
 }
 
-/// バイトの位置を、UTF-16 の位置に直す。
+/// バイトの位置を、記号を除いた UTF-16 の位置に直す。
 fn to_units(slots: &[Slot], at: usize) -> usize {
     let slot = &slots[slots.partition_point(|slot| slot.start <= at) - 1];
-    slot.units + slot.text[..at - slot.start].encode_utf16().count()
+    let at = slot.shown.to_shown(at - slot.start);
+    slot.units + slot.shown.text()[..at].encode_utf16().count()
 }
 
 /// `text` の `range` を `new` に替えたあとの、`start` から始まる `index` 番目の段落の番号。
@@ -167,6 +195,8 @@ pub(crate) struct VerticalText {
     /// 次に描くとき、カーソルの行が見える所まで送る。
     follow: bool,
     selecting: bool,
+    /// 長押しで、はじめに選んだ字。
+    held: Range<usize>,
     /// 右クリックのメニューを開いている所。
     menu: Option<Point<Pixels>>,
     menu_items: Option<MenuItems>,
@@ -201,8 +231,7 @@ impl VerticalText {
             cx.on_blur(&focus, window, |this, _, cx| {
                 this.blink = None;
                 this.selecting = false;
-                this.marked = None;
-                this.record();
+                this.end_marked();
                 // 描いている間の知らせは届かないので、描き終えてから、確定した変換を知らせる。
                 let this = cx.entity();
                 cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
@@ -236,6 +265,7 @@ impl VerticalText {
             bar_at: px(0.),
             follow: false,
             selecting: false,
+            held: 0..0,
             menu: None,
             menu_items: None,
             cursor_visible: true,
@@ -325,8 +355,7 @@ impl VerticalText {
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         if self.read_only != read_only {
             self.read_only = read_only;
-            self.marked = None;
-            self.record();
+            self.end_marked();
             cx.notify();
         }
     }
@@ -376,6 +405,53 @@ impl VerticalText {
         }
     }
 
+    /// 変換の途中の文を、そのまま確定する。
+    fn end_marked(&mut self) {
+        if self.marked.take().is_some() {
+            self.split();
+        }
+        self.record();
+    }
+
+    /// 選び終えた字があり、ほかのことをしていないか。選んだ字に使うボタンを出してよいとき。
+    pub fn has_settled_selection(&self) -> bool {
+        !self.selection.is_empty()
+            && !self.selecting
+            && self.menu.is_none()
+            && self.marked.is_none()
+    }
+
+    pub fn selected_range(&self) -> Range<usize> {
+        self.selection.clone()
+    }
+
+    /// 利用者の編集として、`range` を記号ごと `new` に替える。`select` なら、替えた所を選ぶ。
+    pub fn edit(&mut self, range: Range<usize>, new: &str, select: bool, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
+        self.history.end_step();
+        let end = range.start + new.len();
+        let start = if select { range.start } else { end };
+        self.text.replace_range(range, new);
+        self.marked = None;
+        self.split();
+        self.goal = None;
+        self.at_end = false;
+        self.record();
+        self.select(start, end, cx);
+    }
+
+    /// 本文の見えている面。
+    pub fn view(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    /// 本文の範囲の、はじめの行での場所。
+    pub fn bounds_of(&mut self, range: Range<usize>, cx: &mut App) -> Bounds<Pixels> {
+        self.range_bounds(range, cx)
+    }
+
     /// 変換が終わっていれば、書いた分を履歴に入れる。
     fn record(&mut self) {
         if self.marked.is_none() {
@@ -403,11 +479,11 @@ impl VerticalText {
 
     // --- 段落 ---
 
-    /// 本文を段落に分け直す。変わっていない段落は、組んだものを使い続ける。
+    /// 本文を段落に分け直す。変わっていない段落は、組んだものを使い続ける。記号を変換している途中の段落は、作り直す。
     fn split(&mut self) {
         let mut before = std::mem::take(&mut self.slots);
         let texts: Vec<&str> = self.text.split('\n').collect();
-        let same = |(text, slot): &(&&str, &Slot)| **text == slot.text;
+        let same = |(text, slot): &(&&str, &Slot)| **text == slot.text && !slot.shown.is_partial();
         let head = texts.iter().zip(&before).take_while(same).count();
         let tail = texts[head..]
             .iter()
@@ -418,7 +494,18 @@ impl VerticalText {
         let after = before.split_off(before.len() - tail);
         before.truncate(head);
         let new = &texts[head..texts.len() - tail];
-        before.extend(new.iter().map(|text| Slot::new(text)));
+        let mut start = texts[..head]
+            .iter()
+            .map(|text| text.len() + 1)
+            .sum::<usize>();
+        for text in new {
+            let end = start + text.len();
+            let marked = self.marked.as_ref();
+            let marked = marked.filter(|marked| start <= marked.start && marked.end <= end);
+            let marked = marked.map(|marked| marked.start - start..marked.end - start);
+            before.push(Slot::new(text, marked.as_ref()));
+            start = end + 1;
+        }
         before.extend(after);
         self.slots = before;
         self.number();
@@ -447,7 +534,7 @@ impl VerticalText {
             return false;
         }
         slot.laid = Some(typeset(
-            &slot.text,
+            &slot.shown,
             self.font_size,
             self.columns,
             self.face,
@@ -526,7 +613,7 @@ impl VerticalText {
         let (slot, laid) = self.laid(index, cx);
         let at = at - slot.start;
         let line = laid.line_at(at, end);
-        (slot.line + line, laid.lines[line].along(at))
+        (slot.line + line, laid.along(line, at))
     }
 
     /// 行の、`along` にいちばん近い本文の位置と、それが折り返した行の終わりか。
@@ -613,22 +700,21 @@ impl VerticalText {
         if self.read_only {
             return;
         }
-        self.put(range, new);
+        self.put(range, new, false);
         self.record();
         self.changed(cx);
     }
 
-    fn put(&mut self, range: Range<usize>, new: &str) {
-        self.marked = None;
+    /// ルビと傍点の記号が半分だけ残らないように、`range` を `new` に替える。`marked` なら、変換の途中の文にする。
+    fn put(&mut self, range: Range<usize>, new: &str, marked: bool) {
         self.goal = None;
         self.at_end = false;
-        let end = range.start + new.len();
-        self.selection = end..end;
+        let edit = ruby::edit(&self.text, range, new);
+        self.text.replace_range(edit.range, &edit.new);
+        self.selection = edit.put.end..edit.put.end;
         self.reversed = false;
-        if self.text[range.clone()] != *new {
-            self.text.replace_range(range, new);
-            self.split();
-        }
+        self.marked = marked.then_some(edit.put);
+        self.split();
     }
 
     /// 改行をそろえる。名前には入れない。
@@ -650,7 +736,7 @@ impl VerticalText {
         match laid.next_boundary(at - slot.start) {
             Some(next) => slot.start + next,
             // 段落の終わりか、組めなかった段落。
-            None => self.text.ceil_char_boundary(at + 1),
+            None => slot.start + slot.after(at - slot.start),
         }
     }
 
@@ -659,7 +745,8 @@ impl VerticalText {
         let (slot, laid) = self.laid(index, cx);
         match laid.previous_boundary(at - slot.start) {
             Some(previous) => slot.start + previous,
-            None => self.text.floor_char_boundary(at.saturating_sub(1)),
+            None if at == slot.start => at.saturating_sub(1),
+            None => slot.start + slot.before(at - slot.start),
         }
     }
 
@@ -792,7 +879,7 @@ impl VerticalText {
         if self.selection.is_empty() || cut && self.read_only {
             return;
         }
-        let text = self.text[self.selection.clone()].to_owned();
+        let text = ruby::copied(&self.text, self.selection.clone());
         cx.write_clipboard(ClipboardKind::Standard, ClipboardItem::new_string(text));
         if cut {
             self.insert("", cx);
@@ -888,6 +975,30 @@ impl VerticalText {
             _ => {
                 self.selecting = true;
                 self.move_to(at, end, event.modifiers.shift, cx);
+            }
+        }
+    }
+
+    /// 長押しした所の、同じ種類の字の続きを選び、指を動かしたら、そこまで延ばす。
+    fn hold(&mut self, event: &LongPressEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let (at, _) = self.offset_at(event.position, cx);
+        match event.phase {
+            TouchPhase::Started => {
+                window.focus(&self.focus, cx);
+                self.record();
+                self.history.end_step();
+                self.selecting = true;
+                let slot = &self.slots[self.slot_of(at)];
+                let run = script_run_at(slot.shown.text(), slot.shown.to_shown(at - slot.start));
+                let whole = |at| slot.start + slot.shown.to_text(at);
+                self.held = whole(run.start)..whole(run.end);
+                self.select(self.held.start, self.held.end, cx);
+            }
+            TouchPhase::Moved if at < self.held.start => self.select(self.held.end, at, cx),
+            TouchPhase::Moved => self.select(self.held.start, at.max(self.held.end), cx),
+            _ => {
+                self.selecting = false;
+                cx.notify();
             }
         }
     }
@@ -1084,8 +1195,9 @@ impl VerticalText {
             }
         }
         if self.text.is_empty() {
+            let placeholder = Slot::new(&self.placeholder, None);
             let empty = typeset(
-                &self.placeholder,
+                &placeholder.shown,
                 self.font_size,
                 self.columns,
                 self.face,
@@ -1094,7 +1206,7 @@ impl VerticalText {
             let slot = Slot {
                 lines: empty.lines.len(),
                 laid: Some(empty),
-                ..Slot::new(&self.placeholder)
+                ..placeholder
             };
             self.paint_slot(&slot, theme.text_muted, window, cx);
         } else {
@@ -1116,11 +1228,13 @@ impl VerticalText {
             return bands;
         }
         for slot in &self.slots[self.visible()] {
-            for (index, line) in slot.laid.iter().flat_map(|laid| &laid.lines).enumerate() {
+            let Some(laid) = &slot.laid else { continue };
+            for (index, line) in laid.lines.iter().enumerate() {
                 let start = range.start.max(slot.start + line.range.start);
                 let end = range.end.min(slot.start + line.range.end);
                 if start < end {
-                    let along = line.along(start - slot.start)..line.along(end - slot.start);
+                    let along =
+                        laid.along(index, start - slot.start)..laid.along(index, end - slot.start);
                     bands.push(self.cell(slot.line + index, along, thickness));
                 }
             }
@@ -1145,7 +1259,7 @@ impl VerticalText {
                     origin + point(px(-glyph.across), px(glyph.along)),
                     font_id,
                     GlyphId(glyph.id),
-                    px(self.font_size),
+                    px(glyph.size),
                     color,
                     radians(turn),
                 );
@@ -1159,8 +1273,14 @@ impl VerticalText {
                 dash.origin.x = dash.origin.x.round();
                 window.paint_quad(fill(dash, color));
             }
+            for dot in &line.dots {
+                let width = self.font_size * DOT;
+                let at = point(self.font_size * BESIDE - width / 2., dot - width / 2.);
+                let dot = Bounds::new(origin + at.map(px), size(px(width), px(width)));
+                window.paint_quad(fill(dot, color).corner_radii(px(width / 2.)));
+            }
             for missing in &line.missing {
-                let text = &slot.text[missing.range.clone()];
+                let text = &missing.text;
                 if text.starts_with(char::is_control) {
                     continue;
                 }
@@ -1170,17 +1290,17 @@ impl VerticalText {
                     color,
                     ..TextRun::default()
                 };
-                let size = px(self.font_size);
+                let size = px(missing.size);
                 let shaped = window.text_system().shape_line(
-                    SharedString::from(text.to_owned()),
+                    SharedString::from(text.clone()),
                     size,
                     &[run],
                     None,
                 );
                 let at = origin
                     + point(
-                        -(size + shaped.width) / 2.,
-                        px(missing.along + (missing.length - self.font_size) / 2.),
+                        px(-missing.middle) - shaped.width / 2.,
+                        px(missing.along + (missing.length - missing.size) / 2.),
                     );
                 let _ = shaped.paint(at, size, TextAlign::Left, None, window, cx);
             }
@@ -1191,6 +1311,19 @@ impl VerticalText {
     fn listen(&self, area: &Hitbox, window: &mut Window, cx: &mut Context<Self>) {
         // 勢いで送られている間に面の外へ置いた指は、ふつうの指として扱う。
         window.insert_fling_hitbox(area);
+        let (this, pressed) = (cx.entity(), area.clone());
+        window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+            let started = event.phase == TouchPhase::Started;
+            if !phase.bubble() || started && !pressed.is_hovered(window) {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                if started || this.selecting {
+                    window.prevent_default();
+                    this.hold(event, window, cx);
+                }
+            });
+        });
         if !self.selecting {
             return;
         }
@@ -1250,7 +1383,15 @@ impl EntityInputHandler for VerticalText {
     ) -> Option<String> {
         let range = self.bytes_of(range);
         *adjusted = Some(self.units_of(range.clone()));
-        Some(self.text[range].to_owned())
+        let slots = self.slot_of(range.start)..self.slot_of(range.end) + 1;
+        let shown = self.slots[slots].iter().map(|slot| {
+            let within = |at: usize| {
+                let at = at.saturating_sub(slot.start).min(slot.text.len());
+                slot.shown.to_shown(at)
+            };
+            &slot.shown.text()[within(range.start)..within(range.end)]
+        });
+        Some(shown.collect::<Vec<_>>().join("\n"))
     }
 
     fn selected_text_range(
@@ -1270,8 +1411,7 @@ impl EntityInputHandler for VerticalText {
     }
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked = None;
-        self.record();
+        self.end_marked();
         self.changed(cx);
     }
 
@@ -1295,19 +1435,18 @@ impl EntityInputHandler for VerticalText {
     ) {
         let range = self.target(range);
         let text = self.clean(text);
-        let start = range.start;
         if self.read_only {
             return;
         }
         // 変換の途中の文は、履歴に入れない。
-        self.put(range, &text);
+        self.put(range, &text, !text.is_empty());
         if text.is_empty() {
             self.record();
             return self.changed(cx);
         }
-        self.marked = Some(start..start + text.len());
         self.changed(cx);
-        if let Some(selected) = selected {
+        let start = self.marked.as_ref().map(|marked| marked.start);
+        if let Some((selected, start)) = selected.zip(start) {
             let base = self.units_of(start..start).start;
             let selected = self.bytes_of(base + selected.start..base + selected.end);
             self.select(selected.start, selected.end, cx);
@@ -1451,7 +1590,7 @@ mod tests {
     #[test]
     fn places_are_told_in_both_units() {
         for text in ["", "海", "a海\n𠮷野\n\n😀い\n"] {
-            let mut slots: Vec<Slot> = text.split('\n').map(Slot::new).collect();
+            let mut slots: Vec<Slot> = text.split('\n').map(|text| Slot::new(text, None)).collect();
             number(&mut slots, 4);
             let mut units = 0;
             for (at, c) in text.char_indices() {
@@ -1465,5 +1604,17 @@ mod tests {
             assert_eq!(to_bytes(&slots, units), text.len());
             assert_eq!(to_bytes(&slots, units + 9), text.len());
         }
+    }
+
+    #[test]
+    fn places_pass_over_the_signs_of_ruby() {
+        let text = "a\n青｜海《うみ》だ";
+        let mut slots: Vec<Slot> = text.split('\n').map(|text| Slot::new(text, None)).collect();
+        number(&mut slots, 4);
+        let word = text.find('｜').unwrap();
+        let after = text.find('だ').unwrap();
+        assert_eq!((to_units(&slots, word), to_units(&slots, after)), (3, 4));
+        assert_eq!((to_bytes(&slots, 3), to_bytes(&slots, 4)), (word, after));
+        assert_eq!(to_units(&slots, text.len()), 5);
     }
 }
