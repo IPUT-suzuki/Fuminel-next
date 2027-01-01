@@ -1,4 +1,4 @@
-//! 資料のページを書く欄と、リンク先を選ぶ窓。
+//! 資料のページを書く欄と、その一番上の名前、リンク先を選ぶ窓。
 //!
 //! 見た目は、設定の「表示」に関わらず、いつも同じにする。
 
@@ -14,8 +14,15 @@ use gpui::{
 };
 
 use crate::{
-    assets::MATERIAL, display::Face, frame::is_compact, images, notices, outline::Outline, page,
-    rare, tree::row_name, vertical::Focused,
+    assets::MATERIAL,
+    display::Face,
+    frame::is_compact,
+    images, notices,
+    outline::Outline,
+    page, rare,
+    title::{Entered, Title},
+    tree::row_name,
+    vertical::Focused,
 };
 
 /// 資料の字の大きさ、行の高さ（字の大きさの何倍か）、ページの幅。
@@ -54,7 +61,7 @@ pub(crate) struct Paper {
     /// 欄に出ているページを、文にしたもの。
     shown: String,
     linking: Option<Linking>,
-    _events: Subscription,
+    _events: [Subscription; 3],
 }
 
 impl EventEmitter<Focused> for Paper {}
@@ -75,7 +82,16 @@ impl Paper {
     ) -> Self {
         let template = outline.read(cx).contents().is_template(id);
         let document = outline.read(cx).document_of(id).read(cx).doc();
-        let editor = cx.new(|cx| editor(document, window, cx).hint_editing(template));
+        let title = cx.new(|cx| Title::new(id, outline.clone(), false, window, cx));
+        let focused = cx.subscribe(&title, |_, _, _: &Focused, cx| cx.emit(Focused));
+        let entered = cx.subscribe_in(&title, window, |paper, _, _: &Entered, window, cx| {
+            window.focus(&paper.focus_handle(cx), cx);
+        });
+        let editor = cx.new(|cx| {
+            editor(document, window, cx)
+                .hint_editing(template)
+                .header(move |_, _| title.clone())
+        });
         let events = cx.subscribe_in(&editor, window, |paper, _, event, window, cx| match event {
             PageEditorEvent::Change | PageEditorEvent::Blur => cx.notify(),
             PageEditorEvent::Focus => cx.emit(Focused),
@@ -91,7 +107,7 @@ impl Paper {
             editor,
             shown: String::new(),
             linking: None,
-            _events: events,
+            _events: [events, focused, entered],
         };
         paper.set_text(text, cx);
         paper

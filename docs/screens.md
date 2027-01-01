@@ -202,8 +202,8 @@ flowchart LR
 
 | 写真 | 画面と、そこからの行き先 |
 |---|---|
-| <img src="screens/desk-text.png" width="420" alt="横書き"> | **横書き**（`desk-text`）<br>コード：`desk.rs`、`outline.rs`、`tree.rs`、`editor.rs`<br><br>左が目次、右が本文。「目次」の右に「章を追加」「話を追加」が並ぶ。章を開くと、丸く曲がる線で章と各話がつながる。章と話は、行をつかんで並べ替えられる。話は、ほかの章にも、章の外にも移せる。<br><br>一覧の操作は資料（`desk-materials`）と同じ。話は、最後に押した章か、選んでいる話と同じ章の中に足す。一覧の下の空いた所を押してからなら、章の外に足す。一覧から足したときは、名前を付けてから本文を書く。付けなければ、「無題の章」「無題の話」と出る。 |
-| <img src="screens/desk-vertical.png" width="420" alt="縦書き"> | **縦書き**（`desk-vertical`）<br>コード：`vertical.rs`<br><br>右上のボタンか Ctrl + E で切り替える。 |
+| <img src="screens/desk-text.png" width="420" alt="横書き"> | **横書き**（`desk-text`）<br>コード：`desk.rs`、`outline.rs`、`tree.rs`、`editor.rs`、`title.rs`<br><br>左が目次、右が本文。本文の一番上に話の名前が大きく出て、薄い線で本文と分かれる。名前は押すとそこで書き換えられ、目次とタブの名前も一緒に変わる。Enter か ↓ で本文へ移る。「目次」の右に「章を追加」「話を追加」が並ぶ。章を開くと、丸く曲がる線で章と各話がつながる。章と話は、行をつかんで並べ替えられる。話は、ほかの章にも、章の外にも移せる。<br><br>一覧の操作は資料（`desk-materials`）と同じ。話は、最後に押した章か、選んでいる話と同じ章の中に足す。一覧の下の空いた所を押してからなら、章の外に足す。一覧から足したときは、名前を付けてから本文を書く。付けなければ、「無題の章」「無題の話」と出る。 |
+| <img src="screens/desk-vertical.png" width="420" alt="縦書き"> | **縦書き**（`desk-vertical`）<br>コード：`vertical.rs`<br><br>右上のボタンか Ctrl + E で切り替える。話の名前は右端に縦に出て、縦の薄い線で本文と分かれる。Enter か、終わりの行の ← で本文へ移る。 |
 | <img src="screens/desk-chapter-menu.png" width="420" alt="章のメニュー"> | **章のメニュー**（`desk-chapter-menu`）<br>コード：`outline.rs`<br><br>話を追加、名前を変更、ロック、ピン留め、削除。 |
 | <img src="screens/desk-episode-menu.png" width="420" alt="話のメニュー"> | **話のメニュー**（`desk-episode-menu`）<br>コード：`outline.rs`、`tree.rs` `item_menu`<br><br>分割して移動、名前を変更、章へ移動、ロック、ピン留め、削除。 |
 | <img src="screens/desk-tab-menu.png" width="420" alt="タブのメニュー"> | **タブのメニュー**（`desk-tab-menu`）<br>コード：`desk.rs`<br><br>右に分割して移動・コピー、閉じる。 |
@@ -219,7 +219,7 @@ flowchart LR
 | <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダを開くと、中のフォルダや資料が丸みのある線でつながる。字下げは目次と同じく1階層につき18px。どちらも、最後に押したフォルダか、選んでいる資料と同じフォルダの中に足す。一覧の下の空いた所を押してからなら、フォルダの外に足す。資料もフォルダも、行をつかんで並べ替えたり、ほかのフォルダに入れたりできる。<br><br>資料を足すときは、名前を付けてから中身を書く。テンプレートがあれば、どれから始めるかを先に選ぶ（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料と同じ画面で直せる。直しても、作った資料は変わらない。 |
 | <img src="screens/desk-material-menu.png" width="420" alt="資料のメニュー"> | **資料のメニュー**（`desk-material-menu`）<br>コード：`materials.rs` `menu`<br><br>分割して移動、名前を変更、フォルダへ移動、ロック、ピン留め、テンプレートにする、削除。フォルダにロックを掛けると、中の資料すべてを書き換えられなくなる。フォルダのメニューでは、分割して移動の代わりに、「一覧表で見る」（`material-table`）と、中に資料かフォルダを足すことができる。フォルダの行を執筆面へ引いても、一覧表が開く。フォルダを消すと、中にあるものもすべて消える。テンプレートのメニューは、「これで資料を作る」、名前を変更、削除。 |
 | <img src="screens/material-new.png" width="420" alt="新しい資料の始め方"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` `menu`<br><br>テンプレートがあるときに「資料を追加」を押すと出る。「空の資料」か、写したいテンプレートを選ぶ。 |
-| <img src="screens/material-page.png" width="420" alt="資料のページ"> | **資料のページ**（`material-page`）<br>コード：`paper.rs`<br><br>いつも横書き。見た目は、設定の「表示」に関わらない。行ごとに種類があり、「/」か、行の頭の `# ` などで変える。行の左の印で並べ替え、押すとメニューが出る。字を選ぶと、太字・取り消し線・色・リンクの帯が出る。画像は、「/」から選ぶと、ファイルを選ぶ窓が開く。 |
+| <img src="screens/material-page.png" width="420" alt="資料のページ"> | **資料のページ**（`material-page`）<br>コード：`paper.rs`、`title.rs`<br><br>いつも横書き。見た目は、設定の「表示」に関わらない。一番上に、話と同じく資料の名前が出る。行ごとに種類があり、「/」か、行の頭の `# ` などで変える。行の左の印で並べ替え、押すとメニューが出る。字を選ぶと、太字・取り消し線・色・リンクの帯が出る。画像は、「/」から選ぶと、ファイルを選ぶ窓が開く。 |
 | <img src="screens/material-slash.png" width="420" alt="入れるものの一覧"> | **入れるものの一覧**（`material-slash`）<br>コード：egpui の `PageEditor`<br><br>「/」で出る。続けて打つと絞り込む。 |
 | <img src="screens/material-link.png" width="420" alt="リンク先を選ぶ窓"> | **リンク先を選ぶ窓**（`material-link`）<br>コード：`paper.rs` `link_dialog`<br><br>資料を選ぶか、`https://` で始まるアドレスを入れる。資料へのリンクは同じ面に、アドレスはブラウザの新しいタブに開く。 |
 | <img src="screens/material-mention.png" width="420" alt="本文から資料を開く"> | **本文から資料を開く**（`material-mention`）<br>コード：`editor.rs` `mentioned`<br><br>本文の中の、資料と同じ名前を右クリックすると、その資料を開ける。本文は変わらない。 |

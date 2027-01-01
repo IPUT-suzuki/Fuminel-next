@@ -11,18 +11,18 @@ use egpui::{
     text_menu,
 };
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, ClipboardKind, ContentMask, Context, CursorStyle,
-    ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, GlyphId, Hitbox,
-    HitboxBehavior, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource, SharedString, Subscription, Task,
-    TextAlign, TextRun, UTF16Selection, Window, canvas, div, fill, font, point, prelude::*, px,
-    radians, size,
+    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, ClipboardKind, ContentMask, Context,
+    CursorStyle, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
+    Focusable, GlyphId, Hitbox, HitboxBehavior, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, ScrollHandle, ScrollSource,
+    SharedString, Subscription, Task, TextAlign, TextRun, UTF16Selection, Window, canvas, div,
+    fill, font, point, prelude::*, px, radians, size,
 };
 use web_time::Instant;
 
 use crate::{
     display::{Display, Face, Loading},
-    rare,
+    rare, title,
     typeset::{Paragraph, family, typeset},
 };
 
@@ -119,6 +119,9 @@ fn moved_slot(
 /// この欄で書き始めた。
 pub(crate) struct Focused;
 
+/// 名前の欄で、Enter か、終わりの行で ← を押した。
+pub(crate) struct Finished;
+
 type MenuItems = Box<dyn Fn(&str, Range<usize>, &App) -> Vec<PopupMenuItem>>;
 
 pub(crate) struct VerticalText {
@@ -144,7 +147,13 @@ pub(crate) struct VerticalText {
     loaded: bool,
     /// 1行の字数の上限。
     measure: usize,
-    /// はじめの行の前の余白。
+    /// 名前の欄。改行を入れず、長さは本文に合わせ、本文と一緒に送られる。
+    titles: bool,
+    /// 本文の前に並べる名前。
+    heading: Option<Entity<Self>>,
+    /// 面の右端の余白。
+    margin: f32,
+    /// はじめの行の前の長さ。余白と、名前と、境目の線。
     before: f32,
     slots: Vec<Slot>,
     columns: usize,
@@ -167,6 +176,7 @@ pub(crate) struct VerticalText {
 }
 
 impl EventEmitter<Focused> for VerticalText {}
+impl EventEmitter<Finished> for VerticalText {}
 
 impl Focusable for VerticalText {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -214,6 +224,9 @@ impl VerticalText {
             face: display.face(),
             loaded: display.loading(display.face()) == Loading::Done,
             measure: display.measure as usize,
+            titles: false,
+            heading: None,
+            margin: 0.,
             before: 0.,
             slots: Vec::new(),
             columns: LEAST_COLUMNS,
@@ -233,9 +246,30 @@ impl VerticalText {
         this
     }
 
+    /// 名前を書く欄。本文より大きな字で、[`Self::set_heading`] で本文の前に並べる。
+    pub fn title(display: Display, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self::new("", 0, display, window, cx);
+        this.titles = true;
+        this.set_display(display, cx);
+        this
+    }
+
+    pub fn set_heading(&mut self, heading: Option<Entity<Self>>) {
+        self.heading = heading;
+    }
+
     pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.placeholder = placeholder.into();
         self
+    }
+
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placeholder = placeholder.into();
+        cx.notify();
     }
 
     /// 右クリックのメニューの上に足すもの。文と、選んでいる所を渡す。
@@ -252,15 +286,19 @@ impl VerticalText {
         self.follow = true;
     }
 
-    /// はじめの行の前の余白を決める。
-    pub fn set_margin(&mut self, before: Pixels) {
-        self.before = before.into();
+    /// 面の右端の余白を決める。
+    pub fn set_margin(&mut self, margin: Pixels) {
+        self.margin = margin.into();
     }
 
     /// 字の大きさなどを替えて、組み直す。見ている所は動かさない。組み方に関わらないものなら、描き直すだけにする。
     pub fn set_display(&mut self, display: Display, cx: &mut Context<Self>) {
         cx.notify();
-        let (size, pitch) = (display.text_size().into(), f32::from(display.line_height()));
+        let size = f32::from(display.text_size());
+        let (size, pitch) = match self.titles {
+            true => (size * title::SIZE, size * title::SIZE * title::LINE_HEIGHT),
+            false => (size, display.line_height().into()),
+        };
         let (face, measure) = (display.face(), display.measure as usize);
         let loaded = display.loading(face) == Loading::Done;
         let now = (
@@ -448,6 +486,9 @@ impl VerticalText {
 
     /// 行のはじめの、上の端。
     fn top(&self) -> Pixels {
+        if self.titles {
+            return self.bounds.top() + px(EDGE);
+        }
         let length = self.columns as f32 * self.font_size;
         self.bounds.top() + ((self.bounds.size.height - px(length)) / 2.).max(px(0.))
     }
@@ -459,7 +500,8 @@ impl VerticalText {
     }
 
     fn width(&self) -> f32 {
-        self.before + self.line_count() as f32 * self.pitch + AFTER
+        let after = if self.titles { 0. } else { AFTER };
+        self.before + self.line_count() as f32 * self.pitch + after
     }
 
     fn longest_scroll(&self) -> f32 {
@@ -589,8 +631,17 @@ impl VerticalText {
         }
     }
 
+    /// 改行をそろえる。名前には入れない。
+    fn clean(&self, text: &str) -> String {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        match self.titles {
+            true => text.replace('\n', " "),
+            false => text,
+        }
+    }
+
     fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.replace(self.selection.clone(), &clean(text), cx);
+        self.replace(self.selection.clone(), &self.clean(text), cx);
     }
 
     fn next(&mut self, at: usize, cx: &mut App) -> usize {
@@ -653,6 +704,11 @@ impl VerticalText {
         self.goal = Some(along);
     }
 
+    fn on_last_line(&mut self, cx: &mut App) -> bool {
+        let (line, _) = self.place(self.cursor(), self.at_end, cx);
+        line + 1 >= self.line_count()
+    }
+
     /// 行の始まりか終わりへ移る。
     fn move_to_edge(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
         let (line, _) = self.place(self.cursor(), self.at_end, cx);
@@ -664,6 +720,10 @@ impl VerticalText {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // 並べた名前の欄で打たれたキー。
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let modifiers = event.keystroke.modifiers;
         let (shift, secondary) = (modifiers.shift, modifiers.secondary(cx));
@@ -682,6 +742,7 @@ impl VerticalText {
                 egpui::focus::tab(event, window, cx);
                 return;
             }
+            "enter" if self.titles => cx.emit(Finished),
             "enter" if !secondary => self.insert("\n", cx),
             "up" | "down" if mac && secondary => self.move_to_edge(key == "down", shift, cx),
             "up" | "down" => {
@@ -693,6 +754,7 @@ impl VerticalText {
                 };
                 self.move_to(at, false, shift, cx);
             }
+            "left" if self.titles && !shift && self.on_last_line(cx) => cx.emit(Finished),
             "left" | "right" => self.move_line(key == "left", shift, cx),
             "home" if secondary => self.move_to(0, false, shift, cx),
             "end" if secondary => self.move_to(self.text.len(), false, shift, cx),
@@ -831,6 +893,10 @@ impl VerticalText {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // 名前は、本文と一緒に送られる。
+        if self.titles {
+            return;
+        }
         let delta = event
             .delta
             .pixel_delta(px(self.pitch), window.viewport_size());
@@ -855,6 +921,50 @@ impl VerticalText {
 
     // --- 描く ---
 
+    /// 名前を、1行の長さを `length` にして組む。並べるのに要る幅を返す。
+    fn fit(&mut self, length: f32, cx: &mut App) -> f32 {
+        let columns = ((length / self.font_size) as usize).max(LEAST_COLUMNS);
+        if columns != self.columns {
+            self.columns = columns;
+            self.slots.iter_mut().for_each(|slot| slot.laid = None);
+        }
+        for index in 0..self.slots.len() {
+            self.lay(index, cx);
+        }
+        self.number();
+        self.width()
+    }
+
+    /// 本文の前に並べる名前と、境目の線。`arrange` のあとで、本文と同じコマの中に置く。
+    fn place_heading(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let heading = self.heading.clone()?;
+        let length = px(self.columns as f32 * self.font_size);
+        let width = px(self.before - self.margin - title::GAPS.1);
+        let right = self.bounds.right() - px(self.margin - self.scroll);
+        let origin = point(right - width, self.top() - px(EDGE));
+        if right <= self.bounds.left() || origin.x >= self.bounds.right() {
+            return None;
+        }
+        let line = div()
+            .absolute()
+            .left_0()
+            .top(px(EDGE))
+            .w(px(1.))
+            .h(length)
+            .bg(cx.theme().border);
+        let mut heading = div()
+            .relative()
+            .w(width)
+            .h(length + px(EDGE * 2.))
+            .block_mouse_except_scroll()
+            .child(heading)
+            .child(line)
+            .into_any_element();
+        let room = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+        heading.prepaint_as_root(origin, room, window, cx);
+        Some(heading)
+    }
+
     /// 面の大きさに合わせて、見えている段落とカーソルの段落を組み、送る位置を決める。
     fn arrange(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.width();
@@ -866,7 +976,11 @@ impl VerticalText {
         }
         self.bounds = bounds;
         let room = f32::from(bounds.size.height) - EDGE * 2.;
-        let columns = ((room / self.font_size) as usize).clamp(LEAST_COLUMNS, self.measure);
+        // 名前の長さは、本文が `fit` で決める。
+        let columns = match self.titles {
+            true => self.columns,
+            false => ((room / self.font_size) as usize).clamp(LEAST_COLUMNS, self.measure),
+        };
         if columns != self.columns {
             let top = self.top_line();
             self.columns = columns;
@@ -875,6 +989,12 @@ impl VerticalText {
             self.keep_top(top);
             // 書いている間は、行の長さが変わってもカーソルを見失わない。
             self.follow |= self.focus.is_focused(window);
+        }
+        let length = self.columns as f32 * self.font_size;
+        self.before = self.margin;
+        if let Some(heading) = &self.heading {
+            let width = heading.update(cx, |heading, cx| heading.fit(length, cx));
+            self.before += width + title::GAPS.0 + title::GAPS.1;
         }
         if std::mem::take(&mut self.follow) {
             let (line, _) = self.place(self.cursor(), self.at_end, cx);
@@ -1120,11 +1240,6 @@ impl VerticalText {
     }
 }
 
-/// 改行をそろえる。
-fn clean(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n")
-}
-
 impl EntityInputHandler for VerticalText {
     fn text_for_range(
         &mut self,
@@ -1167,7 +1282,7 @@ impl EntityInputHandler for VerticalText {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace(self.target(range), &clean(text), cx);
+        self.replace(self.target(range), &self.clean(text), cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -1179,7 +1294,7 @@ impl EntityInputHandler for VerticalText {
         cx: &mut Context<Self>,
     ) {
         let range = self.target(range);
-        let text = clean(text);
+        let text = self.clean(text);
         let start = range.start;
         if self.read_only {
             return;
@@ -1230,20 +1345,26 @@ impl Render for VerticalText {
                 let this = this.clone();
                 move |bounds, window, cx| {
                     this.update(cx, |this, cx| this.arrange(bounds, window, cx));
-                    window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                    let area = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                    let heading = window
+                        .with_content_mask(Some(ContentMask { bounds }), |window| {
+                            this.update(cx, |this, cx| this.place_heading(window, cx))
+                        });
+                    (area, heading)
                 }
             },
-            move |bounds, area, window, cx| {
+            move |bounds, (area, heading), window, cx| {
                 if !this.read(cx).read_only {
                     let focus = this.read(cx).focus.clone();
                     let input = ElementInputHandler::new(bounds, this.clone());
                     window.handle_input(&focus, input, cx);
                 }
-                this.update(cx, |this, cx| {
-                    this.listen(&area, window, cx);
-                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        this.paint(window, cx);
-                    });
+                this.update(cx, |this, cx| this.listen(&area, window, cx));
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    this.update(cx, |this, cx| this.paint(window, cx));
+                    if let Some(mut heading) = heading {
+                        heading.paint(window, cx);
+                    }
                 });
             },
         );

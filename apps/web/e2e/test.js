@@ -71,7 +71,7 @@ const tests = {
 
     // 押したまま、描き直しと、その次のコマまで待つ。
     const hold = async (drag) => {
-      await page.mouse.move(drag ? 350 : 470, 95)
+      await page.mouse.move(drag ? 350 : 470, 166)
       await page.mouse.down()
       if (drag) await page.mouse.move(320, 20)
       await page.evaluate(async () => {
@@ -303,11 +303,17 @@ const chromiumTests = {
       !at.vertical && at.x > left && at.x < right && at.y > top && at.y < bottom
     await begin(page)
 
-    // 横書き。字の大きさは17で、本文の1字目は (353, 92) の辺りにある。
-    const first = await compose('か', '横書き', within(330, 370, 60, 110))
+    // 横書き。字の大きさは17で、名前の下の本文の1字目は (353, 164) の辺りにある。
+    const first = await compose('か', '横書き', within(330, 370, 132, 182))
     await commit('かきくけこ')
     await compose('さ', '横書きの続き', near({ x: first.x + 17 * 5, y: first.y }))
     await commit('さ')
+
+    // 本文の上の、話の名前。
+    await page.mouse.click(700, 97)
+    await page.waitForTimeout(300)
+    await compose('か', '横書きの話の名前', within(330, 350, 60, 120))
+    await commit('')
 
     // 目次の検索。
     await page.mouse.click(150, 58)
@@ -331,6 +337,10 @@ const chromiumTests = {
     const wrapped = near({ x: top.x - 32, y: top.y - 17 * 6 })
     await compose('いろはにほへと', '縦書きの次の行', (at) => at.vertical && wrapped(at))
     await commit('')
+    await page.mouse.click(1030, 300)
+    await page.waitForTimeout(300)
+    await compose('か', '縦書きの話の名前', (at) => at.vertical && at.x > top.x + 40 && at.y < top.y + 20)
+    await commit('')
 
     /** `x`・`y` を押して、動きが止まるのを待つ。 */
     const press = async (x, y, options) => {
@@ -351,8 +361,18 @@ const chromiumTests = {
     await commit('か')
     await page.keyboard.press('Enter')
 
-    // 資料のページ。行の文、項目の名前と中身、表のマス、リンク先を選ぶ窓。
-    const row = await compose('か', '資料の行', within(310, 330, 60, 110))
+    // 資料のページ。一番上の名前、行の文、項目の名前と中身、表のマス、リンク先を選ぶ窓。
+    await press(600, 97)
+    await compose('き', '資料のページの名前', within(335, 360, 60, 120))
+    // 実際の Enter と同じく、字を変えずに確定する。
+    await page.evaluate(() => {
+      let field = document.activeElement
+      while (field.shadowRoot?.activeElement) field = field.shadowRoot.activeElement
+      field.dispatchEvent(new CompositionEvent('compositionend', { data: 'き' }))
+    })
+    await until('ページの名前が残る', () => kept(page, 'かき'))
+    await page.keyboard.press('Enter')
+    const row = await compose('か', '資料の行', within(310, 330, 131, 181))
     await commit('かき')
     await compose('く', '資料の行の続き', near({ x: row.x + 15 * 2, y: row.y }))
     await commit('く')
@@ -364,20 +384,20 @@ const chromiumTests = {
       await page.waitForTimeout(300)
     }
     await choose('こうもく')
-    await compose('か', '項目の名前', within(310, 330, 90, 140))
+    await compose('か', '項目の名前', within(310, 330, 161, 211))
     await commit('か')
     await page.keyboard.press('Tab')
-    await compose('か', '項目の中身', within(445, 465, 90, 140))
+    await compose('か', '項目の中身', within(445, 465, 161, 211))
     await commit('か')
     await choose('ひょう')
-    await compose('か', '表のマス', within(318, 340, 125, 190))
+    await compose('か', '表のマス', within(318, 340, 196, 261))
     await commit('か')
     await page.keyboard.press('Tab')
-    await compose('か', '表の隣のマス', within(558, 580, 125, 190))
+    await compose('か', '表の隣のマス', within(558, 580, 196, 261))
     await commit('か')
     await page.keyboard.press('Shift+ArrowLeft')
     await page.waitForTimeout(500)
-    await press(673, 124)
+    await press(673, 195)
     await compose('か', 'リンク先', within(360, 400, 250, 420))
     await commit('')
     await page.keyboard.press('Escape')

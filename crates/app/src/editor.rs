@@ -22,6 +22,7 @@ use crate::{
     paper::Paper,
     rare,
     scroll::stop_at_ends,
+    title::{Entered, Title},
     vertical::{Focused, VerticalText},
 };
 
@@ -34,6 +35,8 @@ pub(crate) struct Editor {
     /// 欄が見せている文。
     mirror: Mirror,
     body: Body,
+    /// 話の名前。資料では、ページの欄が持つ。
+    title: Option<(Entity<Title>, [Subscription; 2])>,
     /// 変換の途中の間だけ持つ印。
     composing: Option<Rc<()>>,
     _outline: Subscription,
@@ -86,17 +89,36 @@ impl Editor {
         } else {
             Self::horizontal(&outline, &text, text.len(), window, cx)
         };
-        let editor = Self {
+        let mut editor = Self {
             id,
             outline,
             mirror,
             body,
+            title: None,
             composing: None,
             _outline: changed,
             _display: cx.observe_global::<Display>(|editor, cx| editor.follow_display(cx)),
         };
         editor.follow_lock(cx);
+        if !material {
+            editor.add_title(vertical, window, cx);
+        }
         editor
+    }
+
+    /// 話の名前の欄を、本文の向きに合わせて作る。
+    fn add_title(&mut self, vertical: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, outline) = (self.id, self.outline.clone());
+        let title = cx.new(|cx| Title::new(id, outline, vertical, window, cx));
+        if let Body::Vertical(input, _) = &self.body {
+            let heading = title.read(cx).vertical().cloned();
+            input.update(cx, |input, _| input.set_heading(heading));
+        }
+        let focused = cx.subscribe(&title, |_, _, _: &Focused, cx| cx.emit(Focused));
+        let entered = cx.subscribe_in(&title, window, |editor, _, _: &Entered, window, cx| {
+            editor.focus(window, cx);
+        });
+        self.title = Some((title, [focused, entered]));
     }
 
     /// 一覧でロックを掛けた話と資料は、読むだけにする。
@@ -129,6 +151,9 @@ impl Editor {
             }
             // 資料の見た目は、設定に関わらない。
             Body::Page(..) => {}
+        }
+        if let Some((title, _)) = &self.title {
+            title.update(cx, |title, cx| title.follow_display(cx));
         }
         cx.notify();
     }
@@ -298,6 +323,7 @@ impl Editor {
             Self::horizontal(&self.outline, &text, cursor, window, cx)
         };
         self.follow_lock(cx);
+        self.add_title(vertical, window, cx);
         match &mut self.body {
             Body::Horizontal(body) => {
                 body.reveal = true;
@@ -339,6 +365,10 @@ impl Editor {
 impl Horizontal {
     /// 文の周りの余白を押したときも、書けるようにする。文の下なら、終わりから書く。
     fn press_margin(&self, event: &MouseDownEvent, window: &mut Window, cx: &mut App) {
+        // 名前の欄か、本文の字が押された。
+        if window.default_prevented() {
+            return;
+        }
         self.input.update(cx, |input, cx| {
             let end = input.value().encode_utf16().count();
             let last = input.bounds_for_range(end..end, Default::default(), window, cx);
@@ -382,7 +412,12 @@ impl Horizontal {
         }
     }
 
-    fn render(&self, window: &mut Window, cx: &mut Context<Editor>) -> AnyElement {
+    fn render(
+        &self,
+        title: Option<Entity<Title>>,
+        window: &mut Window,
+        cx: &mut Context<Editor>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let (side, top) = margins(window);
         let display = Display::get(cx);
@@ -424,6 +459,7 @@ impl Horizontal {
                             .pt(top)
                             .pb(px(80.))
                             .text_color(theme.text_primary)
+                            .children(title)
                             .child(self.input.clone()),
                     ),
             )
@@ -506,7 +542,10 @@ fn margins(window: &Window) -> (Pixels, Pixels) {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.body {
-            Body::Horizontal(body) => body.render(window, cx),
+            Body::Horizontal(body) => {
+                let title = self.title.as_ref().map(|(title, _)| title.clone());
+                body.render(title, window, cx)
+            }
             Body::Vertical(input, _) => {
                 let before = margins(window).1;
                 input.update(cx, |input, _| input.set_margin(before));

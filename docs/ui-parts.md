@@ -131,6 +131,7 @@
 | タブが無いときの文 | `desk.rs` `render` | 対応済み | `PanelEmpty` |
 | 横書きの本文とスクロールバー | `editor.rs` | 対応済み | `TextInput`・`Scrollbar` |
 | 本文の右クリックのメニューの「資料「…」を開く」 | `editor.rs` `mentioned` | 対応済み | `TextInput` の `menu_items`・`text_menu` |
+| 話と資料の一番上の名前と、境目の線 | `title.rs`。縦書きの置き場所と線は `vertical.rs` `place_heading` | 対応済み | `TextInput`・`InputFrame`。資料では `PageEditor` の `header` に置く。縦書きの欄は本文と同じ `VerticalText`（対象外） |
 | 資料のページ（行の種類、「/」の一覧、行のメニュー、飾りの帯） | `paper.rs` | 対応済み | `PageEditor` |
 | 資料のリンク先を選ぶ窓 | `paper.rs` `link_dialog` | 対応済み | `Dialog`・`form::Input`・`ListRow`・`PanelNote` |
 | フォルダの一覧表 | `table.rs` | 対応済み | `DataTable`・`PanelNote` |
