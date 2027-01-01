@@ -2,7 +2,7 @@
 //!
 //! 使う側は、並べるもの（[`List`]）と、その一覧だけにあるメニューの項目を渡す。片方だけで動きを変えない。
 
-use std::{cell::RefCell, collections::BTreeSet, rc::Rc};
+use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc};
 
 use egpui::{
     ActiveTheme, DropHighlight, Icon, IconButton, IconButtonSize, IconName, ListRow, PanelHeading,
@@ -11,13 +11,13 @@ use egpui::{
 use fuminel_core::{Id, Spot};
 use fuminel_plugin::fold;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, Entity, Focusable, FontWeight,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, Entity, Focusable,
     HitboxBehavior, LongPressEvent, MouseDownEvent, Pixels, Point, ScrollHandle, SharedString,
-    Subscription, TouchPhase, Window, canvas, div, prelude::*, px,
+    Subscription, TouchPhase, Window, canvas, div, fill, point, prelude::*, px, size,
 };
 
 use crate::{
-    assets::PENCIL,
+    assets::{FOLDER_OPEN, PENCIL},
     contents::Entry,
     frame::is_compact,
     outline::{Carried, Grabbed, Mark, Outline, Sent},
@@ -26,8 +26,10 @@ use crate::{
 };
 
 /// 1つ中に入るごとの字下げと、字下げを増やすのをやめる深さ。
-pub(crate) const STEP: f32 = 18.;
-pub(crate) const DEEPEST: usize = 6;
+const STEP: f32 = 12.;
+const DEEPEST: usize = 6;
+/// 行を包む枠の名前。中の「…」を、カーソルを乗せている間だけ見せるのに使う。
+pub(crate) const ROW: &str = "tree-row";
 
 /// 一覧の中で、行を出している所。同じ章や話を2か所に出すことがある。
 #[derive(Clone, Copy, PartialEq)]
@@ -48,7 +50,7 @@ pub(crate) struct Item {
     /// 入っている入れ物。いちばん上にあれば `None`。
     pub within: Option<Id>,
     pub depth: usize,
-    /// 話や資料の印。入れ物は、印の代わりに矢印を出すので `None`。
+    /// 話や資料の印。入れ物は、矢印とフォルダの印を出すので `None`。
     pub icon: Option<Icon>,
 }
 
@@ -536,7 +538,12 @@ pub(crate) fn item_menu<V: TreeView>(
     let menu = before
         .into_iter()
         .fold(menu, |menu, group| menu.items(group).separator());
-    let (rename, delete) = (view.clone(), view);
+    let (rename, trash) = (view.clone(), view);
+    // テンプレートは、ゴミ箱に入れずに消す。
+    let away = match place {
+        Place::Templates => "削除",
+        _ => "ゴミ箱に移動",
+    };
     let menu = menu
         .item(
             PopupMenuItem::new("名前を変更")
@@ -548,11 +555,11 @@ pub(crate) fn item_menu<V: TreeView>(
         .items(after)
         .separator()
         .item(
-            PopupMenuItem::new("削除")
+            PopupMenuItem::new(away)
                 .icon(Icon::new(IconName::Trash2))
                 .on_select(move |_, cx| {
-                    delete.update(cx, |view, cx| {
-                        view.change(cx, |outline, cx| outline.ask_delete(id, cx))
+                    trash.update(cx, |view, cx| {
+                        view.change(cx, |outline, cx| outline.ask_trash(id, cx))
                     })
                 }),
         );
@@ -633,7 +640,7 @@ pub(crate) fn render<V: TreeView>(
             .gap(px(2.))
             .child(PanelHeading::new("ピン留め済み"))
             .children(rows(view, pinned, Place::Pinned, searching, compact, cx))
-            .child(div().flex_none().h(px(1.)).my(px(6.)).bg(cx.theme().border))
+            .child(divider(cx))
     });
     let rows_of_list = rows(view, items, Place::List, searching, compact, cx);
     let templates = templates.map(|section| {
@@ -644,10 +651,10 @@ pub(crate) fn render<V: TreeView>(
         };
         div()
             .flex_none()
-            .pt(px(12.))
             .flex()
             .flex_col()
             .gap(px(2.))
+            .child(divider(cx))
             .child(heading)
             .children(rows(
                 view,
@@ -718,20 +725,22 @@ fn rows<V: TreeView>(
     cx: &mut Context<V>,
 ) -> Vec<AnyElement> {
     let lit = view.tree().lit(view.outline(cx));
-    let mut lines = Branches::default();
-    let mut rows = Vec::with_capacity(items.len());
-    for item in items.into_iter().rev() {
-        let id = item.entry.id;
+    let open = |item: &Item| searching || view.tree().is_open(item.entry.id, place);
+    let lines = items
+        .iter()
+        .map(|item| (item.depth, item.icon.is_none() && open(item)));
+    let at = items.iter().position(|item| lit == Some(item.entry.id));
+    let guides = Guides::new(&lines.collect::<Vec<_>>(), at);
+    let rows = items.into_iter().enumerate().map(|(at, item)| {
         let look = Look {
-            open: searching || view.tree().is_open(id, place),
-            lit: lit == Some(id),
+            open: open(&item),
+            lit: lit == Some(item.entry.id),
             compact,
         };
-        let more = lines.above(item.depth);
-        rows.push(item_row(view, item, place, more, look, cx));
-    }
-    rows.reverse();
-    rows
+        let guide = guides.of(at);
+        item_row(view, item, place, guide, look, cx)
+    });
+    rows.collect()
 }
 
 struct Look {
@@ -744,31 +753,25 @@ fn item_row<V: TreeView>(
     view: &V,
     item: Item,
     place: Place,
-    more: &[bool],
+    guide: Option<usize>,
     look: Look,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let theme = cx.theme().clone();
     let tree = view.tree();
     let id = item.entry.id;
     let holds = item.icon.is_none();
     let finish = |row: ListRow, cx: &App| match place {
-        Place::List => tree.sorting.wrap(id, row, cx).into_any_element(),
-        _ => row.into_any_element(),
+        Place::List => tree.sorting.wrap(id, row, cx).group(ROW).into_any_element(),
+        _ => div().flex_none().group(ROW).child(row).into_any_element(),
     };
-    let arrow = match look.open {
-        true => IconName::ChevronDown,
-        false => IconName::ChevronRight,
-    };
-    let icon = item.icon.unwrap_or(Icon::new(arrow));
-    let row = lined(ListRow::new(("item", id)), more)
-        .selected(look.lit)
-        .when(holds, |row| {
-            row.gap(px(4.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.text_primary)
-        })
-        .child(icon.size(px(14.)).color(theme.text_muted));
+    let row = base_row(
+        ("item", id),
+        item.icon,
+        look.open,
+        look.lit,
+        (item.depth, guide),
+        cx,
+    );
     let rename = tree.rename.as_ref();
     if let Some(rename) = rename.filter(|rename| rename.target == (id, place)) {
         return finish(row.child(rename.field()), cx);
@@ -799,11 +802,54 @@ fn item_row<V: TreeView>(
     );
     // 指では重ねて出すことができないので、選んでいる行と狭い窓では、いつも出す。
     let menu = matches!(tree.menu, Some((Menu::Item(of, _), _)) if of == id);
-    let row = match look.compact || look.lit || menu || holds {
-        true => row.trailing(button),
-        false => row.trailing_on_hover(button),
+    let shown = look.compact || look.lit || menu;
+    finish(row.trailing(menu_button(button, shown)), cx)
+}
+
+/// 行の「…」。`shown` でなければ、`ROW` の枠にカーソルを乗せている間だけ見せる。
+///
+/// `ListRow::trailing_on_hover` は、見せない間は部品ごと消すので、乗せたままキーを押すと、
+/// カーソルが離れたことが伝わらず、吹き出しが残る。ここでは透明にするだけにする。
+pub(crate) fn menu_button(button: IconButton, shown: bool) -> Div {
+    div().child(button).when(!shown, |button| {
+        button
+            .opacity(0.)
+            .group_hover(ROW, |button| button.opacity(1.))
+    })
+}
+
+/// 名前を入れる前の行。入れ物は `icon` を `None` にし、開いているかを、矢印とフォルダの印で示す。
+///
+/// 話と資料にも矢印の分の空きを取り、同じ深さの印と名前をそろえる。`guide` は、深さと、濃くする縦線の階層。
+pub(crate) fn base_row(
+    key: impl Into<ElementId>,
+    icon: Option<Icon>,
+    open: bool,
+    lit: bool,
+    guide: (usize, Option<usize>),
+    cx: &App,
+) -> ListRow {
+    let theme = cx.theme();
+    let (depth, active) = guide;
+    let holds = icon.is_none();
+    let (arrow, folder) = match open {
+        true => (IconName::ChevronDown, Icon::path(FOLDER_OPEN)),
+        false => (IconName::ChevronRight, Icon::new(IconName::Folder)),
     };
-    finish(row, cx)
+    let arrow = Icon::new(arrow).size(px(14.)).color(theme.text_muted);
+    ListRow::new(key)
+        .selected(lit)
+        .pl(px(indent(depth)))
+        .gap(px(4.))
+        .when(holds, |row| row.text_color(theme.text_primary))
+        .children((depth > 0).then(|| guide_lines(depth.min(DEEPEST), active)))
+        .child(
+            div()
+                .flex_none()
+                .size(px(14.))
+                .children(holds.then_some(arrow)),
+        )
+        .child(icon.unwrap_or(folder).size(px(14.)).color(theme.text_muted))
 }
 
 /// 付いている印。押すと外す。
@@ -852,40 +898,59 @@ fn indent(depth: usize) -> f32 {
     6. + STEP * depth.min(DEEPEST) as f32
 }
 
-/// `more` は外側の階層から順に、同じ親の下にまだ行が続くかどうか。
-/// 同じ深さの行では、フォルダの矢印と話や資料の印をそろえる。
-fn lined(mut row: ListRow, more: &[bool]) -> ListRow {
-    let left = indent(more.len());
-    for (level, &continues) in more.iter().enumerate() {
-        // 親の矢印の真下から、この行の印の少し手前まで。
-        let x = 13. + STEP * level as f32;
-        if level + 1 == more.len() {
-            row = row.tree_line(px(x), px(left - x - 4.), continues);
-        } else if continues {
-            row = row.tree_line(px(x), px(0.), true);
-        }
-    }
-    row.pl(px(left))
+/// 外側の入れ物の矢印の真下に通す、縦線。行の間の隙間もつなぐ。
+fn guide_lines(depth: usize, active: Option<usize>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| {
+            let theme = cx.theme();
+            let (line, strong) = (theme.border, theme.text_muted.opacity(0.6));
+            for level in 0..depth {
+                let x = bounds.left() + px(indent(level) + 7.);
+                let top = bounds.top() - px(2.);
+                let color = if active == Some(level) { strong } else { line };
+                let line = Bounds::new(point(x, top), size(px(1.), bounds.bottom() - top));
+                window.paint_quad(fill(line, color));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
 }
 
-/// 表示する行を下からたどり、各階層で下に続く線を覚える。
-#[derive(Default)]
-struct Branches {
-    more: [bool; DEEPEST],
-    below: usize,
+/// 選んでいる行のある入れ物の縦線を、濃くする。選んでいるのが開いた入れ物なら、その中の線。
+pub(crate) struct Guides {
+    rows: Range<usize>,
+    level: usize,
 }
 
-impl Branches {
-    fn above(&mut self, depth: usize) -> &[bool] {
-        let depth = depth.min(DEEPEST);
-        // ひとつ下の行が兄弟なら、そこまで線を延ばす。子の階層の線はここで終わる。
-        if self.below > 0 {
-            self.more[self.below - 1] = true;
+impl Guides {
+    /// `rows` は、見せている行の深さと、開いた入れ物か。`lit` は、選んでいる行。
+    pub fn new(rows: &[(usize, bool)], lit: Option<usize>) -> Self {
+        let depth = |at: usize| rows[at].0;
+        let inside = |at: usize| {
+            let under = rows[at + 1..].iter();
+            at + 1..at + 1 + under.take_while(|row| row.0 > depth(at)).count()
+        };
+        let holder = lit.and_then(|lit| match rows[lit].1 && !inside(lit).is_empty() {
+            true => Some(lit),
+            false => (0..lit).rev().find(|at| depth(*at) < depth(lit)),
+        });
+        Self {
+            rows: holder.map_or(0..0, inside),
+            level: holder.map_or(0, depth),
         }
-        self.more[depth..].fill(false);
-        self.below = depth;
-        &self.more[..depth]
     }
+
+    /// `at` 番目の行で、濃くする線の階層。
+    pub fn of(&self, at: usize) -> Option<usize> {
+        self.rows.contains(&at).then_some(self.level)
+    }
+}
+
+/// 一覧を区切る、薄い線。
+pub(crate) fn divider(cx: &App) -> Div {
+    div().flex_none().h(px(1.)).my(px(6.)).bg(cx.theme().border)
 }
 
 /// 引いて並べ替えるときに見る、一覧に出している行。
@@ -1171,16 +1236,27 @@ mod tests {
     }
 
     #[test]
-    fn branches_end_at_the_last_visible_child() {
-        let mut lines = Branches::default();
-        // 下から、親の最後の資料、その手前のフォルダの中の資料2つ、フォルダ、親。
-        assert_eq!(lines.above(1), [false]);
-        assert_eq!(lines.above(2), [true, false]);
-        assert_eq!(lines.above(2), [true, true]);
-        assert_eq!(lines.above(1), [true]);
-        assert!(lines.above(0).is_empty());
-        assert_eq!(lines.above(2), [false, false]);
-        assert_eq!(lines.above(1), [false]);
-        assert_eq!(lines.above(DEEPEST + 1).len(), DEEPEST);
+    fn the_line_of_the_folder_in_use_stands_out() {
+        // フォルダ（フォルダ（資料2つ）、資料）、閉じたフォルダ、資料。
+        let rows = [
+            (0, true),
+            (1, true),
+            (2, false),
+            (2, false),
+            (1, false),
+            (0, false),
+            (0, false),
+        ];
+        let look = |lit| {
+            let guides = Guides::new(&rows, lit);
+            (0..rows.len()).map(|at| guides.of(at)).collect::<Vec<_>>()
+        };
+        let (a, b) = (Some(0), Some(1));
+        assert_eq!(look(Some(3)), [None, None, b, b, None, None, None]);
+        assert_eq!(look(Some(1)), look(Some(3)));
+        assert_eq!(look(Some(4)), [None, a, a, a, a, None, None]);
+        assert_eq!(look(Some(0)), look(Some(4)));
+        assert_eq!(look(Some(5)), [None; 7]);
+        assert_eq!(look(None), [None; 7]);
     }
 }

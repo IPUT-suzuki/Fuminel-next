@@ -520,6 +520,18 @@ fn note_use(doc: Doc, image: Image, cx: &mut App) {
     .detach();
 }
 
+/// 作品を写した文書 `doc` でも、中の画像を使っていると控える。写しの元を消しても、画像を残す。
+pub(crate) fn note_copied(doc: Doc, state: &State, cx: &mut App) {
+    let keys = state.texts().flat_map(|text| {
+        let ends = text.match_indices('-');
+        ends.filter_map(|(at, _)| parse(text.get(at.checked_sub(32)?..at)?))
+    });
+    let images: BTreeSet<Image> = keys.collect();
+    images
+        .into_iter()
+        .for_each(|image| note_use(doc, image, cx));
+}
+
 /// まだ送っていない画像を、1枚送る。終わったら、次を送る。
 fn send_next(cloud: &Entity<Cloud>, cx: &mut App) {
     let images = cx.global::<Images>();

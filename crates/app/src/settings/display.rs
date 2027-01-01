@@ -270,8 +270,8 @@ pub(super) fn page(fields: &Fields, compact: bool, cx: &Context<Settings>) -> An
                     |display, brightness| display.brightness = brightness,
                 )))
                 .row(
-                    SettingRow::new("消す前に確かめる")
-                        .description("章・話・資料を消す前に、消してよいかを聞きます。")
+                    SettingRow::new("ゴミ箱に移す前に確かめる")
+                        .description("章・話・資料・付箋などをゴミ箱に移す前に、30日で自動的に削除されることを案内します。")
                         .control(
                             StretchSwitch::new("confirms")
                                 .checked(display.confirms)

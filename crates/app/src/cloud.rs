@@ -102,6 +102,17 @@ pub(crate) fn get(cx: &App) -> Option<Entity<Cloud>> {
     cx.try_global::<Current>()?.0.clone()
 }
 
+/// サーバーの時計が、この端末の時計より進んでいる長さ（ミリ秒）。
+struct Ahead(i64);
+
+impl Global for Ahead {}
+
+/// いまの時刻（1970年からのミリ秒）。つないだことがあれば、サーバーの時計に合わせる。
+pub(crate) fn now(cx: &App) -> u64 {
+    let ahead = cx.try_global::<Ahead>().map_or(0, |ahead| ahead.0);
+    crate::library::now().saturating_add_signed(ahead)
+}
+
 /// 文書を開いたので、同期を始める。
 pub(crate) fn watch(name: &str, document: &Entity<Document>, cx: &mut App) {
     if let (Some(cloud), Some(doc)) = (get(cx), doc_of(name)) {
@@ -505,13 +516,6 @@ impl Cloud {
         (!done).then_some("まだクラウドに送っていない文があります。送り終えると、選べます。")
     }
 
-    /// 端末の名前。もう無い端末なら `None`。
-    pub fn device_name(&self, id: u64) -> Option<&str> {
-        let mut devices = self.devices.iter().chain(&self.gone);
-        let device = devices.find(|device| device.id == id);
-        device.map(|device| &*device.label)
-    }
-
     fn send(&self, message: &ToServer) {
         if let Some(sender) = &self.sender {
             sender.send(message);
@@ -730,8 +734,10 @@ impl Cloud {
                 recovery,
                 keys,
                 images,
+                now,
             } => {
                 self.takes_images = images;
+                cx.set_global(Ahead(now as i64 - crate::library::now() as i64));
                 self.heads = docs
                     .into_iter()
                     .map(|(doc, head, mark)| (doc, (head, mark)))
@@ -961,7 +967,7 @@ impl Cloud {
             return;
         };
         if matches!(message, ToClient::Opened { .. }) && document.read(cx).is_composing() {
-            // 手元の分をバージョンに移すとき、変換の途中の文も入るように、終わるのを待つ。
+            // 手元の分を取り分けるとき、変換の途中の文も入るように、終わるのを待つ。
             self.docs.put_off(doc);
             return self.open_later(doc, document, cx);
         }
@@ -1152,7 +1158,7 @@ impl Cloud {
     }
 
     /// 開いていない作品に、ほかの画面が送らずに閉じた変更が残っていたら、この画面が送る。
-    fn look_after(&mut self, cx: &mut Context<Self>) {
+    pub fn look_after(&mut self, cx: &mut Context<Self>) {
         let timer = cx.background_executor().timer(ELSEWHERE);
         self.looking = Some(cx.spawn(async move |cloud, cx| {
             timer.await;

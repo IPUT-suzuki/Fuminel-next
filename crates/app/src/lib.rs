@@ -39,9 +39,9 @@ mod shortcuts;
 mod status;
 mod table;
 mod title;
+mod trash;
 mod tree;
 mod typeset;
-mod versions;
 mod vertical;
 
 use std::rc::Rc;

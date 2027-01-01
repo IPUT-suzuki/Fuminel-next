@@ -655,10 +655,11 @@ const cloudTests = {
     await until('手元に残る', () => kept(other, 'ニャーニャー'))
     await until('ほかの端末が書いた文を送り終える', () => sent(other, 'work-'))
     await context.setOffline(false)
+    await until('オフラインで書いた分は、作品のコピーとして残る', async () => {
+      return (await kept(page, 'どこで生れたか')) && (await kept(page, 'ニャーニャー'))
+    })
     for (const one of [page, other]) {
-      await until('オフラインで書いた分も、バージョンに残る', async () => {
-        return (await kept(one, 'どこで生れたか')) && (await kept(one, 'ニャーニャー'))
-      })
+      await until('コピーが、どちらの本棚にも並ぶ', () => kept(one, '（オフラインのコピー '))
       const text = await shown(one)
       assert(text.includes('ニャーニャー') && !text.includes('どこで生れたか'), text)
     }

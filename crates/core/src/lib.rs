@@ -6,7 +6,7 @@
 //! - 段落（[`Paragraph`]）：文
 //!
 //! どちらも、別々の端末で書いたら、あとからサーバーに届いたほうが残る。オフラインで書いている間にオンラインのほうが
-//! 進んでいたら、書いた分は当てずに、丸ごとバージョン（[`Snapshot`]）に移す。
+//! 進んでいたら、書いた分は当てずに、作品ごとの写し（[`Aside`]）にして渡す。
 //!
 //! 端末の中の写しは [`Replica`] が持ち、変更は [`Batch`] にまとめて、決まった順番で当てる。
 //! どの端末でも同じ順番で当てるので、同じ中身になる。
@@ -15,15 +15,13 @@ mod batch;
 mod draft;
 mod order;
 mod replica;
-mod snapshot;
 mod state;
 mod text;
 
 pub use batch::{Batch, Op};
 pub use draft::Draft;
 pub use order::Order;
-pub use replica::{Deleted, Gap, MARK, Part, Replica, Spot, Unreadable};
-pub use snapshot::{Snapshot, Why};
+pub use replica::{Aside, Gap, MARK, Part, Replica, Spot, Unreadable};
 pub use state::{Field, Paragraph, Parent, State, Value};
 pub use text::{Edit, Line, Mirror, edits};
 

@@ -20,7 +20,7 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    fn new(id: Id, state: &State) -> Self {
+    pub fn new(id: Id, state: &State) -> Self {
         let title = state.text(id, Field::Title).cloned();
         Self {
             id,
@@ -31,7 +31,7 @@ impl Entry {
     }
 
     /// 一覧に出す名前。付けていなければ、`kind` を付けて「無題の話」のように呼ぶ。
-    fn name(&self, kind: &str) -> SharedString {
+    pub fn name(&self, kind: &str) -> SharedString {
         match self.title.is_empty() {
             true => format!("無題の{kind}").into(),
             false => self.title.clone(),
@@ -112,22 +112,6 @@ impl Contents {
         contents
     }
 
-    /// バージョンの中身から作る。
-    pub fn of_version(state: &State) -> Self {
-        let episode = |id| {
-            let lines = state.paragraphs(id).map(|(_, line)| &*line.text);
-            Episode {
-                entry: Entry::new(id, state),
-                text: lines.collect::<Vec<_>>().join("\n").into(),
-                revision: 0,
-                count: OnceCell::new(),
-            }
-        };
-        let mut contents = Self::default();
-        contents.fill(state, episode);
-        contents
-    }
-
     /// 文書の中身に合わせる。変わっていない本文は、作り直さない。
     ///
     /// 並びか名前か印が変わったら `true`。本文だけなら `false`。
@@ -179,7 +163,12 @@ impl Contents {
     }
 
     fn fill(&mut self, state: &State, mut episode: impl FnMut(Id) -> Episode) {
-        let children = state.children();
+        // ゴミ箱に移したものは、中のものごと出さない。
+        let mut children = state.children();
+        let trash: HashSet<Id> = state.trash().map(|(id, _)| id).collect();
+        children
+            .values_mut()
+            .for_each(|ids| ids.retain(|id| !trash.contains(id)));
         let of = |parent| children.get(&parent).into_iter().flatten().copied();
         self.groups = of(Parent::Root)
             .map(|id| match state.flag(id, Field::Episode) {
@@ -208,7 +197,7 @@ impl Contents {
         };
         // 2台が互いの中に移して輪になったフォルダも、いちばん上に出す。
         let lost = children.keys().filter_map(|parent| match parent {
-            Parent::Folder(id) => Some(*id),
+            Parent::Folder(id) if !state.in_trash(*id) => Some(*id),
             _ => None,
         });
         let mut lost: Vec<Id> = lost.collect();

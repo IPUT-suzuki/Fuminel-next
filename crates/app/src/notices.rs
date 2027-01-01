@@ -1,6 +1,6 @@
 //! お知らせ：左下に浮かべる札と、帯のベルから開く一覧。そこから開く、新しい端末の承認の窓。
 
-use std::{cmp::Reverse, fmt::Display, time::Duration};
+use std::{cmp::Reverse, fmt::Display};
 
 use egpui::{
     ActiveTheme, Alert, AlertDescription, AlertTitle, AlertTone, Button, ButtonSize, ButtonVariant,
@@ -8,12 +8,11 @@ use egpui::{
     motion::Tween,
     tailwind::{AMBER_400, AMBER_600, RED_400, RED_600, SKY_400, SKY_600},
 };
-use fuminel_core::{Field, Id, Why};
 use fuminel_crypto::pairing::DIGITS;
 use fuminel_plugin::WorkId;
 use gpui::{
-    AnimationExt, AnyElement, AnyView, App, Context, Entity, EventEmitter, FontWeight, Hsla,
-    SharedString, Subscription, Task, Window, div, prelude::*, px, rgb,
+    AnimationExt, AnyElement, App, Context, Entity, EventEmitter, FontWeight, Hsla, SharedString,
+    Subscription, Task, Window, div, prelude::*, px, rgb,
 };
 use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use serde_json::{Value, json};
@@ -23,10 +22,8 @@ use crate::{
     document,
     frame::{RAIL_WIDTH, STATUS_HEIGHT, is_compact, side_panel},
     host,
-    items::Thrown,
-    library::{Gone, date_label, now},
-    outline::{Deleted, Outline, Revised},
-    plugins::Plugins,
+    library::{Copy, Gone, date_label, now},
+    outline::{Outline, Revised},
     recovery::{actions, message, note},
     status::Online,
 };
@@ -37,8 +34,6 @@ pub(crate) const PAST: &str = "notices";
 const MOST: usize = 50;
 /// 一度に浮かべる札の数。ほかは一覧で見る。
 const FLOATING: usize = 3;
-/// 消したものを元に戻す札を、浮かべておく間。
-const THROWN: Duration = Duration::from_secs(8);
 const WIDTH: f32 = 360.;
 /// 札と、窓の端や帯との間。
 const MARGIN: f32 = 12.;
@@ -92,14 +87,10 @@ enum Action {
     KnowDevice(u64),
     AcceptRecovery,
     LogIn,
-    /// バージョンの面を開く。
-    SeeVersions,
+    /// オフラインで書いた分のコピーを開く。
+    OpenCopy(WorkId),
     /// ほかの端末で消された作品の、送っていない文を書き出す。
     Save(WorkId),
-    /// プラグインの消したものを、元に戻す。
-    Restore(Id),
-    /// 消したばかりの章か話か資料を、元に戻す。
-    Undelete(Id),
 }
 
 impl Action {
@@ -109,9 +100,8 @@ impl Action {
             Action::KnowDevice(_) => "自分の端末です",
             Action::AcceptRecovery => "自分でした",
             Action::LogIn => "ログイン",
-            Action::SeeVersions => "バージョンを見る",
+            Action::OpenCopy(_) => "コピーを開く",
             Action::Save(_) => "書き出す",
-            Action::Restore(_) | Action::Undelete(_) => "元に戻す",
         }
     }
 }
@@ -119,34 +109,26 @@ impl Action {
 /// 出ているか、前に出たお知らせが変わった。
 pub(crate) struct Changed;
 
-/// 利用者が、バージョンを見ることを選んだ。
-pub(crate) struct SeeVersions;
+/// 利用者が、オフラインで書いた分のコピーを開くことを選んだ。
+pub(crate) struct OpenCopy(pub WorkId);
 
 /// ほかの端末で消された作品の、送っていない文のお知らせを、利用者が閉じた。
 pub(crate) struct Forget(pub WorkId);
 
-/// 帯の隣に、いま開いている面。
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Beside {
-    Notices,
-    Versions,
-    Other,
-}
-
 pub(crate) struct Notices {
-    plugins: Entity<Plugins>,
     /// 開いている作品と、その名前と目次。本棚や設定を出している間は、最後に開いていたもの。
     work: Option<(WorkId, SharedString, Entity<Outline>)>,
-    _outline: Option<[Subscription; 3]>,
-    /// 話や付箋などを消した直後の札と、しばらくして引っ込めるまでの待ち。覚えてはおかない。
-    thrown: Option<(Notice, Task<()>)>,
+    _outline: Option<Subscription>,
     /// 承認する番号を入力する欄。前の番号が違っていれば、作り直す。
     code: Option<(Stage, Entity<OTPInput>)>,
     /// ほかの端末で消された作品。
     gone: Vec<Gone>,
+    /// 本棚に足した、オフラインで書いた分のコピー。開いたか消したら外す。
+    copies: Vec<Copy>,
     /// 読めなかった本棚か作品の、題と理由。
     unread: Option<(SharedString, SharedString)>,
-    beside: Beside,
+    /// 帯の隣に、一覧を出している。
+    listed: bool,
     /// いま出すわけのあるお知らせ。閉じたものも入る。
     current: Vec<Notice>,
     /// 閉じたか、一覧で見たお知らせの [`Notice::key`]。わけが無くなれば忘れ、次に起きたときはまた浮かべる。
@@ -158,20 +140,19 @@ pub(crate) struct Notices {
 
 impl EventEmitter<LogInAgain> for Notices {}
 impl EventEmitter<Changed> for Notices {}
-impl EventEmitter<SeeVersions> for Notices {}
+impl EventEmitter<OpenCopy> for Notices {}
 impl EventEmitter<Forget> for Notices {}
 
 impl Notices {
-    pub fn new(plugins: Entity<Plugins>, cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
         let mut notices = Self {
-            plugins,
             work: None,
             _outline: None,
-            thrown: None,
             code: None,
             gone: Vec::new(),
+            copies: Vec::new(),
             unread: None,
-            beside: Beside::Other,
+            listed: false,
             current: Vec::new(),
             dismissed: Vec::new(),
             past: Vec::new(),
@@ -181,45 +162,24 @@ impl Notices {
         notices
     }
 
-    /// 開いている作品と、読めなかったもの、帯の隣の面を合わせる。
+    /// 開いている作品と、読めなかったもの、一覧を出しているかを合わせる。
     pub fn show(
         &mut self,
         work: Option<(WorkId, SharedString, Entity<Outline>)>,
         unread: Option<(SharedString, SharedString)>,
-        beside: Beside,
+        listed: bool,
         cx: &mut Context<Self>,
     ) {
-        self.beside = beside;
+        self.listed = listed;
         self.unread = unread;
+        if let Some((id, ..)) = work {
+            self.forget_copy(id);
+        }
         let outline =
             |work: &Option<(_, _, Entity<Outline>)>| work.as_ref().map(|work| work.2.clone());
         if outline(&self.work) != outline(&work) {
-            self._outline = outline(&work).map(|outline| {
-                let document = outline.read(cx).document().clone();
-                [
-                    cx.subscribe(&outline, |_, _, _: &Revised, cx| cx.notify()),
-                    cx.subscribe(&outline, |notices, _, deleted: &Deleted, cx| {
-                        notices.offer_back(
-                            format!("「{}」を消しました", deleted.name),
-                            "元に戻せるのは、このお知らせが出ている間だけです。",
-                            Action::Undelete(deleted.id),
-                            cx,
-                        )
-                    }),
-                    cx.subscribe(&document, |notices, _, thrown: &Thrown, cx| {
-                        let mut entries = notices.plugins.read(cx).entries().iter();
-                        let entry = entries.find(|e| e.manifest().id == &*thrown.plugin);
-                        let name = entry.map_or("", |entry| entry.manifest().name);
-                        notices.offer_back(
-                            format!("{name}を消しました"),
-                            "ベルの一覧から、あとでも戻せます。",
-                            Action::Restore(thrown.id),
-                            cx,
-                        )
-                    }),
-                ]
-            });
-            self.thrown = None;
+            self._outline = outline(&work)
+                .map(|outline| cx.subscribe(&outline, |_, _, _: &Revised, cx| cx.notify()));
             cx.notify();
         }
         self.work = work;
@@ -231,29 +191,15 @@ impl Notices {
         cx.notify();
     }
 
-    /// 消したものを、すぐ元に戻せる札を出す。前の札とは入れ替える。
-    fn offer_back(
-        &mut self,
-        title: String,
-        text: &'static str,
-        action: Action,
-        cx: &mut Context<Self>,
-    ) {
-        let id = match action {
-            Action::Restore(id) | Action::Undelete(id) => id,
-            _ => return,
-        };
-        let id = format!("thrown-{id}");
-        let notice = Notice::new(id, AlertTone::Info, title, text, Some(action));
-        let hide = cx.spawn(async move |notices, cx| {
-            cx.background_executor().timer(THROWN).await;
-            let _ = notices.update(cx, |notices, cx| {
-                notices.thrown = None;
-                cx.notify();
-            });
-        });
-        self.thrown = Some((notice, hide));
+    /// オフラインで書いた分のコピーを、本棚に足した。
+    pub fn tell_copy(&mut self, copy: Copy, cx: &mut Context<Self>) {
+        self.copies.push(copy);
         cx.notify();
+    }
+
+    /// コピーを開いたか、消した。
+    pub fn forget_copy(&mut self, id: WorkId) {
+        self.copies.retain(|copy| copy.id != id);
     }
 
     /// 承認の窓を開いている。
@@ -295,10 +241,26 @@ impl Notices {
                     "offline",
                     AlertTone::Info,
                     "オフラインです",
-                    "このまま書けます。その間にほかの端末で書き進めると、ここで書いた分は「バージョン」に入ります。",
+                    "このまま書けます。その間にほかの端末で書き進めると、ここで書いた作品は、コピーとして本棚に残ります。",
                     None,
                 ));
             }
+        }
+        let is_full = cloud::get(cx).is_some_and(|cloud| cloud.read(cx).is_full());
+        for Copy { id, name } in &self.copies {
+            let kept = match is_full {
+                true => {
+                    "クラウドの容量がいっぱいなので、いまはこの端末にだけあります。空きができると送ります。"
+                }
+                false => "",
+            };
+            notices.push(Notice::new(
+                format!("copy-{id}"),
+                AlertTone::Info,
+                "オンラインのほうが進んでいました",
+                format!("オフラインで書いた作品は、「{name}」として本棚に残しました。{kept}"),
+                Some(Action::OpenCopy(*id)),
+            ));
         }
         for Gone { id, name, text } in &self.gone {
             let (text, action) = match text {
@@ -317,7 +279,6 @@ impl Notices {
             ));
         }
         if let Some((work, _, outline)) = &self.work {
-            notices.extend(self.set_aside(outline, cx));
             if let Some(why) = outline.read(cx).refused_image() {
                 notices.push(Notice::new(
                     "image",
@@ -336,29 +297,17 @@ impl Notices {
                     None,
                 ));
             }
+            if let Some((id, name)) = outline.read(cx).trashed_elsewhere(cx) {
+                notices.push(Notice::new(
+                    format!("trashed-{id}"),
+                    AlertTone::Info,
+                    format!("「{name}」がゴミ箱に移されました"),
+                    "ほかの端末からです。左の帯の「ゴミ箱」から元に戻せます。",
+                    None,
+                ));
+            }
         }
         notices
-    }
-
-    /// オフラインで書いた分をバージョンに移したことのお知らせ。バージョンの面を開くか、画面を開き直すまで出す。
-    fn set_aside(&self, outline: &Entity<Outline>, cx: &App) -> Option<Notice> {
-        let replica = outline.read(cx).document().read(cx).replica();
-        let versions = replica.state().snapshots();
-        let own = versions.filter(|(_, each)| each.why == Why::Offline && each.by == replica.me());
-        let (_, version) = own.map(|(id, each)| (each.at, id)).max()?;
-        let id = format!("aside-{version}");
-        let same = |notice: &Notice| notice.id == id;
-        let told = self.past.iter().any(|(_, past)| same(past));
-        if self.beside == Beside::Versions || told && !self.current.iter().any(same) {
-            return None;
-        }
-        Some(Notice::new(
-            id,
-            AlertTone::Info,
-            "オンラインのほうが進んでいました",
-            "オフラインで書いた作品は、「バージョン」に保護しました。",
-            Some(Action::SeeVersions),
-        ))
     }
 
     /// いま出すわけのあるお知らせを合わせ、出たものを覚える。
@@ -379,7 +328,7 @@ impl Notices {
             cx.emit(Changed);
         }
         let keys = self.current.iter().map(Notice::key);
-        match self.beside == Beside::Notices {
+        match self.listed {
             true => self.dismissed = keys.collect(),
             false => {
                 let keys: Vec<_> = keys.collect();
@@ -446,30 +395,13 @@ impl Notices {
             Action::KnowDevice(id) => ask(cx, Box::new(move |cloud, cx| cloud.know_device(id, cx))),
             Action::AcceptRecovery => ask(cx, Box::new(|cloud, cx| cloud.accept_recovery(cx))),
             Action::LogIn => cx.emit(LogInAgain),
-            Action::SeeVersions => cx.emit(SeeVersions),
+            Action::OpenCopy(id) => cx.emit(OpenCopy(id)),
             Action::Save(id) => {
                 let gone = self.gone.iter().find(|gone| gone.id == id);
                 if let Some(Gone { name, text, .. }) = gone {
                     let text = text.as_deref().unwrap_or_default();
                     host::get(cx).download(&format!("{name}.txt"), text);
                 }
-            }
-            Action::Undelete(_) => {
-                if let Some((_, _, outline)) = &self.work {
-                    outline.update(cx, |outline, cx| outline.undo_delete(cx));
-                }
-                self.thrown = None;
-                cx.notify();
-            }
-            Action::Restore(id) => {
-                if let Some((_, _, outline)) = &self.work {
-                    let document = outline.read(cx).document().clone();
-                    document.update(cx, |document, cx| {
-                        document.set(id, Field::Trashed, None, cx)
-                    });
-                }
-                self.thrown = None;
-                cx.notify();
             }
         }
     }
@@ -481,10 +413,7 @@ impl Notices {
         let dismiss = cx.listener({
             let (key, action) = (key.clone(), notice.action);
             move |notices: &mut Self, _: &(), _, cx| {
-                let thrown = notices.thrown.take_if(|(notice, _)| notice.key() == key);
-                if thrown.is_none() {
-                    notices.dismissed.push(key.clone());
-                }
+                notices.dismissed.push(key.clone());
                 if let Some(Action::Save(id)) = action {
                     cx.emit(Forget(id));
                 }
@@ -846,12 +775,8 @@ fn tint(tone: AlertTone, cx: &App) -> Hsla {
     rgb(if cx.theme().is_dark() { dark } else { light }).into()
 }
 
-/// 帯の隣に出す一覧。いま出ているものと、閉じたか済んだもの。終わりに、プラグインの消したものを並べる。
-pub(crate) fn panel(
-    notices: &Entity<Notices>,
-    removed: Vec<AnyView>,
-    cx: &mut App,
-) -> impl IntoElement + use<> {
+/// 帯の隣に出す一覧。いま出ているものと、閉じたか済んだもの。
+pub(crate) fn panel(notices: &Entity<Notices>, cx: &mut App) -> impl IntoElement + use<> {
     notices.update(cx, |notices, cx| {
         let theme = cx.theme().clone();
         let today = ZonedDateTime::now();
@@ -931,33 +856,17 @@ pub(crate) fn panel(
             .when(empty, |panel| {
                 panel.child(PanelNote::new("お知らせはありません。"))
             })
-            .children(removed)
     })
 }
 
 impl Render for Notices {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow(cx);
-        // 一覧を開いていれば、付箋はそこから戻せる。ほかから戻っていたら、もう出さない。
-        if let (Some((notice, _)), Some((_, _, outline))) = (&self.thrown, &self.work) {
-            let state = outline.read(cx).document().read(cx).state();
-            let done = match notice.action {
-                Some(Action::Restore(id)) => {
-                    self.beside == Beside::Notices || state.text(id, Field::Trashed).is_none()
-                }
-                Some(Action::Undelete(id)) => state.place(id).is_some(),
-                _ => false,
-            };
-            if done {
-                self.thrown = None;
-            }
-        }
         let floating: Vec<_> = self
             .current
             .iter()
             .filter(|notice| !self.dismissed.contains(&notice.key()))
             .take(FLOATING)
-            .chain(self.thrown.as_ref().map(|(notice, _)| notice))
             .cloned()
             .collect();
         let floating: Vec<_> = floating

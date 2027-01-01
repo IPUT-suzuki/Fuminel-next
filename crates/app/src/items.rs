@@ -8,14 +8,10 @@ use gpui::{App, Entity, EventEmitter, Subscription};
 
 use crate::document::Document;
 
-/// 利用者が、プラグインのものを消した。[`crate::notices`] が、すぐ元に戻せる札を出す。
-pub(crate) struct Thrown {
-    pub id: Id,
-    /// プラグインの id。
-    pub plugin: Arc<str>,
-}
+/// 利用者が、プラグインのものをゴミ箱に移そうとしている。画面の枠が、確かめてから移す。
+pub(crate) struct AskTrash(pub Id);
 
-impl EventEmitter<Thrown> for Document {}
+impl EventEmitter<AskTrash> for Document {}
 
 #[derive(Clone)]
 pub(crate) struct WorkItems {
@@ -32,7 +28,9 @@ impl WorkItems {
 
     fn ids(&self, cx: &App) -> Vec<Id> {
         let mut children = self.document.read(cx).state().children();
-        children.remove(&self.parent()).unwrap_or_default()
+        let mut ids = children.remove(&self.parent()).unwrap_or_default();
+        ids.retain(|id| !self.document.read(cx).state().in_trash(*id));
+        ids
     }
 
     /// 書いてよいか。このプラグインのものでなければ、書かせない。
@@ -61,7 +59,6 @@ impl Items for WorkItems {
                 id,
                 text: document.replica().text(id),
                 data: data(id).unwrap_or_default(),
-                trashed: state.text(id, Field::Trashed).is_some(),
             })
             .collect()
     }
@@ -82,13 +79,9 @@ impl Items for WorkItems {
         self.set(id, Field::Data, Some(Value::Text(data.into())), cx);
     }
 
-    fn set_trashed(&self, id: Id, trashed: bool, cx: &mut App) {
-        let value = trashed.then(|| Value::Text("".into()));
-        self.set(id, Field::Trashed, value, cx);
-        if trashed && self.may_write(id, cx) {
-            let plugin = self.plugin.clone();
-            self.document
-                .update(cx, |_, cx| cx.emit(Thrown { id, plugin }));
+    fn trash(&self, id: Id, cx: &mut App) {
+        if self.may_write(id, cx) {
+            self.document.update(cx, |_, cx| cx.emit(AskTrash(id)));
         }
     }
 
@@ -119,8 +112,7 @@ impl Items for WorkItems {
             let (replica, state) = (document.replica(), document.state());
             let look = |id| {
                 let data = state.text(id, Field::Data).cloned();
-                let trashed = state.text(id, Field::Trashed).is_some();
-                (id, replica.text_revision(id), data, trashed)
+                (id, replica.text_revision(id), data)
             };
             items.ids(cx).into_iter().map(look).collect()
         };

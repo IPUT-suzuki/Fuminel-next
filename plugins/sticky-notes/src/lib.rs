@@ -1,6 +1,5 @@
 //! 公式プラグイン：付箋。画面の上に置いて、覚え書きを書く。
 
-mod bin;
 mod board;
 mod fit;
 mod note;
@@ -13,7 +12,6 @@ use egpui::{IconName, StickyNote, StickyNoteTone};
 use fuminel_plugin::{Access, Contributions, Items, Manifest, Plugin, RailItem, Tier};
 use gpui::{AnyElement, App, Window, div, prelude::*, px};
 
-use bin::Bin;
 use board::Board;
 use shelf::Shelf;
 
@@ -64,7 +62,6 @@ impl Plugin for StickyNotes {
     ) -> Contributions {
         let editable = access == Access::Full;
         let board = cx.new(|cx| Board::new(items, editable, window, cx));
-        let bin = cx.new(|cx| Bin::new(board.clone(), cx));
         let shelf = cx.new(|cx| Shelf::new(board.clone(), window, cx));
         Contributions {
             rail: vec![RailItem {
@@ -74,7 +71,6 @@ impl Plugin for StickyNotes {
                 panel: shelf.into(),
             }],
             overlay: Some(board.into()),
-            removed: Some(bin.into()),
         }
     }
 }

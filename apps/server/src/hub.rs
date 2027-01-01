@@ -9,7 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use axum::body::Bytes;
@@ -527,6 +527,7 @@ impl Hub {
                             recovery: sha256(&overview.recovery),
                             keys: overview.keys,
                             images: self.storage.is_some(),
+                            now: UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64),
                         };
                         inside.ledger = Some(overview.ledger);
                         inside.tell([&link].into_iter(), &welcome);

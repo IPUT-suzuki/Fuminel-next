@@ -1193,14 +1193,10 @@ async fn what_one_device_writes_reaches_the_other(world: World) {
     b.reconnect(&world).await;
     b.settle().await;
     a.catch_up(b.replica.seq()).await;
-    // オンラインのほうが残り、離れて書いた分は、バージョンにある。
+    // オンラインのほうが残り、離れて書いた分は、取り分けてある。
     assert_eq!((&*a.text(), &*b.text()), ("赤い海\n空", "赤い海\n空"));
-    let versions = || a.replica.state().snapshots();
-    assert_eq!(versions().count(), 1);
-    let (version, _) = versions().next().unwrap();
-    let version = a.replica.state().at_version(version).unwrap();
-    let texts: Vec<_> = version.paragraphs(EPISODE).map(|(_, p)| &*p.text).collect();
-    assert_eq!(texts, ["黒い海", "空"]);
+    let aside = b.replica.take_aside().unwrap();
+    assert_eq!(Replica::copy(2, aside.state).text(EPISODE), "黒い海\n空");
     assert!(a.replica.state() == b.replica.state());
 
     // データベースには、読める形では残っていない。
@@ -1262,7 +1258,7 @@ async fn what_is_being_written_is_shown_before_it_is_kept(world: World) {
     // 残す前に切れたら、残っている文に戻る。
     drop(a);
     b.see("青い海\n空と雲").await;
-    assert!(b.replica.state().snapshots().count() == 0 && !b.replica.is_pending());
+    assert!(b.replica.take_aside().is_none() && !b.replica.is_pending());
 }
 
 /// 3台がでたらめに書き、切れ、つなぎ直しても、終わりには同じ中身になる。

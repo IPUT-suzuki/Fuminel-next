@@ -76,7 +76,6 @@ pub fn ears(
     let mut placed = Vec::new();
     let mut stowed: Vec<_> = notes
         .iter()
-        .filter(|note| !note.trashed)
         .filter_map(|note| note.stowed.map(|stowed| (note.id, stowed)))
         .collect();
     stowed.sort_by_key(|(_, stowed)| stowed.order);

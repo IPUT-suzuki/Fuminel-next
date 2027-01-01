@@ -75,8 +75,8 @@ async function escape(page) {
 const RAIL = {
   desk: [19, 58],
   materials: [19, 97],
-  versions: [19, 137],
-  sticky: [19, 177],
+  sticky: [19, 137],
+  trash: [19, 537],
   notices: [19, 577],
   shelf: [19, 618],
   settings: [19, 657],
@@ -84,6 +84,8 @@ const RAIL = {
 const ADD = { folder: [210, 98], material: [238, 98] }
 /** いちばん下に浮かんだお知らせの、ボタン。 */
 const NOTICE = [130, 632]
+/** ゴミ箱に移す前に確かめる窓の、「ゴミ箱に移動」。 */
+const TRASH = [703, 400]
 const SETTINGS = { account: [120, 124], plugins: [120, 158], display: [110, 224], shortcuts: [110, 258] }
 /** 端末が2台あるときに、設定の「アカウント」を下まで送った所の、行のボタン。 */
 const ACCOUNT = {
@@ -225,9 +227,8 @@ const scenes = {
     await shoot(page, 'desk-split')
 
     await press(page, [1001, 301])
-    await shoot(page, 'desk-sticky-removed')
-    await press(page, RAIL.notices)
-    await shoot(page, 'desk-sticky-restore')
+    await shoot(page, 'desk-sticky-trash')
+    await press(page, TRASH)
 
     // 話の隣に、フォルダに入れた資料を開く。
     await press(page, RAIL.materials)
@@ -250,26 +251,22 @@ const scenes = {
     await shoot(page, 'desk-material-menu', null)
     await escape(page)
     await escape(page)
-    await press(page, RAIL.versions)
-    await press(page, [150, 62])
+    await press(page, [150, 138], { button: 'right' })
+    await press(page, [215, 364])
+    await press(page, TRASH)
     await press(page, RAIL.desk)
     await press(page, [150, 205], { button: 'right' })
     await press(page, [215, 393])
     await shoot(page, 'desk-delete')
-    await press(page, [703, 400])
-    await shoot(page, 'desk-deleted')
-    await press(page, RAIL.versions)
-    await press(page, [100, 124])
-    await shoot(page, 'desk-versions')
-    await press(page, [130, 216])
-    await shoot(page, 'desk-version-read')
-    await press(page, [1000, 36])
-    await shoot(page, 'desk-version-restore')
-    await escape(page)
-    await press(page, [100, 124], { button: 'right' })
-    await shoot(page, 'desk-version-menu', null)
-    await press(page, [150, 185])
-    await shoot(page, 'desk-version-delete')
+    await press(page, TRASH)
+    await press(page, RAIL.trash)
+    await shoot(page, 'desk-trash')
+    await press(page, [150, 138])
+    await shoot(page, 'desk-trash-read')
+    await press(page, [130, 224], { button: 'right' })
+    await shoot(page, 'desk-trash-menu', null)
+    await press(page, [215, 283])
+    await shoot(page, 'desk-trash-erase')
   },
 
   async material(url) {
@@ -589,9 +586,7 @@ const cloudScenes = {
     await one.context().setOffline(false)
     await until('2台目の文が届く', () => kept(one, '波の音'))
     await pause(1500)
-    await shoot(one, 'notice-aside')
-    await press(one, NOTICE)
-    await shoot(one, 'notice-versions')
+    await shoot(one, 'notice-copy')
     await press(one, RAIL.notices)
     await shoot(one, 'notice-list')
     await press(one, RAIL.notices)

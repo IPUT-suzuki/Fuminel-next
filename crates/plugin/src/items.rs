@@ -11,21 +11,20 @@ pub struct Item {
     pub text: String,
     /// 位置や色など、文のほかの中身。形はプラグインが決める。前の版で残したものも読めるようにする。
     pub data: String,
-    /// 消してある。まだ元に戻せる。
-    pub trashed: bool,
 }
 
 /// 作品ごとに、プラグインのものを残す場所。端末に残り、つながっていれば、ほかの端末にも届く。
 ///
 /// 書けるのは、自分のものだけ。[`crate::Access::Full`] でなければ、何も書かない。
 pub trait Items {
-    /// 残してあるもの。[`Items::add`] か [`Items::raise`] したのが新しいものほど、後ろに並ぶ。
+    /// 残してあるもの。ゴミ箱の中のものは入らない。[`Items::add`] か [`Items::raise`] したのが新しいものほど、後ろに並ぶ。
     fn list(&self, cx: &App) -> Vec<Item>;
     /// 終わりに足し、その番号を返す。書けなければ `None`。
     fn add(&self, data: &str, cx: &mut App) -> Option<u64>;
     fn set_data(&self, id: u64, data: &str, cx: &mut App);
-    /// 消すか、元に戻す。消すと、画面の枠が、すぐ元に戻せるお知らせを出す。
-    fn set_trashed(&self, id: u64, trashed: bool, cx: &mut App);
+    /// ゴミ箱に移すように頼む。画面の枠が、利用者に確かめてから移すことがある。中を見るのも、元に戻すのも、画面の
+    /// 枠のゴミ箱で行う。
+    fn trash(&self, id: u64, cx: &mut App);
     /// 並びの終わりに移す。
     fn raise(&self, id: u64, cx: &mut App);
     /// 文を書く欄につなぐ。

@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use crate::{
     Field, Id, Order, Value,
     replica::{pack, unpack},
-    snapshot::{Blob, Snapshot, Why},
 };
 
 /// 1つの変更。同じ所を別々に書いたら、あとから番号の決まったほうが残る。
@@ -29,22 +28,8 @@ pub enum Op {
         /// `None` なら消す。
         text: Option<Arc<str>>,
     },
-    /// 中にあるものごと消す。
+    /// 中にあるものごと消す。先に別にゴミ箱に移してあったものは残す。
     Delete(Id),
-    /// いまの全部を、バージョン `id` として残す。もうあれば、わけだけを替える。
-    Keep { id: Id, why: Why, at: u64 },
-    /// バージョンの中身に戻す。`only` があれば、その1つだけ。
-    Restore { version: Id, only: Option<Id> },
-    /// 消したばかりのものを、手元の写しから元に戻す。
-    Undelete {
-        id: Id,
-        from: Arc<Snapshot>,
-        blobs: Vec<(u64, Arc<Blob>)>,
-    },
-    /// バージョンを消す。
-    Forget(Id),
-    /// 手元で作ったバージョンを、そのまま入れる。
-    Carry(Id, Arc<Snapshot>, Vec<(u64, Arc<Blob>)>),
 }
 
 impl Op {
@@ -63,12 +48,7 @@ impl Op {
 
     /// 消したものが、クラウドからも早く消えるようにする。
     pub(crate) fn erases(&self) -> bool {
-        matches!(self, Self::Delete(_) | Self::Forget(_))
-    }
-
-    /// バージョンだけを変える。作品の中身は変わらない。
-    pub(crate) fn is_version(&self) -> bool {
-        matches!(self, Self::Keep { .. } | Self::Carry(..) | Self::Forget(_))
+        matches!(self, Self::Delete(_))
     }
 }
 

@@ -148,7 +148,7 @@ impl Render for Shelf {
         let query = fold(&typed);
         let mut notes: Vec<_> = notes
             .iter()
-            .filter(|note| !note.trashed && fold(&note.text).contains(&query))
+            .filter(|note| fold(&note.text).contains(&query))
             .collect();
         // 手前に出しても並びが変わらないよう、足した順に並べる。
         notes.sort_by_key(|note| note.number);

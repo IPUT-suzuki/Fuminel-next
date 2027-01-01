@@ -101,7 +101,7 @@ struct Link {
     returning: bool,
     /// 続きを受け取り終えたときの番号。手元がこれより前に戻ったら、受け取り終える前と同じに扱う。
     caught: u64,
-    /// 送れないでいる間にほかの端末が書き進めていたら、手元の分をバージョンに移す。本棚は、項目ごとに合わせる。
+    /// 送れないでいる間にほかの端末が書き進めていたら、手元の分を取り分ける。本棚は、項目ごとに合わせる。
     aside: bool,
     /// 送れないでいる間に、ほかの端末が書き進めた。送れるようになったら、続きをまとめて受け取る。
     behind: bool,
@@ -345,8 +345,8 @@ impl Docs {
             ToClient::Batch { .. } | ToClient::Compacted { .. } if link.behind => return None,
             ToClient::Batch { .. } if !link.live => return None,
             ToClient::Batch { sealed, .. } => {
-                // つながっていても、残せないでいる間は、オフラインと同じに扱う。1つ届くたびに手元の分を移すと、
-                // バージョンがいくつもできて、古いものが消える。
+                // つながっていても、残せないでいる間は、オフラインと同じに扱う。1つ届くたびに手元の分を取り分けると、
+                // 作品のコピーがいくつもできる。
                 let stuck = link.aside && (link.full || link.large.is_some());
                 if stuck && replica.is_pending() {
                     link.behind = true;
@@ -530,7 +530,7 @@ impl Link {
         })
     }
 
-    /// 続きを受け取る。オンラインのほうが進んでいたら、手元でまだ送っていないものを、バージョンに移す。
+    /// 続きを受け取る。オンラインのほうが進んでいたら、手元でまだ送っていないものを取り分ける。
     fn opened(&mut self, opened: Opened, replica: &mut Replica) -> Result<(), Problem> {
         let before = (self.aside && self.returning).then(|| replica.clone());
         let result = self.catch_up(opened, replica);
@@ -717,15 +717,11 @@ mod tests {
         }
     }
 
-    /// いまの文と、バージョンに移した文。
+    /// いまの文と、取り分けた文。
     fn all_text(replica: &Replica) -> String {
-        let state = replica.state();
-        let versions = state.snapshots().map(|(id, _)| {
-            let version = state.at_version(id).unwrap();
-            let lines = version.paragraphs(EPISODE).map(|(_, p)| p.text.to_string());
-            lines.collect::<Vec<_>>().join("\n")
-        });
-        let all = versions.chain([replica.text(EPISODE)]);
+        let aside = replica.clone().take_aside();
+        let aside = aside.map(|aside| Replica::copy(9, aside.state).text(EPISODE));
+        let all = aside.into_iter().chain([replica.text(EPISODE)]);
         all.collect::<Vec<_>>().join("\n")
     }
 
@@ -899,7 +895,6 @@ mod tests {
         assert_eq!(forgotten.hear(opened, &master), None);
         assert_eq!(forgotten.replica.text(EPISODE), "海");
         assert!(all_text(&forgotten.replica).contains('空'));
-        assert!(forgotten.replica.is_pending());
     }
 
     /// サーバーの代わり。届いた順に番号を付ける。
@@ -1057,6 +1052,8 @@ mod tests {
         online: bool,
         sent: VecDeque<ToServer>,
         coming: VecDeque<ToClient>,
+        /// 取り分けた文。
+        aside: Vec<String>,
     }
 
     impl Peer {
@@ -1084,6 +1081,9 @@ mod tests {
             let answer = docs.receive(DOC, message, master, replica);
             self.sent.extend(answer);
             assert_eq!(docs.trouble(DOC), None);
+            if let Some(aside) = replica.take_aside() {
+                self.aside.push(Replica::copy(9, aside.state).text(EPISODE));
+            }
             before > 0 && replica.seq() == 0
         }
 
@@ -1133,6 +1133,7 @@ mod tests {
                     online: false,
                     sent: VecDeque::new(),
                     coming: VecDeque::new(),
+                    aside: Vec::new(),
                 })
                 .collect();
             let mut backup = None;
@@ -1188,11 +1189,17 @@ mod tests {
                     }
                 }
             }
+            // 取り分けた文は、その端末だけにある。
+            let aside: Vec<&str> = peers
+                .iter()
+                .flat_map(|peer| &peer.aside)
+                .map(|text| &**text)
+                .collect();
             for peer in &peers {
                 let Device { docs, replica } = &peer.device;
                 assert!(docs.is_settled(DOC, replica));
                 assert_eq!(replica.seq(), cloud.head);
-                let text = all_text(replica);
+                let text = [&aside[..], &[&replica.text(EPISODE)]].concat().join("\n");
                 for each in &written {
                     assert!(text.lines().any(|line| line == each), "{each}\n{text}");
                 }
@@ -1236,7 +1243,7 @@ mod tests {
     }
 
     #[test]
-    fn what_cannot_be_sent_becomes_one_version_when_it_can() {
+    fn what_cannot_be_sent_is_set_aside_once_when_it_can() {
         let master = Master::new();
         let (mut cloud, mut other) = (Cloud::default(), Device::new(2, &master));
         write_elsewhere(&mut cloud, &mut other, "海", &master);
@@ -1270,7 +1277,7 @@ mod tests {
                 None
             );
         }
-        assert_eq!(device.replica.state().snapshots().count(), 0);
+        assert!(device.replica.take_aside().is_none());
         assert_eq!(device.replica.text(EPISODE), "海\n空29\n長くした文");
 
         device.docs.make_room();
@@ -1278,7 +1285,6 @@ mod tests {
         assert_eq!(open, Some(ToServer::Open { doc: DOC, seq: 1 }));
         device.hear(cloud.read(1), &master);
         assert_eq!(device.replica.text(EPISODE), "青い海29");
-        assert_eq!(device.replica.state().snapshots().count(), 1);
         assert!(all_text(&device.replica).contains("海\n空29\n長くした文"));
     }
 
@@ -1313,7 +1319,7 @@ mod tests {
         assert_eq!(new.hear(cloud.read(0), &master), None);
         assert_eq!(new.docs.trouble(DOC), Some(Trouble::Sealed));
 
-        // もう中身のある端末は、すべて送り直す。
+        // もう中身のある端末は、オンラインに合わせ、手元の分を取り分ける。
         let mut known = Device::new(4, &master);
         let mut other = Cloud::default();
         known.hear(Opened::default(), &master);
@@ -1344,7 +1350,6 @@ mod tests {
         }
         assert_eq!((asked, answer), (vec![1, 0], None));
         assert_eq!(known.docs.trouble(DOC), None);
-        assert!(known.replica.is_pending());
         assert!(all_text(&known.replica).contains("4が書いた"));
     }
 

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use gpui::{AssetSource, Result, SharedString};
 
-pub(crate) const HISTORY: &str = "fuminel/icons/history.svg";
+pub(crate) const FOLDER_OPEN: &str = "fuminel/icons/folder-open.svg";
 pub(crate) const KEYBOARD: &str = "fuminel/icons/keyboard.svg";
 pub(crate) const LOGO_CURSOR: &str = "fuminel/icons/logo-cursor.svg";
 pub(crate) const LOGO_LINES: &str = "fuminel/icons/logo-lines.svg";
@@ -23,8 +23,8 @@ pub struct Assets;
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         match path {
-            HISTORY => Ok(Some(Cow::Borrowed(include_bytes!(
-                "../assets/icons/history.svg"
+            FOLDER_OPEN => Ok(Some(Cow::Borrowed(include_bytes!(
+                "../assets/icons/folder-open.svg"
             )))),
             KEYBOARD => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/keyboard.svg"

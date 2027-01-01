@@ -40,7 +40,7 @@ impl Order {
     }
 
     /// すぐ後ろ。終わりの乱数を少し進めるだけなので、長くならない。進める余りが無ければ `None`。
-    fn next(&self) -> Option<Self> {
+    pub(crate) fn next(&self) -> Option<Self> {
         let (head, noise) = self.0.split_last_chunk::<3>()?;
         let [a, b, c] = *noise;
         let noise = u32::from_be_bytes([0, a, b, c]) + NEXT;

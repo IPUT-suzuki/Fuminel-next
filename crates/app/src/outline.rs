@@ -9,6 +9,7 @@ use gpui::{
 
 use crate::{
     activity::added,
+    cloud,
     contents::{Contents, Entry},
     display::Display,
     document::Document,
@@ -70,14 +71,20 @@ pub(crate) struct Carried {
     pub released: bool,
 }
 
-/// 利用者が章か話か資料を消した。[`crate::notices`] が、すぐ元に戻せる札を出す。
-pub(crate) struct Deleted {
-    pub id: Id,
-    pub name: SharedString,
+/// 利用者が章や話や資料、プラグインのものを、ゴミ箱に移そうとしている。画面の枠が、移してよいか確かめる。
+pub(crate) struct AskTrash(pub Id);
+
+/// 利用者がゴミ箱の中のものかテンプレートを、完全に消そうとしている。元に戻せないので、画面の枠が必ず確かめる。
+#[derive(Clone)]
+pub(crate) struct AskErase {
+    pub ids: Vec<Id>,
+    pub title: SharedString,
+    pub text: SharedString,
 }
 
-/// 利用者が章か話か資料を消そうとしている。画面の枠が、消してよいか確かめる。
-pub(crate) struct AskDelete(pub Id);
+/// ゴミ箱に移してから、自動で消すまでの長さ（ミリ秒）。
+pub(crate) const KEEP: u64 = 30 * DAY;
+pub(crate) const DAY: u64 = 24 * 60 * 60 * 1000;
 
 /// 文書が変わった。本文だけが変わったときは、目次を描き直さずに、これだけを知らせる。
 pub(crate) struct Revised;
@@ -96,9 +103,9 @@ pub(crate) struct Outline {
     selected: Option<Id>,
     /// 開いている間に、ほかの端末でロックされた話か資料。
     locked_elsewhere: Option<Id>,
+    /// 開いている間に、ほかの端末でゴミ箱に移された話か資料と、その名前。
+    trashed_elsewhere: Option<(Id, SharedString)>,
     tree: Tree,
-    /// 最後に消したものの写し。消した直後の「元に戻す」に使う。
-    deleted: Option<(Entity<Document>, fuminel_core::Deleted)>,
     /// 画像を足せなかったわけ。次に足すまで持つ。
     refused: Option<SharedString>,
     _events: [Subscription; 3],
@@ -111,8 +118,8 @@ impl EventEmitter<Carried> for Outline {}
 impl EventEmitter<Sent> for Outline {}
 impl EventEmitter<Wrote> for Outline {}
 impl EventEmitter<Revised> for Outline {}
-impl EventEmitter<Deleted> for Outline {}
-impl EventEmitter<AskDelete> for Outline {}
+impl EventEmitter<AskTrash> for Outline {}
+impl EventEmitter<AskErase> for Outline {}
 
 impl Outline {
     pub fn new(
@@ -124,7 +131,12 @@ impl Outline {
         let changed = cx.observe(&document, |outline, _, cx| {
             // 自分で変えたときは、もう合わせてある。ここで変わるのは、ほかの端末が変えたとき。
             let open = outline.selected.filter(|id| !outline.locked(*id));
+            let shown = outline.selected.filter(|id| outline.has(*id));
+            let shown = shown.map(|id| (id, outline.name(id)));
             outline.follow(cx);
+            if let Some((id, name)) = shown.filter(|(id, _)| !outline.has(*id)) {
+                outline.trashed_elsewhere = Some((id, name));
+            }
             if let Some(id) = open.filter(|id| outline.locked(*id)) {
                 outline.locked_elsewhere = Some(id);
             }
@@ -145,8 +157,8 @@ impl Outline {
             contents,
             selected,
             locked_elsewhere: None,
+            trashed_elsewhere: None,
             tree: Tree::new(window, cx),
-            deleted: None,
             refused: None,
             _events: [changed, changed_shelf, carried],
         }
@@ -271,6 +283,13 @@ impl Outline {
     pub fn locked_elsewhere(&self) -> Option<SharedString> {
         let id = self.locked_elsewhere?;
         (self.selected == Some(id) && self.locked(id)).then(|| self.name(id))
+    }
+
+    /// 開いている間に、ほかの端末でゴミ箱に移された話か資料と、その名前。
+    pub fn trashed_elsewhere(&self, cx: &App) -> Option<(Id, SharedString)> {
+        let state = self.document.read(cx).state();
+        let trashed = self.trashed_elsewhere.clone();
+        trashed.filter(|(id, _)| state.in_trash(*id))
     }
 
     /// 話の、名前と本文。
@@ -413,56 +432,71 @@ impl Outline {
         }
     }
 
-    /// 消す。章は、中の話ごと消す。開いているタブは、執筆面の側で閉じる。
-    pub fn delete(&mut self, id: Id, cx: &mut Context<Self>) {
-        if !self.shows(id) {
-            return;
-        }
-        let name = self.name(id);
-        let document = self.document_of(id).clone();
-        let deleted = self.change_in(document.clone(), cx, |document, cx| {
-            document.change(cx, |replica| replica.delete(id))
+    /// ゴミ箱に移す。章は、中の話ごと移す。開いているタブは、執筆面の側で閉じる。
+    pub fn trash(&mut self, id: Id, cx: &mut Context<Self>) {
+        let now = cloud::now(cx);
+        self.change_document(cx, |document, cx| {
+            document.change(cx, |replica| replica.trash(id, now))
         });
-        self.deleted = deleted.map(|deleted| (document, deleted));
-        cx.emit(Deleted { id, name });
     }
 
-    /// 確かめる窓を出してから消す。利用者が窓を出さないことにしていれば、すぐ消す。
-    pub fn ask_delete(&mut self, id: Id, cx: &mut Context<Self>) {
-        match Display::get(cx).confirms {
-            true => cx.emit(AskDelete(id)),
-            false => self.delete(id, cx),
+    /// 確かめる窓を出してから、ゴミ箱に移す。利用者が窓を出さないことにしていれば、すぐ移す。
+    ///
+    /// テンプレートはゴミ箱に入れないので、必ず確かめてから、完全に消す。
+    pub fn ask_trash(&mut self, id: Id, cx: &mut Context<Self>) {
+        if self.contents.is_template(id) {
+            cx.emit(AskErase {
+                ids: vec![id],
+                title: format!("テンプレート「{}」を削除しますか", self.name(id)).into(),
+                text: "テンプレートはゴミ箱に入りません。元に戻せません。このテンプレートで作った資料は、そのまま残ります。".into(),
+            });
+        } else if Display::get(cx).confirms {
+            cx.emit(AskTrash(id));
+        } else {
+            self.trash(id, cx);
         }
     }
 
-    /// 最後に消したものを、元に戻す。
-    pub fn undo_delete(&mut self, cx: &mut Context<Self>) {
-        if let Some((document, deleted)) = self.deleted.take() {
+    /// ゴミ箱から元の場所に戻す。
+    pub fn untrash(&mut self, ids: &[Id], cx: &mut Context<Self>) {
+        self.change_document(cx, |document, cx| {
+            document.change(cx, |replica| ids.iter().for_each(|id| replica.untrash(*id)))
+        });
+    }
+
+    /// 完全に消す。元に戻せない。
+    pub fn erase(&mut self, ids: &[Id], cx: &mut Context<Self>) {
+        for id in ids {
+            let document = self.document_of(*id).clone();
             self.change_in(document, cx, |document, cx| {
-                document.change(cx, |replica| replica.undelete(deleted))
+                document.change(cx, |replica| replica.delete(*id))
             });
         }
     }
 
-    /// いまの作品を、バージョンとして残す。
-    pub fn keep_version(&mut self, cx: &mut Context<Self>) {
-        self.change_document(cx, |document, cx| {
-            document.change(cx, |replica| replica.keep())
-        });
+    /// まだ消しても、ゴミ箱に移してもいない。
+    pub fn is_kept(&self, id: Id, cx: &App) -> bool {
+        let state = self.document_of(id).read(cx).state();
+        state.place(id).is_some() && !state.in_trash(id)
     }
 
-    /// 作品を、バージョンの中身に戻す。`only` があれば、その話か資料だけ。
-    pub fn restore_version(&mut self, version: Id, only: Option<Id>, cx: &mut Context<Self>) {
-        self.change_document(cx, |document, cx| {
-            document.change(cx, |replica| replica.restore_version(version, only))
-        });
+    /// まだ完全には消していない。
+    pub fn exists(&self, id: Id, cx: &App) -> bool {
+        self.document_of(id).read(cx).state().place(id).is_some()
     }
 
-    /// バージョンを消す。元に戻せない。
-    pub fn forget_version(&mut self, version: Id, cx: &mut Context<Self>) {
-        self.change_document(cx, |document, cx| {
-            document.change(cx, |replica| replica.forget(version))
-        });
+    /// ゴミ箱に移して30日たったものを、完全に消す。
+    ///
+    /// ほかの端末で元に戻したものを消さないように、クラウドを使っていれば、つながって同期が済んでいるときにだけ行う。
+    pub fn expire(&mut self, cx: &mut Context<Self>) {
+        let now = cloud::now(cx);
+        let trash = self.document.read(cx).state().trash();
+        let old = trash.filter(|(_, at)| at.saturating_add(KEEP) <= now);
+        let old: Vec<Id> = old.map(|(id, _)| id).collect();
+        let online = cloud::get(cx).is_none_or(|cloud| cloud.read(cx).is_connected());
+        if !old.is_empty() && online && self.document.read(cx).is_done(cx) {
+            self.erase(&old, cx);
+        }
     }
 
     /// いまの章に話を足して、すぐ書けるようにする。

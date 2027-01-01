@@ -7,7 +7,7 @@ use std::{
 };
 
 use async_channel::Sender;
-use fuminel_core::{Batch, Field, Id, MARK, Mirror, Parent, Replica, State, Value};
+use fuminel_core::{Aside, Batch, Field, Id, MARK, Mirror, Parent, Replica, State, Value};
 use fuminel_protocol::Doc;
 use fuminel_sync::{LIBRARY, doc_of};
 use gpui::{App, AppContext, AsyncApp, Context, Entity, EventEmitter, Global, Task, WeakEntity};
@@ -16,7 +16,7 @@ use web_time::Instant;
 use crate::{
     cloud,
     host::{self, WriteRequest, Written},
-    library,
+    images,
     login::now,
     status::Status,
 };
@@ -65,6 +65,14 @@ pub(crate) struct Beside {
 
 impl Global for Beside {}
 
+/// 取り分けた中身を残した作品で、まだ本棚に足していない印を残す名前の頭。後ろに番号を付ける。
+pub(crate) const COPIED: &str = "copied/";
+
+/// 取り分けた中身を、新しい作品として残した。本棚に足すのは [`crate::library`] の側で行う。
+pub(crate) struct Copied;
+
+impl Global for Copied {}
+
 /// 文書と一緒に残すものを作る。名前と中身を返す。
 type MakeBeside = Rc<dyn Fn(&Document) -> (String, Vec<u8>)>;
 
@@ -105,6 +113,9 @@ pub(crate) struct Document {
     restored: BTreeMap<String, Vec<u8>>,
     /// もう要らない印。次に残すときに消す。
     old_marks: Vec<String>,
+    /// 取り分けた中身を残している途中の数。残し終えるまで、この文書を残さない。先に残すと、途中で閉じたときに、
+    /// 取り分けた中身が消える。
+    copying: usize,
     /// 作品が消えたので、もう何も残さない。
     gone: bool,
     /// 日本語入力の変換の途中の欄が、終わるまで持っている印。
@@ -400,6 +411,7 @@ impl Document {
             bare: false,
             restored: BTreeMap::new(),
             old_marks: Vec::new(),
+            copying: 0,
             gone: false,
             composing: Weak::new(),
         });
@@ -481,7 +493,6 @@ impl Document {
         change: impl FnOnce(&mut Replica) -> R,
     ) -> R {
         let before = self.replica.revision();
-        self.replica.set_now(library::now());
         let result = change(&mut self.replica);
         if self.replica.revision() != before {
             self.save_later(cx);
@@ -518,8 +529,10 @@ impl Document {
         advance: impl FnOnce(&mut Replica) -> R,
     ) -> R {
         let (revision, pending) = (self.replica.revision(), self.replica.is_pending());
-        self.replica.set_now(library::now());
         let result = advance(&mut self.replica);
+        if let Some(aside) = self.replica.take_aside() {
+            self.copy_out(aside, cx);
+        }
         if self.replica.is_dirty() {
             self.save_later(cx);
         }
@@ -527,6 +540,40 @@ impl Document {
             cx.notify();
         }
         result
+    }
+
+    /// 取り分けた中身を、新しい作品として端末に残す。同じ端末のほかの画面が先に残していたら、それに任せる。
+    fn copy_out(&mut self, Aside { id, state }: Aside, cx: &mut Context<Self>) {
+        images::note_copied(id, &state, cx);
+        let name = work_name(id);
+        let mut copy = Replica::copy(self.replica.me(), state);
+        let parts = copy.take_dirty().0.into_iter();
+        let mut parts: Vec<_> = parts
+            .map(|(part, bytes)| (format!("{name}/{part}"), bytes))
+            .collect();
+        parts.push(cloud::note(&name, &copy, cx));
+        let from = [self.doc(), cloud::now(cx)].map(u64::to_be_bytes).concat();
+        parts.push((format!("{COPIED}{id:016x}"), Some(from)));
+        self.copying += 1;
+        let document = cx.entity();
+        cx.spawn(async move |_, cx| {
+            loop {
+                let fresh = (format!("{name}/fields"), None);
+                let writing = cx.update(|cx| host::write(parts.clone(), fresh, cx));
+                let failed = writing.await.is_err();
+                document.update(cx, |document, cx| {
+                    document.failed = failed;
+                    document.copying -= usize::from(!failed);
+                    cx.notify();
+                });
+                if !failed {
+                    break;
+                }
+                cx.background_executor().timer(RETRY).await;
+            }
+            cx.update(|cx| cx.set_global(Copied));
+        })
+        .detach();
     }
 
     /// `parent` の中の終わりに、新しいものを足す。
@@ -805,18 +852,23 @@ impl Document {
     /// 次に残すまで待つ長さ。残すものが無ければ `None`。
     fn wait(&self) -> Option<Duration> {
         let (first, last) = self.unsaved?;
+        if self.copying > 0 {
+            return Some(PAUSE);
+        }
         let left = |from: Instant, length: Duration| length.saturating_sub(from.elapsed());
         Some(left(last, PAUSE).min(left(first, LONGEST)))
     }
 
     /// 変わった部分だけを残し始める。残せなければ、残していないことに戻す。
     fn write_out(&mut self, cx: &mut Context<Self>) -> Option<WriteRequest> {
+        if self.copying > 0 {
+            return None;
+        }
         self.unsaved.take()?;
         if self.gone {
             return None;
         }
         cx.emit(Saving);
-        self.replica.set_now(library::now());
         let cloud = cloud::get(cx).is_some();
         if !cloud {
             // クラウドが無ければ、この端末の中だけで番号を決める。

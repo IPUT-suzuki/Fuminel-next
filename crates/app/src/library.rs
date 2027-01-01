@@ -19,14 +19,14 @@ use gpui::{
     MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Subscription, Task, Window, div,
     prelude::*, px, relative, rgb,
 };
-use jiff::{Timestamp, ZonedDateTime, civil::Date};
+use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 
 use crate::{
     activity::{Record, Span, count_label},
     assets::PENCIL,
     cloud::{self, CloudEvent},
     contents::Contents,
-    document::{self, Beside, Document, Edited, Saving, work_name},
+    document::{self, Beside, COPIED, Copied, Document, Edited, Saving, work_name},
     frame::{is_compact, page_frame, side_panel},
     host::{self, WriteRequest},
     images,
@@ -91,7 +91,13 @@ pub(crate) struct Gone {
 pub(crate) struct Inside {
     pub episodes: usize,
     pub materials: usize,
-    pub versions: usize,
+}
+
+/// オフラインで書いた分を、作品のコピーとして本棚に足した。
+#[derive(Clone)]
+pub(crate) struct Copy {
+    pub id: WorkId,
+    pub name: SharedString,
 }
 
 /// 利用者が、作品を消そうとしている。元に戻せないので、画面の枠が確かめてから [`Library::delete`] を呼ぶ。
@@ -129,11 +135,13 @@ pub(crate) struct Library {
     _search: Subscription,
     _document: Option<Subscription>,
     _beside: Subscription,
+    _copied: Subscription,
 }
 
 impl EventEmitter<OpenWork> for Library {}
 impl EventEmitter<Erased> for Library {}
 impl EventEmitter<Gone> for Library {}
+impl EventEmitter<Copy> for Library {}
 impl EventEmitter<AskDelete> for Library {}
 
 impl Library {
@@ -202,6 +210,7 @@ impl Library {
                 library.read_summary(name, bytes);
                 cx.notify();
             }),
+            _copied: cx.observe_global::<Copied>(|library, cx| library.take_copies(cx)),
         }
     }
 
@@ -259,11 +268,91 @@ impl Library {
                     }
                 }
                 self.put_away(ids, lost, cx);
+                self.take_copies(cx);
             }
             Err(error) => {
                 self.trouble = Some(("本棚を開けませんでした".into(), error.into()));
             }
         }
+        cx.notify();
+    }
+
+    /// オフラインで書いた分を残した作品を、本棚に足す。足し終える前に閉じた分も、次に開いたときに足す。
+    fn take_copies(&mut self, cx: &mut Context<Self>) {
+        let reading = host::read(COPIED, cx);
+        cx.spawn(async move |library, cx| {
+            let marks = reading.await.unwrap_or_default();
+            if marks.is_empty() {
+                return;
+            }
+            let Ok(saving) = library.update(cx, |library, cx| {
+                marks
+                    .iter()
+                    .for_each(|(name, mark)| library.take_copy(name, mark, cx));
+                document::flush(cx)
+            }) else {
+                return;
+            };
+            for saving in saving {
+                if saving.await.is_err() {
+                    return;
+                }
+            }
+            for (name, mark) in marks {
+                let erasing = (name.clone(), None);
+                let writing = cx.update(|cx| host::write(vec![erasing], (name, Some(mark)), cx));
+                let _ = writing.await;
+            }
+            // 開いていないので、送るのはここで頼む。
+            cx.update(|cx| {
+                if let Some(cloud) = cloud::get(cx) {
+                    cloud.update(cx, |cloud, cx| cloud.look_after(cx));
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn take_copy(&mut self, name: &str, mark: &[u8], cx: &mut Context<Self>) {
+        let id = name.strip_prefix(COPIED);
+        let id = id.and_then(|id| Id::from_str_radix(id, 16).ok());
+        let (Some(id), Some((from, at)), Some(shelf)) =
+            (id, mark.split_first_chunk(), self.document.clone())
+        else {
+            return;
+        };
+        if self.has(id) || self.is_erased(id, cx) {
+            return;
+        }
+        let from = WorkId::from_be_bytes(*from);
+        let at = at.try_into().map_or_else(|_| now(), u64::from_be_bytes);
+        let day = Timestamp::from_millisecond(at as i64).unwrap_or_default();
+        let day = day.to_zoned_datetime(TimeZone::system());
+        let name = self.work(from).map_or(UNTITLED.into(), Work::name);
+        // 元の作品のすぐ後ろに並べ、「続きから」には元の作品を出す。
+        let edited = self
+            .work(from)
+            .map_or(at, |work| work.edited.saturating_sub(1));
+        let name = format!(
+            "{name}（オフラインのコピー {}月{}日）",
+            day.month(),
+            day.day()
+        );
+        shelf.update(cx, |shelf, cx| {
+            shelf.change(cx, |replica| replica.add(id, Parent::Root));
+            shelf.set(
+                id,
+                Field::Title,
+                Some(Value::Text(name.as_str().into())),
+                cx,
+            );
+            shelf.set(id, Field::Edited, Some(Value::Number(edited)), cx);
+        });
+        self.follow(cx);
+        cx.emit(Copy {
+            id,
+            name: name.into(),
+        });
         cx.notify();
     }
 
@@ -366,7 +455,7 @@ impl Library {
         if let Some(document) = self.document.clone() {
             self.deleting.push(id);
             document.update(cx, |document, cx| {
-                document.change(cx, |replica| drop(replica.delete(id)))
+                document.change(cx, |replica| replica.delete(id))
             });
             self.follow(cx);
             cx.notify();
@@ -382,7 +471,6 @@ impl Library {
             Some(Inside {
                 episodes: contents.episodes().count(),
                 materials: contents.materials.iter().filter(|m| !m.folder).count(),
-                versions: replica.state().snapshots().count(),
             })
         })
     }

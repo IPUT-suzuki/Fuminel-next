@@ -7,10 +7,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    Batch, Id, Op, Order,
-    snapshot::{Blob, Snapshot},
-};
+use crate::{Batch, Id, Op, Order};
 
 /// 項目の種類。
 ///
@@ -25,7 +22,7 @@ pub enum Field {
     Locked,
     Hidden,
     Pinned,
-    /// 消してあるが、お知らせの一覧から戻せる。付箋のような小さいものに使う。
+    /// ゴミ箱に移した時刻（1970年からのミリ秒）。章かフォルダに付けると、中のものもゴミ箱に入る。
     Trashed,
     /// 作品が完結している。
     Done,
@@ -107,9 +104,6 @@ impl Default for Paragraph {
 pub struct State {
     pub(crate) fields: BTreeMap<(Id, Field), Value>,
     pub(crate) paragraphs: BTreeMap<Id, Paragraph>,
-    pub(crate) snapshots: BTreeMap<Id, Arc<Snapshot>>,
-    /// バージョンの中の文。
-    pub(crate) blobs: BTreeMap<u64, Arc<Blob>>,
     /// 話ごとの段落の並び。`paragraphs` から作る。
     #[serde(skip)]
     pub(crate) lines: BTreeMap<Id, BTreeSet<(Order, Id)>>,
@@ -150,6 +144,23 @@ impl State {
         self.flag(id, Field::Erased)
     }
 
+    /// ゴミ箱に移した時刻。入っている章ごと移したものには無い。
+    pub fn trashed(&self, id: Id) -> Option<u64> {
+        self.place(id)?;
+        self.number(id, Field::Trashed)
+    }
+
+    /// そのものか、入っている章かフォルダが、ゴミ箱にある。
+    pub fn in_trash(&self, id: Id) -> bool {
+        let mut each = std::iter::once(id).chain(self.holders(id));
+        each.any(|id| self.trashed(id).is_some())
+    }
+
+    /// ゴミ箱に移したものと、その時刻。
+    pub fn trash(&self) -> impl Iterator<Item = (Id, u64)> {
+        self.ids().filter_map(|id| Some((id, self.trashed(id)?)))
+    }
+
     /// 項目を1つでも持つもの。
     pub(crate) fn ids(&self) -> impl Iterator<Item = Id> {
         let mut last = None;
@@ -158,12 +169,6 @@ impl State {
             last = Some(*id);
             new.then_some(*id)
         })
-    }
-
-    pub(crate) fn fields_of(&self, id: Id) -> impl Iterator<Item = Field> {
-        let fields = self.fields.range((id, Field::Place)..);
-        let own = fields.take_while(move |((each, _), _)| *each == id);
-        own.map(|((_, field), _)| *field)
     }
 
     /// 中にあるものすべて。並び順に返す。
@@ -186,7 +191,7 @@ impl State {
             .collect()
     }
 
-    /// `id` の中にあるものすべて。フォルダなら、その中のフォルダの中も。`id` は入れない。
+    /// `id` の中にあるものすべて。フォルダなら、その中のフォルダの中も。`id` と、別にゴミ箱に移したものは入れない。
     pub(crate) fn inside(&self, id: Id) -> Vec<Id> {
         let children = self.children();
         // 2台が互いの中に移すと、輪になる。
@@ -195,7 +200,8 @@ impl State {
         while let Some(id) = found.get(at).copied() {
             for parent in [Parent::Node(id), Parent::Folder(id)] {
                 let ids = children.get(&parent).into_iter().flatten();
-                let new: Vec<Id> = ids.filter(|id| !found.contains(id)).copied().collect();
+                let new = ids.filter(|id| !found.contains(id) && self.trashed(**id).is_none());
+                let new: Vec<Id> = new.copied().collect();
                 found.extend(new);
             }
             at += 1;
@@ -236,7 +242,7 @@ impl State {
         self.paragraphs.get(&id)
     }
 
-    /// 項目と段落の、すべての文。バージョンの中は含まない。
+    /// 項目と段落の、すべての文。ゴミ箱の中も含む。
     pub fn texts(&self) -> impl Iterator<Item = &str> {
         let fields = self.fields.values().filter_map(|value| match value {
             Value::Text(text) => Some(&**text),
@@ -274,6 +280,9 @@ impl State {
                     Some(value) => self.fields.insert((*id, *field), value.clone()),
                     None => self.fields.remove(&(*id, *field)),
                 };
+                if (*field, value) == (Field::Trashed, &None) {
+                    self.let_out(*id);
+                }
             }
             Op::Write {
                 id,
@@ -292,24 +301,6 @@ impl State {
                 self.write(*id, *of, number(*base), new);
             }
             Op::Delete(id) => self.delete(*id),
-            Op::Keep { id, why, at } => {
-                if !self.snapshots.contains_key(id) {
-                    let now = self.clone();
-                    self.keep(*id, &now, by, *why, *at);
-                }
-            }
-            Op::Restore { version, only } => {
-                if let Some(from) = self.at_version(*version) {
-                    self.restore(&from, *only, (by, seq));
-                }
-            }
-            Op::Undelete { id, from, blobs } => {
-                let blob = |key| blobs.iter().find(|(each, _)| *each == key);
-                let from = from.open(|key| blob(key).map(|(_, blob)| blob));
-                self.restore(&from, Some(*id), (by, seq));
-            }
-            Op::Forget(id) => self.forget(*id),
-            Op::Carry(id, snapshot, blobs) => self.carry(*id, snapshot, blobs),
         }
     }
 
@@ -320,21 +311,22 @@ impl State {
         }
     }
 
-    pub(crate) fn erase(&mut self, id: Id) {
+    fn erase(&mut self, id: Id) {
         self.fields.retain(|(each, _), _| *each != id);
         self.clear(id);
         self.fields.insert((id, Field::Erased), Value::Flag(true));
     }
 
     /// 話や付箋の文を、すべて消す。
-    pub(crate) fn clear(&mut self, of: Id) {
+    fn clear(&mut self, of: Id) {
         for (_, paragraph) in self.lines.remove(&of).into_iter().flatten() {
             self.paragraphs.remove(&paragraph);
         }
     }
 
-    /// 無い章に話を、無いフォルダに資料を入れる。入れたものが見えなくならないように、章かフォルダを戻す。
-    pub(crate) fn revive(&mut self, parent: &Parent) {
+    /// 無い章に話を、無いフォルダに資料を入れる。入れたものが見えなくならないように、章かフォルダを戻す。ゴミ箱に
+    /// あれば、ゴミ箱から出す。
+    fn revive(&mut self, parent: &Parent) {
         let (id, place) = match parent {
             Parent::Node(chapter) => (*chapter, Parent::Root),
             Parent::Folder(folder) => (*folder, Parent::Materials),
@@ -348,6 +340,37 @@ impl State {
             let place = Value::Place(place, Order::default());
             self.fields.insert((id, Field::Place), place);
         }
+        let all: Vec<Id> = self.holders(id).into_iter().chain([id]).collect();
+        for id in &all {
+            self.fields.remove(&(*id, Field::Trashed));
+        }
+        // 先に別にゴミ箱に移してあり、入っていたフォルダがもう無いことがある。
+        all.into_iter().for_each(|id| self.let_out(id));
+    }
+
+    /// ゴミ箱から戻したものの入っている章かフォルダが、無いかゴミ箱にあれば、その外の終わりに出す。
+    fn let_out(&mut self, id: Id) {
+        let Some((parent, order)) = self.place(id) else {
+            return;
+        };
+        let gone = |holder: Id| self.place(holder).is_none() || self.in_trash(holder);
+        if !parent.holder().is_some_and(gone) {
+            return;
+        }
+        let out = match parent {
+            Parent::Folder(_) => Parent::Materials,
+            _ => Parent::Root,
+        };
+        let children = self.children();
+        let last = children.get(&out).and_then(|ids| self.place(*ids.last()?));
+        // どの端末でも同じ場所になるように、乱数は使わない。
+        let next = last.and_then(|(_, last)| last.next());
+        let order = next.unwrap_or_else(|| order.clone());
+        if out == Parent::Root {
+            self.fields.insert((id, Field::Episode), Value::Flag(true));
+        }
+        let place = Value::Place(out, order);
+        self.fields.insert((id, Field::Place), place);
     }
 
     /// 段落を書く。`base` は、書いた人が見ていた段落の番号。
@@ -367,6 +390,22 @@ impl State {
             (None, Some(new)) => self.put(id, new),
             (None, None) => {}
         }
+    }
+
+    /// 作品の中身が同じか。最後に書いた端末は比べない。
+    pub(crate) fn is_same(&self, other: &State) -> bool {
+        let fields = |state: &State| -> Vec<_> {
+            let fields = state.fields.iter();
+            let kept = fields.filter(|((_, field), _)| *field != Field::Erased);
+            kept.map(|(key, value)| (*key, value.clone())).collect()
+        };
+        fields(self) == fields(other) && self.written() == other.written()
+    }
+
+    /// 書いた端末を除いた、すべての段落。
+    pub(crate) fn written(&self) -> Vec<(Id, Id, &Order, &str)> {
+        let all = self.paragraphs.iter();
+        all.map(|(id, p)| (*id, p.of, &p.order, &*p.text)).collect()
     }
 
     pub(crate) fn put(&mut self, id: Id, paragraph: Paragraph) {

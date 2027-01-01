@@ -20,13 +20,13 @@
 | 右のサイドバーの空のときの文 | `shell.rs` `right` | 対応済み | `PanelNote` |
 | サイドバーの幅を変える境目 | `shell.rs` `handles` | 対応済み | `ResizeHandle` |
 | 保存状態の札と、鼓動する丸 | `status.rs` `badge` | 対応済み | `Badge`・`StatusDot` |
-| 左下に浮かべるお知らせの札（承認の頼み、オフライン、オンラインのほうが進んでいた、作品が消された、ロック、ログイン切れ、容量、知らない端末、話や付箋を消した直後の「元に戻す」など） | `notices.rs` `floating` | 対応済み | `Alert`・`Button` |
+| 左下に浮かべるお知らせの札（承認の頼み、オフライン、オンラインのほうが進んでいた、作品が消された、ロック、ログイン切れ、容量、知らない端末、ゴミ箱に移されたなど） | `notices.rs` `floating` | 対応済み | `Alert`・`Button` |
 | 帯のベルに重ねる丸 | `notices.rs` `dot` | 対応済み | `StatusDot` |
 | お知らせの一覧の見出し、ボタン、空のときの文 | `notices.rs` `panel` | 対応済み | `PanelHeading`・`Button`・`PanelNote` |
 | お知らせの一覧の、1件ずつの並べ方 | `notices.rs` `panel` | 対象外 | このアプリだけの配置。`NotificationStack` と `NotificationBell` は、件ごとのボタンを置けない |
 | 新しい端末を承認する窓 | `notices.rs` `approval`・`dialog` | 対応済み | `Dialog`・`OTPInput`・`Loader`・`Button` |
 | 本棚の題の横の、Fuminel の印 | `shell.rs` `top_left`、`logo.rs` `mark` | 対象外 | このアプリだけの絵 |
-| 作品・章・話・資料・バージョンを消すか、バージョンに戻すかを確かめる窓、作品名を入力する欄、「二度と表示しない」 | `shell.rs` `delete_dialog` | 対応済み | `Dialog`・`Button`・`form::Input`・`form::Checkbox` |
+| ゴミ箱に移すか、完全に消すか、作品を消すかを確かめる窓、作品名を入力する欄、「二度と表示しない」 | `shell.rs` `delete_dialog` | 対応済み | `Dialog`・`Button`・`form::Input`・`form::Checkbox` |
 | 帯・サイドバー・執筆面・下のバーの配置と、本棚・設定の面の枠 | `shell.rs` `render`、`frame.rs` | 対象外 | このアプリだけの配置 |
 
 ## ログインと復元コード（`crates/app`）
@@ -93,8 +93,10 @@
 |---|---|---|---|
 | 検索欄 | `render` | 対応済み | `SearchField` |
 | 「目次」「資料」の見出しと、足すボタン | `render`。ボタンは `outline.rs`・`materials.rs` の `render` | 対応済み | `PanelHeading`・`IconButton` |
-| 章・話・フォルダ・資料の行、字下げと丸い線 | `item_row`・`lined` | 対応済み | `ListRow`・`ListRow::tree_line` |
-| 行の「・・・」と右クリックのメニュー | `item_row`・`item_menu`。片方だけの項目は `outline.rs`・`materials.rs` の `menu` | 対応済み | `IconButton`・`PopupMenu`。話と資料の行では、選んでいる行と狭い窓のほかは `ListRow` の `trailing_on_hover` で出す。右クリックは `ListRow` の `on_menu`、横に開く分は `PopupMenuItem` の `submenu` |
+| 章・話・フォルダ・資料の行、字下げ、開け閉めの矢印と印 | `item_row`・`base_row` | 対応済み | `ListRow` |
+| 入れ物の中身に沿う縦の線（選んでいる所は濃くする） | `guide_lines`・`Guides` | 仮実装 | `ListRow::tree_line` は曲がる線だけで、色も変えられない |
+| 「テンプレート」やゴミ箱の区分の間の、薄い線 | `divider` | 仮実装 | 未作成 |
+| 行の「・・・」と右クリックのメニュー | `item_row`・`item_menu`。片方だけの項目は `outline.rs`・`materials.rs` の `menu` | 対応済み | `IconButton`・`PopupMenu`。選んでいる行と狭い窓のほかは、カーソルを乗せている間だけ見せる（`menu_button`。`ListRow` の `trailing_on_hover` は、乗せたままキーを押すと吹き出しが残るので使わない）。右クリックは `ListRow` の `on_menu`、横に開く分は `PopupMenuItem` の `submenu` |
 | ピン留め・ロックの印 | `marks` | 対応済み | `IconButton`（`IconButtonSize::Sm`） |
 | 「ピン留め済み」と「テンプレート」（資料だけ）の見出しと行 | `render`・`rows` | 対応済み | `PanelHeading`・`ListRow`・`IconButton` |
 | 名前を変える欄 | `rename.rs` `Rename::field` | 対応済み | 名前のあった所に出す `InlineField`。中の入力は `TextInput` |
@@ -103,18 +105,17 @@
 | 何も無いとき・当たりが無いときの文 | `render` | 対応済み | `PanelNote` |
 | 資料のページの画像と、読めるまでの枠と文 | `images.rs` `draw` | 対象外 | 画像は `canvas` に描く。見えた所だけを読むため |
 
-## バージョン（`crates/app/src/versions.rs`）
+## ゴミ箱（`crates/app/src/trash.rs`）
 
 | 場所 | コード | 状態 | egpui の部品・理由 |
 |---|---|---|---|
-| 「今のバージョンを残す」 | `render` | 対応済み | `ListRow` |
-| 見出しと、1つも無いときの文 | `render` | 対応済み | `PanelHeading`・`PanelNote` |
-| バージョンの行と、行の「・・・」と右クリックのメニュー | `version_row`・`menu` | 対応済み | `ListRow`・`IconButton`・`PopupMenu` |
-| 行の下の、残したわけ | `version_row` | 対象外 | このアプリだけの配置 |
-| 中の章・話・資料の行 | `inside` | 対応済み | `ListRow` |
-| 話や資料を読む面の、「閉じる」「この話だけ戻す」のボタン | `reader` | 対応済み | `Button` |
-| 読む面の、資料の中身 | `read`・`reader` | 対応済み | `PageEditor`（読むだけ） |
-| 話や資料を読む面の配置と、話の文 | `reader` | 対象外 | このアプリだけの配置 |
+| 左の一覧の行と、行の「・・・」と右クリックのメニュー。見た目は目次・資料と同じ | `row`・`menu`、`tree.rs` `base_row` | 対応済み | `ListRow`・`IconButton`・`PopupMenu` |
+| 一番上の「30日たつと自動で削除」と、すべて元に戻す・空にするボタン | `render` | 対応済み | `PanelHeading`・`IconButton` |
+| 左の一覧の、目次・資料・プラグインの見出しとメニュー | `section` | 対応済み | `PanelHeading`・`IconButton` |
+| 何も無いときの文 | `render` | 対応済み | `PanelNote` |
+| 読む面の、「閉じる」「元に戻す」「完全に削除」のボタン | `page` | 対応済み | `Button` |
+| 読む面の、話と付箋の中身 | `read`・`body` | 対応済み | `TextInput`（読むだけ） |
+| 読む面の、資料の中身 | `read`・`body` | 対応済み | `PageEditor`（読むだけ） |
 
 ## 執筆面（`crates/app`）
 
@@ -156,9 +157,6 @@
 | 検索欄の下の束 | `shelf.rs` `pile` | 対応済み | `StickyNotePile` |
 | 一覧の付箋 | `shelf.rs` `render` | 対応済み | `StickyNote` |
 | 一覧の空のときの文 | `shelf.rs` `render` | 対応済み | `PanelNote` |
-| お知らせの一覧に出す、消した付箋の行と、戻すボタン | `bin.rs` | 対応済み | `ListRow`・`IconButton` |
-| 消した付箋の行の色見本 | `bin.rs` | 対応済み | `StickyNoteSwatch` |
-| 消した付箋の見出し | `bin.rs` | 対応済み | `PanelHeading` |
 
 ## Web 版の入口（`apps/web`）
 

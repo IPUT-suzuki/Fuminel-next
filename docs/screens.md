@@ -126,7 +126,7 @@ flowchart TD
 
 ## 本棚・執筆面・設定
 
-枠は `crates/app/src/shell.rs`。左の帯は、上が作品の中（執筆、資料、バージョン、プラグイン）、下が作品の外（お知らせ、本棚、設定）。カーソルを乗せると、ボタンの名前を吹き出しで出す。
+枠は `crates/app/src/shell.rs`。左の帯は、上に作品の中（執筆、資料、プラグイン）、下にゴミ箱と、作品の外（お知らせ、本棚、設定）が並ぶ。ゴミ箱は、作品を開いている間だけ出る。カーソルを乗せると、ボタンの名前を吹き出しで出す。
 
 ```mermaid
 flowchart LR
@@ -145,19 +145,15 @@ flowchart LR
     text -->|目次の「章を追加」「話を追加」| text
     text <-->|左右に分割| split[分割]
     text -->|右クリック・…| menus[章・話・タブのメニュー]
-    menus -->|削除| delete[確かめる窓]
-    delete -->|削除する| deleted[消したお知らせ]
-    menus -->|削除（窓を出さないとき）| deleted
-    deleted -->|元に戻す| text
-    text <-->|帯のバージョン| versions[バージョンの一覧]
-    versions -->|話か資料を選ぶ| read[読む面]
+    menus -->|ゴミ箱に移動| delete[確かめる窓]
+    text -->|付箋の×| delete
+    delete -->|ゴミ箱に移動・やめる| text
+    text <-->|帯のゴミ箱| trash[ゴミ箱の一覧]
+    trash -->|話・資料・付箋を選ぶ| read[読む面]
+    trash -->|元に戻す| trash
+    trash -->|完全に削除・空にする| erase[確かめる窓]
+    erase -->|完全に削除・やめる| trash
     read -->|閉じる| text
-    read -->|この話だけ戻す| restore[確かめる窓]
-    versions -->|作品ごと戻す| restore
-    restore -->|戻す| text
-    versions -->|削除| forget[確かめる窓]
-    text -->|付箋の×| removed[付箋を消したお知らせ]
-    removed -->|元に戻す| text
     text <-->|帯の資料| materials[資料の一覧]
     materials -->|「フォルダを追加」・フォルダを開け閉め| materials
     materials -->|資料かテンプレートを開く・空の資料を足す| page[資料のページ]
@@ -169,7 +165,8 @@ flowchart LR
     page -->|/| put[入れるものの一覧]
     page -->|選んだ字の帯のリンク| link[リンク先を選ぶ窓]
     page -->|リンク| page
-    materials -->|削除| deleted
+    materials -->|ゴミ箱に移動| delete
+    materials -->|テンプレートの「削除」| erase
     text <-->|帯の付箋| notes[付箋の一覧]
     text <-->|右上のボタン| right[右のサイドバー]
   end
@@ -199,7 +196,7 @@ flowchart LR
 | <img src="screens/shelf-work-menu.png" width="420" alt="作品のメニュー"> | **作品のメニュー**（`shelf-work-menu`）<br>コード：`library.rs`<br><br>題名を変更、完結にする、削除（`shelf-delete` へ）。 |
 | <img src="screens/shelf-sort-menu.png" width="420" alt="並べ替え"> | **並べ替え**（`shelf-sort-menu`）<br>コード：`library.rs`<br><br>更新日時、題名、文字数。 |
 | <img src="screens/shelf-list.png" width="420" alt="一覧"> | **一覧**（`shelf-list`）<br>コード：`library.rs`<br><br>フォルダの表示と切り替える。 |
-| <img src="screens/shelf-delete.png" width="420" alt="作品を消す窓"> | **作品を消す窓**（`shelf-delete`）<br>コード：`shell.rs` `delete_dialog`<br><br>作品名を入力すると、「削除する」を押せる。クラウドを使っていてオフラインなら、欄の代わりにわけを出し、押せない。すべての端末とクラウドから消え、元に戻せない。 |
+| <img src="screens/shelf-delete.png" width="420" alt="作品を消す窓"> | **作品を消す窓**（`shelf-delete`）<br>コード：`shell.rs` `delete_dialog`<br><br>作品名を入力すると、「削除する」を押せる。クラウドを使っていてオフラインなら、欄の代わりにわけを出し、押せない。ゴミ箱の中身も含めて、すべての端末とクラウドから消え、元に戻せない。 |
 
 ### 執筆面
 
@@ -210,20 +207,18 @@ flowchart LR
 | <img src="screens/desk-marking.png" width="420" alt="字を選ぶ"> | **字を選ぶ**（`desk-marking`）<br>コード：`editor/marking.rs` `render_buttons`<br><br>本文の字を選ぶと、「ルビ」「傍点」が出る。指では、長押しすると漢字・ひらがな・カタカナの続きを選び、そのまま動かすと延びる。「ルビ」で `desk-ruby` へ。「傍点」は、もう付いていれば外す。いくつもの段落を選ぶと、ルビは付けられない。ロックした話では出ない。 |
 | <img src="screens/desk-ruby.png" width="420" alt="ルビを書く"> | **ルビを書く**（`desk-ruby`）<br>コード：`editor/marking.rs` `render_reading`<br><br>Enter か「付ける」で付き、本文に戻る。Esc か外を押すとやめる。もうルビがあれば、その字が入っていて、「外す」も出る。 |
 | <img src="screens/desk-marked.png" width="420" alt="ルビと傍点の付いた本文"> | **ルビと傍点の付いた本文**（`desk-marked`）<br>コード：fuminel-egpui `ruby`・`TextInput::ruby`、`typeset.rs`<br><br>本文には `｜朝《あさ》`・`《《港》》` の形で残し、画面では記号を出さない。この形で打つか貼り付けても付き、コピーするとこの形になる。字数には、記号とルビを数えない。 |
-| <img src="screens/desk-chapter-menu.png" width="420" alt="章のメニュー"> | **章のメニュー**（`desk-chapter-menu`）<br>コード：`outline.rs`<br><br>話を追加、名前を変更、ロック、ピン留め、削除。 |
-| <img src="screens/desk-episode-menu.png" width="420" alt="話のメニュー"> | **話のメニュー**（`desk-episode-menu`）<br>コード：`outline.rs`、`tree.rs` `item_menu`<br><br>分割して移動、名前を変更、章へ移動、ロック、ピン留め、削除。 |
+| <img src="screens/desk-chapter-menu.png" width="420" alt="章のメニュー"> | **章のメニュー**（`desk-chapter-menu`）<br>コード：`outline.rs`<br><br>話を追加、名前を変更、ロック、ピン留め、ゴミ箱に移動（`desk-delete` へ）。 |
+| <img src="screens/desk-episode-menu.png" width="420" alt="話のメニュー"> | **話のメニュー**（`desk-episode-menu`）<br>コード：`outline.rs`、`tree.rs` `item_menu`<br><br>分割して移動、名前を変更、章へ移動、ロック、ピン留め、ゴミ箱に移動（`desk-delete` へ）。 |
 | <img src="screens/desk-tab-menu.png" width="420" alt="タブのメニュー"> | **タブのメニュー**（`desk-tab-menu`）<br>コード：`desk.rs`<br><br>右に分割して移動・コピー、閉じる。 |
 | <img src="screens/desk-split.png" width="420" alt="分割"> | **分割**（`desk-split`）<br>コード：`desk.rs`<br><br>左右に別の話を並べる。 |
 | <img src="screens/desk-right.png" width="420" alt="右のサイドバー"> | **右のサイドバー**（`desk-right`）<br>コード：`shell.rs` `right`<br><br>いまは中身が無い。 |
-| <img src="screens/desk-delete.png" width="420" alt="話を消す窓"> | **話を消す窓**（`desk-delete`）<br>コード：`shell.rs` `delete_dialog`<br><br>章・話・資料のメニューの「削除」で出る。「二度と表示しない」を選んで消すと、その端末では次から出さずに消す。設定の「表示」の「消す前に確かめる」で、また出すようにできる。 |
-| <img src="screens/desk-deleted.png" width="420" alt="話を消したお知らせ"> | **話を消したお知らせ**（`desk-deleted`）<br>コード：`notices.rs` `offer_back`<br><br>章・話・資料を消すと、8秒だけ出る。「元に戻す」で戻る。バージョンには残らない。 |
-| <img src="screens/desk-versions.png" width="420" alt="バージョン"> | **バージョン**（`desk-versions`）<br>コード：`versions.rs`<br><br>帯のバージョンのボタンで開け閉めする。「今のバージョンを残す」で、いまの作品を丸ごと残す。オフラインで書いている間にオンラインのほうが進んでいたら、書いた分が自動で入る。行を押すと、中の章と話と資料が並び、話か資料を選ぶと `desk-version-read` へ。 |
-| <img src="screens/desk-version-read.png" width="420" alt="バージョンの中の話を読む"> | **バージョンの中の話を読む**（`desk-version-read`）<br>コード：`versions.rs` `reader`<br><br>執筆面の代わりに出る。「この話だけ戻す」で `desk-version-restore` へ。ロックした話は戻せない。 |
-| <img src="screens/desk-version-menu.png" width="420" alt="バージョンのメニュー"> | **バージョンのメニュー**（`desk-version-menu`）<br>コード：`versions.rs` `menu`<br><br>「作品ごと戻す」で、`desk-version-restore` で確かめてから、あとから足した話も無くして、その時のままに戻す。ロックした話は、いまのまま残す。「削除」で `desk-version-delete` へ。 |
-| <img src="screens/desk-version-restore.png" width="420" alt="バージョンに戻す窓"> | **バージョンに戻す窓**（`desk-version-restore`）<br>コード：`shell.rs` `delete_dialog`<br><br>「戻す」で、いまの中身を消して戻し、執筆面に出す。 |
-| <img src="screens/desk-version-delete.png" width="420" alt="バージョンを消す窓"> | **バージョンを消す窓**（`desk-version-delete`）<br>コード：`shell.rs` `delete_dialog`<br><br>「削除する」で、そのバージョンだけが消える。 |
-| <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダを開くと、中のフォルダや資料が丸みのある線でつながる。字下げは目次と同じく1階層につき18px。どちらも、最後に押したフォルダか、選んでいる資料と同じフォルダの中に足す。一覧の下の空いた所を押してからなら、フォルダの外に足す。資料もフォルダも、行をつかんで並べ替えたり、ほかのフォルダに入れたりできる。<br><br>資料を足すときは、名前を付けてから中身を書く。テンプレートがあれば、どれから始めるかを先に選ぶ（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料と同じ画面で直せる。直しても、作った資料は変わらない。 |
-| <img src="screens/desk-material-menu.png" width="420" alt="資料のメニュー"> | **資料のメニュー**（`desk-material-menu`）<br>コード：`materials.rs` `menu`<br><br>分割して移動、名前を変更、フォルダへ移動、ロック、ピン留め、テンプレートにする、削除。フォルダにロックを掛けると、中の資料すべてを書き換えられなくなる。フォルダのメニューでは、分割して移動の代わりに、「一覧表で見る」（`material-table`）と、中に資料かフォルダを足すことができる。フォルダの行を執筆面へ引いても、一覧表が開く。フォルダを消すと、中にあるものもすべて消える。テンプレートのメニューは、「これで資料を作る」、名前を変更、削除。 |
+| <img src="screens/desk-delete.png" width="420" alt="ゴミ箱に移す窓"> | **ゴミ箱に移す窓**（`desk-delete`）<br>コード：`shell.rs` `delete_dialog`<br><br>章・話・資料・フォルダのメニューの「ゴミ箱に移動」で出る。「二度と表示しない」を選ぶと、その端末では次から出さずに移す。設定の「表示」の「ゴミ箱に移す前に確かめる」で、また出すようにできる。 |
+| <img src="screens/desk-trash.png" width="420" alt="ゴミ箱"> | **ゴミ箱**（`desk-trash`）<br>コード：`trash.rs`<br><br>帯のゴミ箱のボタンで開け閉めする。目次・資料・プラグインに分けて、移したものが、残りの日数と一緒に並ぶ。執筆面はそのまま残る。章とフォルダは、押すと開け閉めできる。行と見出しの「…」で、元に戻すか、完全に消す。一番上のボタンで、すべて元に戻すことと、ゴミ箱を空にすることができる。30日たったものは、同期が済んでいるときに自動で消える。<br><br>章とフォルダは、中のものごと戻る。話や資料だけを戻すと、元の章やフォルダに入る。それがもう無いか、ゴミ箱にあれば、その外に出る。 |
+| <img src="screens/desk-trash-read.png" width="420" alt="ゴミ箱の中の話を読む"> | **ゴミ箱の中の話を読む**（`desk-trash-read`）<br>コード：`trash.rs` `page`<br><br>話・資料・付箋を選ぶと、執筆面の代わりに、読むだけの中身が出る。「閉じる」か、戻すか消すかすると、執筆面に戻る。狭い窓では、一覧を閉じて出す。 |
+| <img src="screens/desk-trash-menu.png" width="420" alt="ゴミ箱のメニュー"> | **ゴミ箱のメニュー**（`desk-trash-menu`）<br>コード：`trash.rs` `menu`<br><br>右クリックか「…」で出る。元に戻す、完全に削除（`desk-trash-erase` へ）。 |
+| <img src="screens/desk-trash-erase.png" width="420" alt="完全に消す窓"> | **完全に消す窓**（`desk-trash-erase`）<br>コード：`shell.rs` `delete_dialog`<br><br>完全に削除するときと、空にするときに、必ず出る。元に戻せない。 |
+| <img src="screens/desk-materials.png" width="420" alt="資料"> | **資料**（`desk-materials`）<br>コード：`materials.rs`、`tree.rs`<br><br>帯の資料のボタンで開け閉めする。「資料」の右に「フォルダを追加」「資料を追加」が並ぶ。フォルダは、矢印と印の形で開け閉めを示し、開くと、矢印の真下から中身の終わりまで縦の線が通る。選んでいるものの入ったフォルダの線は濃くなる。字下げは1階層につき12px。目次もゴミ箱も同じ。どちらも、最後に押したフォルダか、選んでいる資料と同じフォルダの中に足す。一覧の下の空いた所を押してからなら、フォルダの外に足す。資料もフォルダも、行をつかんで並べ替えたり、ほかのフォルダに入れたりできる。<br><br>資料を足すときは、名前を付けてから中身を書く。テンプレートがあれば、どれから始めるかを先に選ぶ（`material-new`）。押した資料は、話と同じようにタブに開き、左右にも並べられる。下に並ぶテンプレートは全作品で共通。資料と同じ画面で直せる。直しても、作った資料は変わらない。 |
+| <img src="screens/desk-material-menu.png" width="420" alt="資料のメニュー"> | **資料のメニュー**（`desk-material-menu`）<br>コード：`materials.rs` `menu`<br><br>分割して移動、名前を変更、フォルダへ移動、ロック、ピン留め、テンプレートにする、ゴミ箱に移動。フォルダにロックを掛けると、中の資料すべてを書き換えられなくなる。フォルダのメニューでは、分割して移動の代わりに、「一覧表で見る」（`material-table`）と、中に資料かフォルダを足すことができる。フォルダの行を執筆面へ引いても、一覧表が開く。フォルダをゴミ箱に移すと、中にあるものも一緒に移る。テンプレートのメニューは、「これで資料を作る」、名前を変更、削除。テンプレートはゴミ箱に入らないので、必ず窓で確かめてから完全に消す。 |
 | <img src="screens/material-new.png" width="420" alt="新しい資料の始め方"> | **新しい資料の始め方**（`material-new`）<br>コード：`materials.rs` `menu`<br><br>テンプレートがあるときに「資料を追加」を押すと出る。「空の資料」か、写したいテンプレートを選ぶ。 |
 | <img src="screens/material-page.png" width="420" alt="資料のページ"> | **資料のページ**（`material-page`）<br>コード：`paper.rs`、`title.rs`<br><br>いつも横書き。見た目は、設定の「表示」に関わらない。一番上に、話と同じく資料の名前が出る。行ごとに種類があり、「/」か、行の頭の `# ` などで変える。行の左の印で並べ替え、押すとメニューが出る。字を選ぶと、太字・取り消し線・色・リンクの帯が出る。画像は、「/」から選ぶと、ファイルを選ぶ窓が開く。 |
 | <img src="screens/material-slash.png" width="420" alt="入れるものの一覧"> | **入れるものの一覧**（`material-slash`）<br>コード：egpui の `PageEditor`<br><br>「/」で出る。続けて打つと絞り込む。 |
@@ -232,8 +227,7 @@ flowchart LR
 | <img src="screens/material-table.png" width="420" alt="フォルダの一覧表"> | **フォルダの一覧表**（`material-table`）<br>コード：`table.rs`<br><br>フォルダの中の資料を、その中のフォルダの分も1つの表に並べる。列は、資料に入れた「項目」から自動でできる。見出しを押すと並べ替え、行を押すとその資料が開く。見せるだけで、表の中では書き換えられない。資料を直すと、すぐに変わる。 |
 | <img src="screens/desk-sticky.png" width="420" alt="付箋"> | **付箋**（`desk-sticky`）<br>コード：`plugins/sticky-notes`<br><br>プラグインをオンにすると、右端の束から引き出せる。 |
 | <img src="screens/desk-sticky-list.png" width="420" alt="付箋の一覧"> | **付箋の一覧**（`desk-sticky-list`）<br>コード：`plugins/sticky-notes`<br><br>帯の付箋のボタンで開く。 |
-| <img src="screens/desk-sticky-removed.png" width="420" alt="付箋を消したお知らせ"> | **付箋を消したお知らせ**（`desk-sticky-removed`）<br>コード：`notices.rs` `offer_back`<br><br>付箋の×で消すと、8秒だけ出る。「元に戻す」で、消す前の場所に戻る。 |
-| <img src="screens/desk-sticky-restore.png" width="420" alt="消した付箋の一覧"> | **消した付箋の一覧**（`desk-sticky-restore`）<br>コード：`plugins/sticky-notes/src/bin.rs`<br><br>帯のベルで開くお知らせの一覧の終わりに並ぶ。お知らせが消えたあとも、ここから戻せる。 |
+| <img src="screens/desk-sticky-trash.png" width="420" alt="付箋をゴミ箱に移す窓"> | **付箋をゴミ箱に移す窓**（`desk-sticky-trash`）<br>コード：`shell.rs` `delete_dialog`<br><br>付箋の×で出る。元に戻すと、前の場所に戻る。プラグインをオフにしていても、ゴミ箱で読んで、戻すことも消すこともできる。 |
 
 ### 設定
 
@@ -281,7 +275,7 @@ flowchart LR
 
 ## お知らせと、そこから開く窓
 
-本棚・執筆面・設定のどこでも、左下の、帯のベルの隣に浮かぶ（`crates/app/src/notices.rs`）。面の配置は動かさない。急ぐものから3つまで並べる。本棚や設定を出している間は、最後に開いていた作品のお知らせも出る。「バージョンを見る」は、その作品に戻ってから開く。
+本棚・執筆面・設定のどこでも、左下の、帯のベルの隣に浮かぶ（`crates/app/src/notices.rs`）。面の配置は動かさない。急ぐものから3つまで並べる。本棚や設定を出している間は、最後に開いていた作品のお知らせも出る。「コピーを開く」は、本棚や設定からでも、その作品を開く。
 
 出たお知らせは、閉じたものも済んだものも、帯のベルから開く一覧（`notice-list`）で見られる。まだわけが続いている間は、ベルに丸が付く（保存や同期ができないときは赤、ほかは青）。一覧は、端末とアカウントごとに新しい50件まで残る。
 
@@ -316,10 +310,9 @@ sequenceDiagram
 | <img src="screens/notice-approved.png" width="420" alt="承認しました"> | **承認しました**（`notice-approved`）<br>コード：`Stage::Approved`<br><br>新しい端末は本棚へ進む。 |
 | <img src="screens/notice-approve-failed.png" width="420" alt="承認できませんでした"> | **承認できませんでした**（`notice-approve-failed`）<br>コード：`Stage::Failed`<br><br>新しい端末がやめた、切れた、番号を間違えすぎた。 |
 | <img src="screens/notice-joined.png" width="420" alt="知らない端末が加わった"> | **知らない端末が加わった**（`notice-joined`）<br>コード：`notices.rs` `cloud_alerts`<br><br>「自分の端末です」で済み、一覧に残る。 |
-| <img src="screens/notice-aside.png" width="420" alt="オンラインのほうが進んでいた"> | **オンラインのほうが進んでいた**（`notice-aside`）<br>コード：`notices.rs` `set_aside`<br><br>オフラインで書いている間に、ほかの端末が同じ作品を書き進めていて、つながったときに出る。執筆面はオンラインの中身になる。「バージョンを見る」で `notice-versions` へ。 |
-| <img src="screens/notice-versions.png" width="420" alt="オフラインで書いた分のバージョン"> | **オフラインで書いた分のバージョン**（`notice-versions`）<br>コード：`versions.rs`<br><br>オフラインで書いた作品が、丸ごと1つ残る。自動のものは、新しい20個まで残す。 |
+| <img src="screens/notice-copy.png" width="420" alt="オンラインのほうが進んでいた"> | **オンラインのほうが進んでいた**（`notice-copy`）<br>コード：`notices.rs` `gather`、`library.rs` `take_copy`<br><br>オフラインで書いている間に、ほかの端末が同じ作品を書き進めていて、つながったときに出る。執筆面はオンラインの中身になり、オフラインで書いた分は、作品丸ごとのコピーとして本棚に並ぶ。「コピーを開く」で、その作品を開く。 |
 | <img src="screens/notice-list.png" width="420" alt="お知らせの一覧"> | **お知らせの一覧**（`notice-list`）<br>コード：`notices.rs` `panel`<br><br>帯のベルで開け閉めする。上が、まだわけが続いているもの。ボタンは札と同じ。下が、済んだもの。一覧で見たお知らせは、札では出し直さない。 |
-| <img src="screens/notice-offline.png" width="420" alt="つながっていない"> | **つながっていない**（`notice-offline`）<br>コード：`status.rs`、`notices.rs` `gather`<br><br>お知らせが出て、右下の状態が「オフライン」になる。書いたものは端末に残り、つながると送る。その間にほかの端末が書き進めていたら、`notice-aside` へ。 |
+| <img src="screens/notice-offline.png" width="420" alt="つながっていない"> | **つながっていない**（`notice-offline`）<br>コード：`status.rs`、`notices.rs` `gather`<br><br>お知らせが出て、右下の状態が「オフライン」になる。書いたものは端末に残り、つながると送る。その間にほかの端末が書き進めていたら、`notice-copy` へ。 |
 
 右下の状態は、保存中、同期中、保存済み、オフライン、同期できません、保存できません。
 
@@ -355,6 +348,7 @@ sequenceDiagram
 | 読んだ QR はもう使えない | QR を読むのが遅かった | お知らせ | `notices.rs` `late` |
 | 復元コードが作り直された | ほかの端末で作り直した | お知らせの「自分でした」で済む | `notices.rs` `replaced` |
 | ロックされた | ほかの端末で、開いている話か資料をロックした | お知らせ | `notices.rs` `locked` |
+| ゴミ箱に移された | ほかの端末で、開いている話か資料をゴミ箱に移した | タブを閉じて、お知らせ | `notices.rs` `trashed` |
 | 本棚か作品を開けなかった | 端末に残したものを読めない | お知らせに、わけ。作品は、もう一度押すと読み直す | `library.rs` `trouble`、`notices.rs` `gather` |
 | この端末に保存できない | 端末の空きが無い、書きかけを控えられない、新しい Fuminel が残したものを読めないなど | お知らせと、右下の「保存できません」。閉じる前に確かめる | `notices.rs` `failed` |
 | 資料に画像を足せない | 画像でないファイル、縮めても 8 MB を超える、クラウドの容量がいっぱい、端末に残せないなど | お知らせに、わけ。もう一度画像を足すと消える | `paper.rs` `pick_image`、`notices.rs` `gather` |

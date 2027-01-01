@@ -18,8 +18,6 @@ pub struct Note {
     /// しまっている間も、出したときに戻る場所として残す。
     pub position: Point<Pixels>,
     pub stowed: Option<Stowed>,
-    /// 消してある。
-    pub trashed: bool,
 }
 
 const TONES: [(StickyNoteTone, &str); 5] = [
@@ -40,7 +38,6 @@ impl Note {
             text: item.text.into(),
             position: Point::default(),
             stowed: None,
-            trashed: item.trashed,
         };
         for (name, value) in item.data.split(' ').filter_map(|pair| pair.split_once('=')) {
             let parts: Vec<&str> = value.split(',').collect();
@@ -109,13 +106,11 @@ mod tests {
                     text: "海".into(),
                     position: point(px(12.25), px(-3.)),
                     stowed,
-                    trashed: true,
                 };
                 let again = Note::read(Item {
                     id: note.id,
                     text: note.text.to_string(),
                     data: note.data(),
-                    trashed: note.trashed,
                 });
                 assert_eq!(again, note);
             }

@@ -162,7 +162,6 @@ impl Board {
             text: "".into(),
             position,
             stowed,
-            trashed: false,
         };
         let Some(id) = self.items.add(&note.data(), cx) else {
             return;
@@ -216,19 +215,10 @@ impl Board {
         self.editable
     }
 
-    /// 消す。元に戻せるように、中身は残す。
+    /// ゴミ箱に移すように頼む。
     fn throw(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit(id, |note| note.trashed = true, cx);
-        self.items.set_trashed(id, true, cx);
         self.leave_field(id, window, cx);
-        self.raise(id, cx);
-    }
-
-    /// 消した付箋を、消す前の場所に戻す。
-    pub fn restore(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.edit(id, |note| note.trashed = false, cx);
-        self.items.set_trashed(id, false, cx);
-        self.raise(id, cx);
+        self.items.trash(id, cx);
     }
 
     /// 欄が画面から消えるので、焦点を残さない。
@@ -461,10 +451,8 @@ impl Board {
         }
         let touched = self.notes.borrow().iter().rev().find_map(|note| {
             let corner = inside(note.position, NOTE, self.room(cx));
-            (note.stowed.is_none()
-                && !note.trashed
-                && Bounds::new(corner, NOTE).contains(&position))
-            .then_some((note.id, position - corner))
+            (note.stowed.is_none() && Bounds::new(corner, NOTE).contains(&position))
+                .then_some((note.id, position - corner))
         });
         let Some((id, grip)) = touched else {
             return false;
@@ -604,7 +592,7 @@ impl Board {
                         div()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(
-                                IconButton::new("remove", Icon::new(IconName::X), "消す")
+                                IconButton::new("remove", Icon::new(IconName::X), "ゴミ箱に移動")
                                     .color(StickyNoteTone::ink())
                                     .on_click(cx.listener(move |board, _, window, cx| {
                                         board.throw(id, window, cx)
@@ -655,7 +643,7 @@ impl Render for Board {
         // 奥から、付箋、耳、束、つかんでいる付箋の順に重ねる。
         let mut layers: Vec<AnyElement> = notes
             .iter()
-            .filter(|note| note.stowed.is_none() && !note.trashed && held != Some(note.id))
+            .filter(|note| note.stowed.is_none() && held != Some(note.id))
             .map(|note| self.note(note, None, window, cx))
             .collect();
         for (id, ear) in self.ears(cx) {

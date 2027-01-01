@@ -87,23 +87,11 @@ fn come_back(server: &Server, replica: &mut Replica) {
     replica.set_aside(&before);
 }
 
-/// バージョンごとの、わけと、話 `of` の文。古いものを先に並べる。
-fn versions(replica: &Replica, of: Id) -> Vec<(Why, String)> {
-    let state = replica.state();
-    let mut versions: Vec<_> = state.snapshots().collect();
-    versions.sort_by_key(|(id, each)| (each.at, *id));
-    let text = |id| {
-        let inside = state.at_version(id).unwrap();
-        let texts: Vec<_> = inside
-            .paragraphs(of)
-            .map(|(_, p)| p.text.to_string())
-            .collect();
-        texts.join("\n")
-    };
-    versions
-        .into_iter()
-        .map(|(id, each)| (each.why, text(id)))
-        .collect()
+/// 取り分けた中身の、話 `of` の文。
+fn aside(replica: &mut Replica, of: Id) -> Option<String> {
+    let Aside { id, state } = replica.take_aside()?;
+    assert_ne!(id, 0);
+    Some(Replica::copy(1, state).text(of))
 }
 
 #[test]
@@ -137,7 +125,7 @@ fn different_paragraphs_come_together() {
     assert_eq!(a.state(), b.state());
 }
 
-/// どちらもつながっているときは、あとから届いたほうが残る。バージョンは作らない。
+/// どちらもつながっているときは、あとから届いたほうが残る。
 #[test]
 fn what_arrives_later_wins() {
     let (mut server, mut a, mut b) = pair("海\n空");
@@ -148,12 +136,11 @@ fn what_arrives_later_wins() {
     server.give(&mut b);
     assert_eq!(a.text(EPISODE), "青い海\n空\n川");
     assert_eq!(a.state(), b.state());
-    assert_eq!(a.state().snapshots().count(), 0);
 }
 
-/// 離れて書いている間にオンラインが進んでいたら、オンラインに合わせ、書いた分は丸ごとバージョンに移す。
+/// 離れて書いている間にオンラインが進んでいたら、オンラインに合わせ、書いた分は丸ごと取り分ける。
 #[test]
-fn what_was_written_away_goes_into_a_version() {
+fn what_was_written_away_is_set_aside() {
     for (sent, compacted) in [(false, false), (true, false), (false, true), (true, true)] {
         let (mut server, mut a, mut b) = pair("海\n空");
         type_text(&mut a, "海\n空\n山");
@@ -168,14 +155,13 @@ fn what_was_written_away_goes_into_a_version() {
         type_text(&mut b, "赤い海\n空\n川");
         come_back(&server, &mut b);
         assert_eq!(b.text(EPISODE), "海\n空\n山");
-        let written = [(Why::Offline, "赤い海\n空\n川".to_owned())];
-        assert_eq!(versions(&b, EPISODE), written);
-        while b.is_pending() {
-            server.take(&mut b);
-        }
+        // 同じ端末のほかの画面が取り分けても、同じ番号になる。
+        let mut tab = b.clone();
+        assert_eq!(b.aside.as_ref().unwrap().id, tab.take_aside().unwrap().id);
+        assert_eq!(aside(&mut b, EPISODE).as_deref(), Some("赤い海\n空\n川"));
+        assert!(!b.is_pending() && b.aside.is_none());
         server.give(&mut a);
         assert_eq!(a.state(), b.state());
-        assert_eq!(versions(&a, EPISODE), written);
         assert_eq!(b.confirmed, b.view);
     }
 }
@@ -199,81 +185,7 @@ fn what_was_written_away_goes_on_when_nothing_else_came() {
     type_text(&mut b, "青い海");
     server.take(&mut a);
     come_back(&server, &mut b);
-    assert!(!b.is_pending());
-    assert_eq!(b.state().snapshots().count(), 0);
-}
-
-/// 離れている間に自分で残したか消したバージョンは、書いた分がバージョンに移っても変わらない。
-#[test]
-fn versions_made_away_stay() {
-    let (mut server, mut a, mut b) = pair("海");
-    let old = b.keep();
-    server.take(&mut b);
-    server.give(&mut a);
-    type_text(&mut a, "青い海");
-    server.take(&mut a);
-    b.set_now(1);
-    b.forget(old);
-    type_text(&mut b, "赤い海");
-    b.keep();
-    b.set_now(2);
-    type_text(&mut b, "赤い海\n川");
-    come_back(&server, &mut b);
-    while b.is_pending() {
-        server.take(&mut b);
-    }
-    server.give(&mut a);
-    assert_eq!(a.state(), b.state());
-    let kept = [
-        (Why::Asked, "赤い海".to_owned()),
-        (Why::Offline, "赤い海\n川".to_owned()),
-    ];
-    assert_eq!(versions(&a, EPISODE), kept);
-}
-
-#[test]
-fn only_the_newest_versions_from_away_are_kept() {
-    let (mut server, mut a, mut b) = pair("海");
-    let asked = b.keep();
-    for turn in 1..=30 {
-        type_text(&mut a, &format!("青い海{turn}"));
-        server.take(&mut a);
-        b.set_now(turn);
-        type_text(&mut b, &format!("赤い海{turn}"));
-        come_back(&server, &mut b);
-        while b.is_pending() {
-            server.take(&mut b);
-        }
-        server.give(&mut a);
-    }
-    assert_eq!(a.state(), b.state());
-    let texts = versions(&a, EPISODE);
-    assert_eq!((texts.len(), &*texts[1].1), (21, "赤い海11"));
-    assert!(a.state().at_version(asked).is_some());
-    // 使っていない文は残さない。
-    assert!(a.state().blobs.len() <= 21);
-}
-
-/// 時計の遅れた端末が移したばかりの分も、いっぱいだからといって消さない。
-#[test]
-fn a_new_version_stays_even_when_the_clock_is_behind() {
-    let (mut server, mut a, mut b) = pair("海");
-    let mut late = Replica::new(3);
-    for turn in 1..=21 {
-        let writer = if turn == 21 { &mut late } else { &mut b };
-        server.give(writer);
-        type_text(&mut a, &format!("青い海{turn}"));
-        server.take(&mut a);
-        writer.set_now(if turn == 21 { 1 } else { 100 + turn });
-        type_text(writer, &format!("赤い海{turn}"));
-        come_back(&server, writer);
-        while writer.is_pending() {
-            server.take(writer);
-        }
-        server.give(&mut a);
-    }
-    let texts = versions(&a, EPISODE);
-    assert_eq!((texts.len(), &*texts[0].1), (20, "赤い海21"));
+    assert!(!b.is_pending() && b.aside.is_none());
 }
 
 #[test]
@@ -441,18 +353,8 @@ fn any_order_of_syncing_ends_in_the_same_state() {
                     type_text(replica, &text);
                     assert_eq!(replica.text(EPISODE), text, "種 {seed}");
                 }
-                5 if random(3) == 0 => {
-                    replica.keep();
-                }
-                5 => {
-                    let ids: Vec<Id> = replica.state().snapshots().map(|(id, _)| id).collect();
-                    match (ids.get(random(ids.len() + 1)), random(4)) {
-                        (Some(id), 0) => replica.forget(*id),
-                        (Some(id), 1) => replica.restore_version(*id, None),
-                        (Some(id), _) => replica.restore_version(*id, Some(EPISODE)),
-                        _ => {}
-                    }
-                }
+                5 if random(3) == 0 => replica.trash(EPISODE, 1),
+                5 => replica.untrash(EPISODE),
                 6 if random(3) == 0 => {
                     let locked = replica.state().locked(EPISODE);
                     replica.set(EPISODE, Field::Locked, Some(Value::Flag(!locked)));
@@ -565,7 +467,6 @@ fn a_cloud_that_went_back_is_filled_again() {
     server.take(&mut a);
     server.take(&mut b);
     server.give(&mut a);
-    a.keep();
     type_text(&mut a, "赤い海\n空");
     server.take(&mut a);
     server.give(&mut b);
@@ -580,34 +481,28 @@ fn a_cloud_that_went_back_is_filled_again() {
     server.give(&mut a);
     assert_eq!(a.state(), b.state());
     assert_eq!(a.text(EPISODE), "赤い海\n空\n山");
-    assert_eq!(versions(&a, EPISODE), [(Why::Asked, "赤い海".into())]);
 }
 
-/// ロックした本文も、バージョンも、消した印も、そのまま送り直す。何度直しても増えない。
+/// ロックした本文も、ゴミ箱の中のものも、消した印も、そのまま送り直す。何度直しても増えない。
 #[test]
 fn a_restart_keeps_everything() {
     let (mut server, mut a, mut b) = pair("海\n空");
     a.add(20, Parent::Root);
     a.edit(20, &[], "消す文");
-    a.keep();
     a.delete(20);
+    a.add(30, Parent::Root);
+    a.trash(30, 5);
+    a.add(31, Parent::Node(30));
+    a.trash(30, 7);
     a.set(EPISODE, Field::Locked, Some(Value::Flag(true)));
     type_text(&mut b, "赤い海\n空");
     while a.is_pending() {
         server.take(&mut a);
     }
     server.take(&mut b);
-    let look = |replica: &Replica| {
-        let state = replica.state();
-        let snapshots = state.snapshots.clone();
-        (
-            replica.text(EPISODE),
-            snapshots,
-            state.blobs.clone(),
-            state.fields.clone(),
-        )
-    };
+    let look = |replica: &Replica| (replica.text(EPISODE), replica.state().fields.clone());
     let before = look(&b);
+    assert!(b.state().in_trash(31));
     for _ in 0..3 {
         b.restart();
         let mut server = Server::default();
@@ -637,7 +532,7 @@ fn a_restart_sends_a_large_work_in_pieces() {
     assert_eq!((b.text(EPISODE), b.state()), (text, a.state()));
 }
 
-// --- バージョン ---
+// --- ゴミ箱 ---
 
 const CHAPTER: Id = 1;
 
@@ -667,140 +562,106 @@ fn settle(server: &mut Server, replicas: [&mut Replica; 2]) {
     assert_eq!(a.confirmed, a.view);
 }
 
-/// 消しても、バージョンは作らない。消した直後は、手元の写しから戻せる。
+/// 章は中の話ごと移り、戻る。先に別に移した話は、章を戻しても、完全に消しても巻き込まない。
 #[test]
-fn deleting_keeps_no_version_and_can_be_undone() {
+fn a_chapter_goes_to_the_trash_and_back() {
     let (mut server, mut a, mut b) = work();
+    let trash = |replica: &Replica| replica.state().trash().collect::<Vec<_>>();
     let before = a.state().children();
-    let deleted = a.delete(CHAPTER).unwrap();
+    a.trash(11, 1);
+    a.trash(CHAPTER, 2);
     settle(&mut server, [&mut a, &mut b]);
-    assert!(b.state().children().is_empty() && b.state().snapshots().count() == 0);
-    a.undelete(deleted.clone());
-    a.undelete(deleted);
+    assert_eq!(trash(&b), [(CHAPTER, 2), (11, 1)]);
+    assert!(b.state().in_trash(12) && b.state().trashed(12).is_none());
+    b.untrash(CHAPTER);
+    assert_eq!(trash(&b), [(11, 1)]);
+    b.untrash(11);
     settle(&mut server, [&mut a, &mut b]);
-    assert_eq!(b.state().children(), before);
-    assert_eq!([11, 12].map(|id| b.text(id)), ["海の話", "空の話"]);
-    let title = b.state().text(CHAPTER, Field::Title);
-    assert_eq!(title.map(|title| &**title), Some("旅立ち"));
+    assert_eq!((trash(&a), a.state().children()), (vec![], before));
 
-    // 話を消したあとで章も消していたら、章も戻す。
-    let deleted = a.delete(11).unwrap();
-    b.delete(CHAPTER);
+    a.trash(11, 3);
+    a.trash(CHAPTER, 4);
+    a.delete(CHAPTER);
     settle(&mut server, [&mut a, &mut b]);
-    a.undelete(deleted);
+    assert!(b.state().erased(12) && !b.state().erased(11));
+    // 章が無いので、章の外に出す。
+    b.untrash(11);
     settle(&mut server, [&mut a, &mut b]);
-    assert_eq!(b.text(11), "海の話");
-    assert!(b.state().erased(12) && b.state().place(CHAPTER).is_some());
-    assert_eq!(b.state().snapshots().count(), 0);
+    assert_eq!(a.state().place(11).unwrap().0, &Parent::Root);
+    assert!(a.state().flag(11, Field::Episode));
+    assert_eq!(a.text(11), "海の話");
 }
 
-/// フォルダは、中のフォルダと資料ごと消え、丸ごと戻る。
+/// ゴミ箱の章から1話だけ戻すと、章の外に出る。章と残りの話は、ゴミ箱に残る。
 #[test]
-fn a_folder_goes_and_comes_back_with_everything_inside() {
+fn one_episode_comes_out_of_a_trashed_chapter() {
     let (mut server, mut a, mut b) = work();
-    for (id, parent) in [
-        (20, Parent::Materials),
-        (21, Parent::Folder(20)),
-        (22, Parent::Folder(21)),
-    ] {
-        a.add(id, parent);
-        if id < 22 {
-            a.set(id, Field::Folder, Some(Value::Flag(true)));
-        }
-    }
-    a.edit(22, &[], "左利き");
-    let version = a.keep();
-    let before = a.state().children();
-    let deleted = a.delete(20).unwrap();
+    a.trash(CHAPTER, 1);
     settle(&mut server, [&mut a, &mut b]);
-    assert!([20, 21, 22].iter().all(|id| b.state().erased(*id)));
-    a.undelete(deleted);
+    b.untrash(12);
     settle(&mut server, [&mut a, &mut b]);
-    assert_eq!(
-        (b.state().children(), b.text(22)),
-        (before.clone(), "左利き".into())
-    );
+    assert_eq!(a.state().place(12).unwrap().0, &Parent::Root);
+    assert!(!a.state().in_trash(12) && a.state().in_trash(11));
+    // 戻す前に、ほかの端末が章を消していた。
+    a.trash(12, 2);
+    a.untrash(CHAPTER);
+    a.trash(11, 3);
+    settle(&mut server, [&mut a, &mut b]);
+    a.untrash(11);
+    b.delete(CHAPTER);
+    server.take(&mut b);
+    settle(&mut server, [&mut a, &mut b]);
+    assert_eq!(b.state().place(11).unwrap().0, &Parent::Root);
+}
 
-    // 中のものを消したあとでフォルダも消していたら、入っていたフォルダも戻す。
-    let deleted = a.delete(22).unwrap();
-    b.delete(20);
+/// ほかの端末がゴミ箱に移したフォルダに入れたら、フォルダがゴミ箱から出る。
+#[test]
+fn what_is_put_into_a_trashed_folder_brings_it_back() {
+    let (mut server, mut a, mut b) = work();
+    a.add(20, Parent::Materials);
+    a.add(21, Parent::Folder(20));
     settle(&mut server, [&mut a, &mut b]);
-    a.undelete(deleted);
+    a.trash(20, 1);
+    server.take(&mut a);
+    b.add(22, Parent::Folder(21));
     settle(&mut server, [&mut a, &mut b]);
-    assert_eq!(
-        (b.state().children(), b.text(22)),
-        (before, "左利き".into())
-    );
-
-    // 消されたフォルダに入れたら、フォルダが戻る。
+    assert!(a.state().trash().next().is_none());
+    assert_eq!(a.state().place(22).unwrap().0, &Parent::Folder(21));
+    // 消されたフォルダでも、戻る。
     a.delete(20);
     settle(&mut server, [&mut a, &mut b]);
     a.add(23, Parent::Folder(21));
     settle(&mut server, [&mut a, &mut b]);
     assert!(b.state().flag(21, Field::Folder));
     assert_eq!(b.state().place(21).unwrap().0, &Parent::Materials);
-    // バージョンの資料だけを戻しても、フォルダの中に戻る。
-    a.restore_version(version, Some(22));
-    settle(&mut server, [&mut a, &mut b]);
-    assert_eq!(b.state().place(22).unwrap().0, &Parent::Folder(21));
 }
 
-/// 離れて話を消すか、消された話に書いていた。どちらも、オンラインに合わせる。
+/// 離れて書いていれば、ほかの端末が消していても取り分ける。完全に消しただけなら、取り分けない。
 #[test]
-fn deleting_and_writing_away_follow_the_cloud() {
+fn only_what_was_written_away_is_set_aside() {
     let (mut server, mut a, mut b) = work();
     a.delete(11);
     server.take(&mut a);
     let shown = b.lines(11);
     b.edit(11, &shown, "海の話\n続き");
+    b.trash(12, 1);
     b.delete(12);
     come_back(&server, &mut b);
     settle(&mut server, [&mut a, &mut b]);
     assert!(a.state().erased(11) && !a.state().erased(12));
-    assert_eq!(versions(&a, 11), [(Why::Offline, "海の話\n続き".into())]);
-    let (version, _) = a.state().snapshots().next().unwrap();
-    a.restore_version(version, Some(11));
-    settle(&mut server, [&mut a, &mut b]);
-    assert_eq!(b.text(11), "海の話\n続き");
-}
+    assert_eq!(aside(&mut b, 11).as_deref(), Some("海の話\n続き"));
 
-#[test]
-fn a_whole_version_is_restored_and_undone() {
-    let (mut server, mut a, mut b) = work();
-    let version = a.keep();
-    let before = a.state().children();
-    let shown = a.lines(11);
-    a.edit(11, &shown, "書き直した話");
-    a.delete(12);
+    b.delete(12);
     a.add(13, Parent::Node(CHAPTER));
-    a.edit(13, &[], "足した話");
-    a.set(CHAPTER, Field::Title, None);
-    a.set(13, Field::Locked, Some(Value::Flag(true)));
-    a.set(13, Field::Wrote(1), Some(Value::Number(5)));
-    let after = a.state().children();
-    let undo = a.keep();
-    a.restore_version(version, None);
-    // 残す前に、ほかの画面に合わせても変わらない。
-    let look = |replica: &Replica| [11, 12, 13].map(|id| replica.text(id));
-    // ロックした話は、そのまま残る。
-    assert_eq!(look(&a), ["海の話", "空の話", "足した話"]);
-    settle(&mut server, [&mut a, &mut b]);
-    assert_eq!(look(&b), ["海の話", "空の話", "足した話"]);
-    b.set(13, Field::Locked, None);
-    b.restore_version(version, None);
-    assert_eq!(b.state().children(), before);
-    assert_eq!(look(&b), ["海の話", "空の話", ""]);
-    b.restore_version(undo, None);
-    settle(&mut server, [&mut a, &mut b]);
-    assert_eq!(look(&a), ["書き直した話", "", "足した話"]);
-    assert_eq!(a.state().children(), after);
+    server.take(&mut a);
+    come_back(&server, &mut b);
+    assert!(b.take_aside().is_none() && b.state().place(12).is_some());
 }
 
-/// フォルダのロックは、その中のフォルダの資料にも効き、作品ごと戻しても残る。
+/// フォルダのロックは、その中のフォルダの資料にも効く。
 #[test]
 fn a_locked_folder_keeps_everything_inside() {
     let (mut server, mut a, mut b) = work();
-    let version = a.keep();
     let lock = |replica: &mut Replica, on: bool| {
         replica.set(20, Field::Locked, on.then_some(Value::Flag(true)))
     };
@@ -814,44 +675,14 @@ fn a_locked_folder_keeps_everything_inside() {
     a.edit(22, &[], "左利き");
     lock(&mut a, true);
     settle(&mut server, [&mut a, &mut b]);
-    assert!(b.state().locked(22));
-    let shown = b.lines(22);
-    b.edit(22, &shown, "右利き");
-    b.restore_version(version, None);
-    settle(&mut server, [&mut a, &mut b]);
-    assert_eq!((a.text(22), b.text(22)), ("左利き".into(), "左利き".into()));
-    assert_eq!(b.state().place(22).unwrap().0, &Parent::Folder(21));
-
-    lock(&mut b, false);
-    let shown = b.lines(22);
-    b.edit(22, &shown, "右利き");
-    settle(&mut server, [&mut a, &mut b]);
-    assert_eq!(a.text(22), "右利き");
-}
-
-/// 変わっていない話は、いくつものバージョンで使い回し、最後のバージョンを消したら残さない。
-#[test]
-fn unchanged_episodes_are_shared_and_forgotten() {
-    let (mut server, mut a, mut b) = work();
-    let first = a.keep();
-    let shown = a.lines(11);
-    a.edit(11, &shown, "青い海の話");
-    let second = a.keep();
-    settle(&mut server, [&mut a, &mut b]);
-    assert_eq!(b.state().blobs.len(), 3);
-    server.compact(&mut a);
-    // 部分から読んでも、同じになる。
-    let mut new = Replica::new(103);
-    server.give(&mut new);
-    assert_eq!(new.state(), a.state());
-    a.forget(first);
-    a.forget(second);
-    settle(&mut server, [&mut a, &mut b]);
-    assert!(b.state().blobs.is_empty() && b.has_erased());
-    server.compact(&mut a);
-    let mut new = Replica::new(104);
-    server.give(&mut new);
-    assert_eq!(new.state(), a.state());
+    for (locked, text) in [(true, "左利き"), (false, "右利き")] {
+        lock(&mut b, locked);
+        assert_eq!(b.state().locked(22), locked);
+        let shown = b.lines(22);
+        b.edit(22, &shown, "右利き");
+        settle(&mut server, [&mut a, &mut b]);
+        assert_eq!((&*a.text(22), &*b.text(22)), (text, text));
+    }
 }
 
 // --- 同じ端末の、いくつもの画面 ---
@@ -1165,25 +996,21 @@ fn what_was_refused_shrinks_even_with_a_queue() {
     assert_eq!(a.state(), b.state());
 }
 
-/// 容量のために断られたあとで話とバージョンを消すと、その文を送らずに済む。バージョンを残していれば送る。
+/// 容量のために断られたあとで話を消すと、その文を送らずに済む。
 #[test]
 fn what_was_refused_and_deleted_is_not_sent() {
     let (mut server, mut a, mut b) = work();
     let long = "長い文".repeat(100);
     a.edit(11, &[], &long);
     a.outgoing();
-    let version = a.keep();
-    a.delete(11);
-    a.unsend(false);
     let size = |replica: &Replica| replica.sent().map_or(0, |sent| sent.to_bytes().len());
     assert!(size(&a) > long.len());
-    assert!(a.state().at_version(version).is_some());
-    a.forget(version);
+    a.delete(11);
     a.unsend(true);
     a.outgoing();
     assert!(size(&a) < 200);
     settle(&mut server, [&mut a, &mut b]);
-    assert!(b.state().erased(11) && b.state().snapshots().count() == 0);
+    assert!(b.state().erased(11));
 }
 
 /// 3台が同じような文を書き、断られ、戻しても、端末どうしで食い違わない。順番を待つまとまりがあるときに
@@ -1203,10 +1030,9 @@ fn refused_batches_and_the_same_texts_end_in_the_same_state() {
         let mut replicas: Vec<Replica> = (1..=3).map(Replica::new).collect();
         replicas[0].add(EPISODE, Parent::Root);
         let mut shown: Vec<Vec<Line>> = vec![Vec::new(); 3];
-        for step in 0..80 {
+        for _ in 0..80 {
             let who = random(3);
             let replica = &mut replicas[who];
-            replica.set_now(step);
             match random(12) {
                 0..=4 => {
                     // ときどき、前に見せていた文から書く。
@@ -1359,7 +1185,7 @@ fn is_left(replica: &Replica, text: &str) -> bool {
     })
 }
 
-/// バージョンに残さずに消したものは、どこにも残らない。
+/// 完全に消したものは、どこにも残らない。
 #[test]
 fn what_is_deleted_is_not_left_anywhere() {
     let (mut server, mut a, mut b) = work();
@@ -1404,10 +1230,8 @@ fn erasing_in_any_order_ends_in_the_same_state() {
         let mut server = Server::default();
         let mut replicas: Vec<Replica> = (1..=3).map(|me| Replica::new(me + 100)).collect();
         CHAPTERS.for_each(|id| replicas[0].add(id, Parent::Root));
-        let mut undo = None;
         for step in 0..100 {
             let replica = &mut replicas[random(3)];
-            replica.set_now(step * 100_000);
             let ids: Vec<Id> = CHAPTERS
                 .chain(10..18)
                 .chain(FOLDERS)
@@ -1446,22 +1270,9 @@ fn erasing_in_any_order_ends_in_the_same_state() {
                     let shown = replica.lines(id);
                     replica.edit(id, &shown, &format!("{step}\n{seed}"));
                 }
-                5 if lives => {
-                    let deleted = replica.delete(id).unwrap();
-                    if random(2) > 0 {
-                        undo = Some(deleted);
-                    }
-                }
-                6 | 7 => {
-                    let ids: Vec<Id> = replica.state().snapshots().map(|(id, _)| id).collect();
-                    if let Some(version) = ids.get(random(ids.len() + 1)) {
-                        replica.restore_version(*version, (random(2) > 0).then_some(id));
-                    }
-                }
-                8 => match undo.take() {
-                    Some(deleted) => replica.undelete(deleted),
-                    None => drop(replica.keep()),
-                },
+                5 if lives => replica.delete(id),
+                6 | 7 if lives => replica.trash(id, step),
+                8 => replica.untrash(id),
                 9 => {
                     let (parts, count) = replica.take_dirty();
                     replica.saved(count);
@@ -1497,11 +1308,15 @@ fn erasing_in_any_order_ends_in_the_same_state() {
                 .filter(|id| state.erased(*id))
                 .count();
             // どの話も章の中に、どの資料もフォルダの中に見える。
-            for parent in state.children().into_keys() {
+            for (parent, inside) in state.children() {
                 let Some(holder) = parent.holder() else {
                     continue;
                 };
-                assert!(state.place(holder).is_some(), "種 {seed} {parent:?}");
+                let lost = state.place(holder).is_none();
+                let mut hidden = inside
+                    .iter()
+                    .filter(|id| lost && state.trashed(**id).is_none());
+                assert_eq!(hidden.next(), None, "種 {seed} {parent:?}");
             }
         }
     }
